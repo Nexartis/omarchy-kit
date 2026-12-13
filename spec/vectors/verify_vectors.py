@@ -327,6 +327,10 @@ def check_delegation_chain(
                 return False, "scope_widening"
             if parse_rfc3339_utc_ms(g["expires_at"]) > parse_rfc3339_utc_ms(par["expires_at"]):
                 return False, "expiry_extension"
+            if parse_rfc3339_utc_ms(g["issued_at"]) < parse_rfc3339_utc_ms(par["issued_at"]):
+                return False, "issued_at_regression"
+            if rung > par["coar_assurance_rung"]:
+                return False, "coar_rung_escalation"
             if par["revocable"] and not g["revocable"]:
                 return False, "revocable_flip"
             if par.get("txn_context_hash") and g.get("txn_context_hash") != par.get("txn_context_hash"):

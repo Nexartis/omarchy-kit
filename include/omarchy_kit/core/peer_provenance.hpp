@@ -10,6 +10,15 @@
 
 namespace OmarchyKit::Core {
 
+enum class PeerAuthChannel {
+    Unknown = 0,
+    KernelUnixPeer,
+    LoopbackBearerToken,
+    DbusCredentials,
+};
+
+QString peerAuthChannelToString(PeerAuthChannel channel);
+
 // Kernel-verified caller provenance for AF_UNIX sockets (SO_PEERCRED + SO_PEERPIDFD +
 // /proc/<pid>/stat starttime + host init-userns 3-namespace user/pid/mnt verification).
 //
@@ -39,6 +48,9 @@ struct PeerProvenance {
     bool isSandboxProcess = false;
     bool isTrustedUiScope = false;
     QString callerLabel;
+    PeerAuthChannel authChannel = PeerAuthChannel::Unknown;
+    bool noNewPrivs = false;
+    int seccompMode = 0;
 
     QJsonObject toJson() const;
     bool matchesSameProcess(const PeerProvenance &other) const;

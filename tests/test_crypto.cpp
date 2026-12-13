@@ -779,7 +779,7 @@ private slots:
         QCOMPARE(validRes.minCoarAssuranceRung, 2);
 
         const QJsonArray advCases = vec.value(QStringLiteral("adversarial_cases")).toArray();
-        QCOMPARE(advCases.size(), 5);
+        QCOMPARE(advCases.size(), 7);
         for (const QJsonValue &av : advCases) {
             const QJsonObject ac = av.toObject();
             const QVector<AuthorityGrantV1> chain = parseChain(ac.value(QStringLiteral("chain")).toArray());
@@ -894,6 +894,21 @@ private slots:
             );
             QVERIFY(!forgedMsRes.ok);
             QCOMPARE(forgedMsRes.errorCode, QStringLiteral("expiry_extension"));
+
+            // v0.2.0 monotonicity: child.issuedAtMs >= parent.issuedAtMs AND child.coarAssuranceRung <= parent.coarAssuranceRung
+            AuthorityGrantV1 regressedIssued = depth10.at(1);
+            regressedIssued.issuedAtIso = QStringLiteral("2026-12-13T05:59:59.000Z");
+            regressedIssued.issuedAtMs = depth10.at(0).issuedAtMs + 1000; // Forged C++ ms must not bypass ISO check
+            QVERIFY(!DelegationChainVerifier::assertChainNarrowing(depth10.at(0), regressedIssued, &nc, &nr));
+            QCOMPARE(nc, QStringLiteral("issued_at_regression"));
+
+            AuthorityGrantV1 parentRung2 = validChain.at(0);
+            parentRung2.coarAssuranceRung = 2;
+            AuthorityGrantV1 escalatedChild = validChain.at(1);
+            escalatedChild.coarAssuranceRung = 3;
+            escalatedChild.parHashSha256 = parentRung2.fullGrantHashSha256();
+            QVERIFY(!DelegationChainVerifier::assertChainNarrowing(parentRung2, escalatedChild, &nc, &nr));
+            QCOMPARE(nc, QStringLiteral("coar_rung_escalation"));
         }
     }
 };

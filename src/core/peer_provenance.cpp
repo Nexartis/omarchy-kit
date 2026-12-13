@@ -86,6 +86,8 @@ struct ProcStatusInfo {
     bool hasEffectiveGid = false;
     uint32_t effectiveGid = 0;
     int nsPidDepth = 0;
+    bool noNewPrivs = false;
+    int seccompMode = 0;
 };
 
 ProcStatusInfo readProcStatus(const QString &statusPath) {
@@ -128,6 +130,18 @@ ProcStatusInfo readProcStatus(const QString &statusPath) {
         } else if (line.startsWith(QStringLiteral("NSpid:"))) {
             const QStringList parts = line.mid(6).trimmed().split(kWsRe, Qt::SkipEmptyParts);
             info.nsPidDepth = static_cast<int>(parts.size());
+        } else if (line.startsWith(QStringLiteral("NoNewPrivs:"))) {
+            bool ok = false;
+            const int val = line.mid(11).trimmed().toInt(&ok);
+            if (ok) {
+                info.noNewPrivs = (val != 0);
+            }
+        } else if (line.startsWith(QStringLiteral("Seccomp:"))) {
+            bool ok = false;
+            const int val = line.mid(8).trimmed().toInt(&ok);
+            if (ok) {
+                info.seccompMode = val;
+            }
         }
     }
     return info;
@@ -203,6 +217,10 @@ bool populateProcMetadataAndClassify(
     if (prov.gid == 0 && peerStatus.hasEffectiveGid) {
         prov.gid = peerStatus.effectiveGid;
     }
+    // Telemetry ONLY: NEVER set isSandboxProcess from NoNewPrivs == 1 because
+    // systemd --user services legitimately run with NoNewPrivileges=yes.
+    prov.noNewPrivs = peerStatus.noNewPrivs;
+    prov.seccompMode = peerStatus.seccompMode;
 
     const bool selfInInitUserNs = PeerProvenance::isInitUserNamespaceUidMap(QStringLiteral("/proc/self/uid_map"));
     const bool peerInInitUserNs = PeerProvenance::isInitUserNamespaceUidMap(QStringLiteral("/proc/%1/uid_map").arg(prov.pid));
@@ -561,6 +579,20 @@ bool PeerProvenance::isTrustedUiExePath(
     return false;
 }
 
+QString peerAuthChannelToString(PeerAuthChannel channel) {
+    switch (channel) {
+    case PeerAuthChannel::KernelUnixPeer:
+        return QStringLiteral("kernel_unix_peer");
+    case PeerAuthChannel::LoopbackBearerToken:
+        return QStringLiteral("loopback_bearer_token");
+    case PeerAuthChannel::DbusCredentials:
+        return QStringLiteral("dbus_credentials");
+    case PeerAuthChannel::Unknown:
+    default:
+        return QStringLiteral("unknown");
+    }
+}
+
 QJsonObject PeerProvenance::toJson() const {
     return QJsonObject{
         {QStringLiteral("verified"), verified},
@@ -579,6 +611,9 @@ QJsonObject PeerProvenance::toJson() const {
         {QStringLiteral("is_sandbox_process"), isSandboxProcess},
         {QStringLiteral("is_trusted_ui_scope"), isTrustedUiScope},
         {QStringLiteral("caller_label"), callerLabel},
+        {QStringLiteral("auth_channel"), peerAuthChannelToString(authChannel)},
+        {QStringLiteral("no_new_privs"), noNewPrivs},
+        {QStringLiteral("seccomp_mode"), seccompMode},
     };
 }
 
@@ -717,7 +752,7 @@ PeerProvenance PeerProvenance::inspectUnixPeer(
     }
 #endif
 
-    return inspectPid(
+    PeerProvenance res = inspectPid(
         static_cast<int64_t>(cred.pid),
         static_cast<uint32_t>(cred.uid),
         peerPidfd.get(),
@@ -725,6 +760,10 @@ PeerProvenance PeerProvenance::inspectUnixPeer(
         true,
         extraTrustedUiBinaries
     );
+    if (res.verified) {
+        res.authChannel = PeerAuthChannel::KernelUnixPeer;
+    }
+    return res;
 }
 
 bool PeerProvenance::isPidAlive(int64_t pid) {

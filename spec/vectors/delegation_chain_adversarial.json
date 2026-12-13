@@ -414,6 +414,100 @@
             ],
             "expected_error_code": "revocable_flip",
             "name": "revocable_flip_rejected"
+        },
+        {
+            "chain": [
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 3,
+                    "delegate": "did:key:agent-1",
+                    "delegator": "did:key:root",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-0",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "proof": {
+                        "ed25519_sig_b64": "JCIxc76tL6aiamzdbgWHwV+QT+GiFb59C2wLIRTKk1Sowj+iXkX4gu+O93tV7Lxx5IXB83qdTFibIw1l3B5zDw==",
+                        "signer_ed25519_pubkey_b64": "tTPYrZ/Pvd4LSBwbM03cPFNBL9YUVk5+Wv0CA2jTgsM="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read",
+                        "mesh:relay",
+                        "mesh:sign"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-2",
+                    "delegator": "did:key:agent-1",
+                    "expires_at": "2026-12-13T10:00:00.000Z",
+                    "grant_id": "ag-1-issued-regress",
+                    "issued_at": "2026-12-13T05:00:00.000Z",
+                    "par_hash_sha256": "7227ba585e5dd993a8f1771be45fe124040e0fa4c9fd85b3b90d1c70c10792ed",
+                    "proof": {
+                        "ed25519_sig_b64": "47ZiV5dW7Cy5vZfJ8K2bf0zTsW5QBUQZZmeBtvIMd6oARuzx3fYUBmD+IVfjidqTkU+ostykejuwgro+jsXhBw==",
+                        "signer_ed25519_pubkey_b64": "vHy8tWNjdfodgkNNRmck2SN39TuYBpXdSdJtDOEiBaU="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+            ],
+            "expected_error_code": "issued_at_regression",
+            "name": "issued_at_regression_rejected"
+        },
+        {
+            "chain": [
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 3,
+                    "delegate": "did:key:agent-1",
+                    "delegator": "did:key:root",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-0",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "proof": {
+                        "ed25519_sig_b64": "JCIxc76tL6aiamzdbgWHwV+QT+GiFb59C2wLIRTKk1Sowj+iXkX4gu+O93tV7Lxx5IXB83qdTFibIw1l3B5zDw==",
+                        "signer_ed25519_pubkey_b64": "tTPYrZ/Pvd4LSBwbM03cPFNBL9YUVk5+Wv0CA2jTgsM="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read",
+                        "mesh:relay",
+                        "mesh:sign"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 4,
+                    "delegate": "did:key:agent-2",
+                    "delegator": "did:key:agent-1",
+                    "expires_at": "2026-12-13T10:00:00.000Z",
+                    "grant_id": "ag-1-coar-escalate",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "7227ba585e5dd993a8f1771be45fe124040e0fa4c9fd85b3b90d1c70c10792ed",
+                    "proof": {
+                        "ed25519_sig_b64": "7+8t8uQLboOP9v9sUw7JzMR1TV0qq1cifGe7qZHofMUcHuxC46fMSnXZdV4iRGZKsrM1wsnIbP5H+Vk9TvBPDg==",
+                        "signer_ed25519_pubkey_b64": "vHy8tWNjdfodgkNNRmck2SN39TuYBpXdSdJtDOEiBaU="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+            ],
+            "expected_error_code": "coar_rung_escalation",
+            "name": "coar_rung_escalation_rejected"
         }
     ],
     "expected_audience": "did:web:mesh.omarchy.local",

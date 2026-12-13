@@ -387,6 +387,46 @@ bool DelegationChainVerifier::assertChainNarrowing(
         );
     }
 
+    // 5b. Monotonic issued_at: child issued_at must not precede parent issued_at.
+    qint64 parentIssuedMs = parent.issuedAtMs;
+    if (!parent.issuedAtIso.trimmed().isEmpty()) {
+        if (!AuthorityGrantV1::parseRfc3339UtcMs(parent.issuedAtIso, &parentIssuedMs)) {
+            return fail(
+                QStringLiteral("malformed_grant"),
+                QStringLiteral("parent issued_at is not a valid RFC 3339 UTC timestamp")
+            );
+        }
+    } else if (parentIssuedMs <= 0) {
+        return fail(QStringLiteral("malformed_grant"), QStringLiteral("parent issued_at missing"));
+    }
+
+    qint64 childIssuedMs = child.issuedAtMs;
+    if (!child.issuedAtIso.trimmed().isEmpty()) {
+        if (!AuthorityGrantV1::parseRfc3339UtcMs(child.issuedAtIso, &childIssuedMs)) {
+            return fail(
+                QStringLiteral("malformed_grant"),
+                QStringLiteral("child issued_at is not a valid RFC 3339 UTC timestamp")
+            );
+        }
+    } else if (childIssuedMs <= 0) {
+        return fail(QStringLiteral("malformed_grant"), QStringLiteral("child issued_at missing"));
+    }
+
+    if (childIssuedMs < parentIssuedMs) {
+        return fail(
+            QStringLiteral("issued_at_regression"),
+            QStringLiteral("child issued_at precedes parent issued_at")
+        );
+    }
+
+    // 5c. Monotonic COAR assurance rung: child cannot escalate assurance rung above parent.
+    if (child.coarAssuranceRung > parent.coarAssuranceRung) {
+        return fail(
+            QStringLiteral("coar_rung_escalation"),
+            QStringLiteral("child coar_assurance_rung exceeds parent coar_assurance_rung")
+        );
+    }
+
     // 6. Revocable non-flip: revocable=true parent CANNOT produce revocable=false child.
     if (parent.revocable && !child.revocable) {
         return fail(

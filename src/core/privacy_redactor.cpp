@@ -1,11 +1,41 @@
 // SPDX-License-Identifier: MIT
 #include "omarchy_kit/core/privacy_redactor.hpp"
 
+#include <QDir>
+#include <QFile>
 #include <QHash>
+
+#include <cerrno>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace OmarchyKit::Core {
 
 namespace {
+
+bool isSmugglingControlCodePoint(char32_t cp) {
+    // Unicode Tag block (U+E0000..U+E007F)
+    if (cp >= 0xE0000U && cp <= 0xE007FU) {
+        return true;
+    }
+    // BiDi controls: LRE..RLO (U+202A..U+202E), LRI..PDI (U+2066..U+2069),
+    // LRM/RLM (U+200E..U+200F), Arabic Letter Mark (U+061C).
+    if ((cp >= 0x202AU && cp <= 0x202EU)
+        || (cp >= 0x2066U && cp <= 0x2069U)
+        || cp == 0x200EU
+        || cp == 0x200FU
+        || cp == 0x061CU) {
+        return true;
+    }
+    // Zero-width smuggling characters: ZWSP..ZWJ (U+200B..U+200D), BOM/ZWNBSP (U+FEFF).
+    if ((cp >= 0x200BU && cp <= 0x200DU) || cp == 0xFEFFU) {
+        return true;
+    }
+    return false;
+}
 
 template <typename Fn>
 QString replaceAll(const QString &input, const QRegularExpression &re, Fn &&fn) {
@@ -122,9 +152,41 @@ bool PrivacyRedactor::isLuhnValid(const QString &digits) {
     return (total % 10) == 0;
 }
 
+QString PrivacyRedactor::stripInvisibleControls(const QString &text) {
+    if (text.isEmpty()) {
+        return text;
+    }
+    QString out;
+    out.reserve(text.size());
+    const qsizetype n = text.size();
+    for (qsizetype i = 0; i < n; ++i) {
+        const QChar ch = text.at(i);
+        if (ch.isHighSurrogate() && i + 1 < n && text.at(i + 1).isLowSurrogate()) {
+            const char32_t cp = QChar::surrogateToUcs4(ch, text.at(i + 1));
+            if (!isSmugglingControlCodePoint(cp)) {
+                out.append(ch);
+                out.append(text.at(i + 1));
+            }
+            ++i;
+            continue;
+        }
+        const char32_t cp = static_cast<char32_t>(ch.unicode());
+        if (!isSmugglingControlCodePoint(cp)) {
+            out.append(ch);
+        }
+    }
+    return out;
+}
+
 QString PrivacyRedactor::escapeUntrustedTags(const QString &text) {
     if (text.isEmpty()) {
         return text;
+    }
+    // Strip invisible/BiDi/Unicode Tag smuggling chars BEFORE tag escaping so an attacker
+    // cannot split "</untrusted>" with zero-width chars to smuggle a breakout tag.
+    const QString sanitized = stripInvisibleControls(text);
+    if (sanitized.isEmpty()) {
+        return sanitized;
     }
     static const QRegularExpression kClosedTagRe(
         QStringLiteral(R"(<\s*(/?)\s*untrusted\b([^>]*)>)"),
@@ -136,12 +198,12 @@ QString PrivacyRedactor::escapeUntrustedTags(const QString &text) {
     );
 
     QString out;
-    out.reserve(text.size() + 16);
+    out.reserve(sanitized.size() + 16);
     qsizetype lastEnd = 0;
-    QRegularExpressionMatchIterator it = kClosedTagRe.globalMatch(text);
+    QRegularExpressionMatchIterator it = kClosedTagRe.globalMatch(sanitized);
     while (it.hasNext()) {
         const QRegularExpressionMatch m = it.next();
-        out.append(QStringView(text).mid(lastEnd, m.capturedStart(0) - lastEnd));
+        out.append(QStringView(sanitized).mid(lastEnd, m.capturedStart(0) - lastEnd));
         out.append(QStringLiteral("&lt;"));
         out.append(m.captured(1));
         out.append(QStringLiteral("untrusted"));
@@ -149,7 +211,7 @@ QString PrivacyRedactor::escapeUntrustedTags(const QString &text) {
         out.append(QStringLiteral("&gt;"));
         lastEnd = m.capturedEnd(0);
     }
-    out.append(QStringView(text).mid(lastEnd));
+    out.append(QStringView(sanitized).mid(lastEnd));
 
     if (!kOpenFragmentRe.match(out).hasMatch()) {
         return out;
@@ -238,12 +300,91 @@ RedactionResult PrivacyRedactor::redact(const QString &text, bool redactContacts
     return result;
 }
 
-LlmGuardResult PrivacyRedactor::guardForLlm(const QString &text, PrivacyTier tier, bool redactContacts) const {
+bool PrivacyRedactor::hasActivePrivacyShieldLock(const QString &lockDir) {
+    const QString cleaned = lockDir.trimmed().isEmpty() ? QString() : QDir::cleanPath(lockDir.trimmed());
+    if (cleaned.isEmpty()) {
+        return false;
+    }
+    const QByteArray dirBytes = QFile::encodeName(cleaned);
+    struct stat dirSt {};
+    if (::lstat(dirBytes.constData(), &dirSt) != 0) {
+        if (errno == ENOENT) {
+            return false;
+        }
+        return true; // Fail closed when lockDir cannot be inspected.
+    }
+    if (!S_ISDIR(dirSt.st_mode) || S_ISLNK(dirSt.st_mode) || dirSt.st_uid != ::geteuid()) {
+        return true;
+    }
+
+    const int dirFd = ::open(dirBytes.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dirFd < 0) {
+        return true;
+    }
+    struct stat dirFdSt {};
+    if (::fstat(dirFd, &dirFdSt) != 0 || !S_ISDIR(dirFdSt.st_mode) || dirFdSt.st_uid != ::geteuid()) {
+        ::close(dirFd);
+        return true;
+    }
+
+    DIR *dp = ::fdopendir(dirFd);
+    if (!dp) {
+        ::close(dirFd);
+        return true;
+    }
+
+    bool active = false;
+    while (struct dirent *ent = ::readdir(dp)) {
+        const QString name = QFile::decodeName(ent->d_name);
+        if (!name.endsWith(QLatin1String(".lock"))) {
+            continue;
+        }
+        const QString fullPath = cleaned + QLatin1Char('/') + name;
+        const QByteArray rawFile = QFile::encodeName(fullPath);
+        const int fd = ::open(rawFile.constData(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) {
+            if (errno == ENOENT) {
+                continue;
+            }
+            active = true;
+            break;
+        }
+        struct stat st {};
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
+            ::close(fd);
+            active = true;
+            break;
+        }
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            ::close(fd);
+            active = true;
+            break;
+        }
+        (void)::flock(fd, LOCK_UN);
+        ::close(fd);
+    }
+    ::closedir(dp);
+    return active;
+}
+
+LlmGuardResult PrivacyRedactor::guardForLlm(
+    const QString &text,
+    PrivacyTier tier,
+    bool redactContacts,
+    bool activePrivacyShield
+) const {
     if (tier == PrivacyTier::LocalOnly) {
         LlmGuardResult blocked;
         blocked.blocked = true;
         blocked.text = QStringLiteral("[REDACTED: local_only content is blocked from leaving this machine]");
         blocked.counts.insert(QStringLiteral("LOCAL_ONLY_BLOCKED"), 1);
+        return blocked;
+    }
+    if (activePrivacyShield) {
+        LlmGuardResult blocked;
+        blocked.blocked = true;
+        blocked.text = QStringLiteral("[REDACTED: privacy shield is active; content is blocked from leaving this machine]");
+        blocked.counts.insert(QStringLiteral("PRIVACY_SHIELD_BLOCKED"), 1);
         return blocked;
     }
     const RedactionResult red = redact(text, redactContacts);
@@ -257,9 +398,20 @@ LlmGuardResult PrivacyRedactor::guardForLlm(const QString &text, PrivacyTier tie
 LlmGuardResult PrivacyRedactor::guardForLlm(
     const QString &text,
     const QString &privacyTier,
+    bool redactContacts,
+    bool activePrivacyShield
+) const {
+    return guardForLlm(text, parsePrivacyTier(privacyTier), redactContacts, activePrivacyShield);
+}
+
+LlmGuardResult PrivacyRedactor::guardForLlm(
+    const QString &text,
+    PrivacyTier tier,
+    const QString &lockDir,
     bool redactContacts
 ) const {
-    return guardForLlm(text, parsePrivacyTier(privacyTier), redactContacts);
+    const bool shieldActive = hasActivePrivacyShieldLock(lockDir);
+    return guardForLlm(text, tier, redactContacts, shieldActive);
 }
 
 } // namespace OmarchyKit::Core

@@ -40,16 +40,27 @@ public:
     LlmGuardResult guardForLlm(
         const QString &text,
         PrivacyTier tier = PrivacyTier::Standard,
-        bool redactContacts = false
+        bool redactContacts = false,
+        bool activePrivacyShield = false
     ) const;
 
     LlmGuardResult guardForLlm(
         const QString &text,
         const QString &privacyTier,
+        bool redactContacts = false,
+        bool activePrivacyShield = false
+    ) const;
+
+    LlmGuardResult guardForLlm(
+        const QString &text,
+        PrivacyTier tier,
+        const QString &lockDir,
         bool redactContacts = false
     ) const;
 
+    static bool hasActivePrivacyShieldLock(const QString &lockDir);
     static bool isLuhnValid(const QString &digits);
+    static QString stripInvisibleControls(const QString &text);
     static QString escapeUntrustedTags(const QString &text);
     static QString wrapUntrusted(const QString &text);
 
