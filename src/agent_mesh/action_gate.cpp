@@ -5,6 +5,7 @@
 #include "omarchy_kit/crypto/jcs_canonicalizer.hpp"
 #include "omarchy_kit/crypto/pqc_primitives.hpp"
 
+#include <QDateTime>
 #include <QJsonDocument>
 
 #include <algorithm>
@@ -76,7 +77,8 @@ QJsonObject GateVerdict::toJson() const {
 ActionGate::ActionGate(SqliteStore *oplogStore, const Crypto::ReceiptSigner *signer, SteadyClockMsFn clockMs)
     : oplogStore_(oplogStore),
       signer_(signer),
-      clockMs_(std::move(clockMs)) {
+      clockMs_(std::move(clockMs)),
+      customClock_(static_cast<bool>(clockMs_)) {
     if (!clockMs_) {
         clockMs_ = &defaultSteadyMs;
     }
@@ -88,8 +90,12 @@ void ActionGate::attachOplog(SqliteStore *oplogStore, const Crypto::ReceiptSigne
     signer_ = signer;
 }
 
-qint64 ActionGate::nowMs() const {
+qint64 ActionGate::steadyNowMs() const {
     return clockMs_();
+}
+
+qint64 ActionGate::wallNowMs() const {
+    return customClock_ ? clockMs_() : QDateTime::currentMSecsSinceEpoch();
 }
 
 std::optional<GateChallenge> ActionGate::loadChallengeFromStoreLocked(const QString &challengeId) const {
@@ -128,6 +134,13 @@ GateChallenge *ActionGate::findOrLoadChallengeLocked(const QString &challengeId)
     if (!loaded.has_value()) {
         return nullptr;
     }
+    const qint64 steadyNow = steadyNowMs();
+    const qint64 wallNow = wallNowMs();
+    const qint64 remainingMs = loaded->expiresAtMs - wallNow;
+    const qint64 sinceArmedMs = (loaded->armedAtMs > 0 && wallNow >= loaded->armedAtMs)
+        ? (wallNow - loaded->armedAtMs)
+        : 0;
+    steadyTimings_.insert(cid, SteadyTiming{steadyNow - sinceArmedMs, steadyNow + remainingMs});
     auto inserted = challenges_.insert(cid, *loaded);
     return &inserted.value();
 }
@@ -146,12 +159,12 @@ void ActionGate::recordConsumedNonceLocked(
     const QString &nonce,
     const QString &challengeId,
     qint64 expiresAtMs,
-    qint64 now
+    qint64 wallNow
 ) {
     consumedNonces_.insert(nonce);
     if (oplogStore_ && oplogStore_->isOpen()) {
-        (void)oplogStore_->consumeNonce(nonce, challengeId, expiresAtMs, now);
-        (void)oplogStore_->pruneExpiredNonces(now);
+        (void)oplogStore_->consumeNonce(nonce, challengeId, expiresAtMs, wallNow);
+        (void)oplogStore_->pruneExpiredNonces(wallNow);
     }
 }
 
@@ -179,10 +192,20 @@ void ActionGate::persistChallengeLocked(const GateChallenge &ch) {
 
 int ActionGate::pruneExpired(qint64 nowMsOverride) {
     std::lock_guard<std::mutex> lock(mutex_);
-    const qint64 now = nowMsOverride > 0 ? nowMsOverride : nowMs();
+    const qint64 wallNow = nowMsOverride > 0 ? nowMsOverride : wallNowMs();
+    const qint64 steadyNow = nowMsOverride > 0 ? nowMsOverride : steadyNowMs();
     int removed = 0;
     for (auto it = challenges_.begin(); it != challenges_.end();) {
-        if (it->expiresAtMs > 0 && now >= it->expiresAtMs) {
+        bool expired = false;
+        if (nowMsOverride > 0) {
+            expired = (it->expiresAtMs > 0 && wallNow >= it->expiresAtMs);
+        } else {
+            const auto sit = steadyTimings_.constFind(it.key());
+            expired = (sit != steadyTimings_.constEnd() && steadyNow >= sit->expiresAtSteadyMs)
+                || (it->expiresAtMs > 0 && wallNow >= it->expiresAtMs);
+        }
+        if (expired) {
+            steadyTimings_.remove(it.key());
             it = challenges_.erase(it);
             ++removed;
         } else {
@@ -190,8 +213,8 @@ int ActionGate::pruneExpired(qint64 nowMsOverride) {
         }
     }
     if (oplogStore_ && oplogStore_->isOpen()) {
-        removed += oplogStore_->pruneExpiredNonces(now);
-        removed += oplogStore_->pruneExpiredGateChallenges(now);
+        removed += oplogStore_->pruneExpiredNonces(wallNow);
+        removed += oplogStore_->pruneExpiredGateChallenges(wallNow);
     }
     return removed;
 }
@@ -224,7 +247,8 @@ void ActionGate::logDecisionLocked(
 
 GateChallenge ActionGate::createChallenge(const GateChallengeRequest &req) {
     std::lock_guard<std::mutex> lock(mutex_);
-    const qint64 now = nowMs();
+    const qint64 steadyNow = steadyNowMs();
+    const qint64 wallNow = wallNowMs();
     const qint64 boundedTtl = std::clamp(req.ttlMs > 0 ? req.ttlMs : kDefaultChallengeTtlMs, qint64(1000), kMaxChallengeTtlMs);
 
     GateChallenge ch;
@@ -237,9 +261,9 @@ GateChallenge ActionGate::createChallenge(const GateChallengeRequest &req) {
     ch.contextId = req.contextId.trimmed().isEmpty() ? QStringLiteral("personal") : req.contextId.trimmed();
     ch.scope = req.scope.trimmed();
     ch.summary = req.summary;
-    ch.createdAtMs = now;
-    ch.armedAtMs = now;
-    ch.expiresAtMs = now + boundedTtl;
+    ch.createdAtMs = wallNow;
+    ch.armedAtMs = wallNow;
+    ch.expiresAtMs = wallNow + boundedTtl;
     ch.status = QStringLiteral("pending");
 
     const QJsonObject proposalObj{
@@ -255,9 +279,10 @@ GateChallenge ActionGate::createChallenge(const GateChallengeRequest &req) {
     ch.proposalDigest = canon.has_value() ? Crypto::sha256Hex(*canon) : QString();
 
     challenges_.insert(ch.challengeId, ch);
+    steadyTimings_.insert(ch.challengeId, SteadyTiming{steadyNow, steadyNow + boundedTtl});
     persistChallengeLocked(ch);
     if (oplogStore_ && oplogStore_->isOpen()) {
-        (void)oplogStore_->pruneExpiredNonces(now);
+        (void)oplogStore_->pruneExpiredNonces(wallNow);
     }
     return ch;
 }
@@ -273,7 +298,15 @@ bool ActionGate::rearmChallenge(const QString &challengeId, QString *errorOut) {
         if (errorOut) *errorOut = QStringLiteral("challenge_already_resolved");
         return false;
     }
-    ch->armedAtMs = nowMs();
+    const qint64 steadyNow = steadyNowMs();
+    const qint64 wallNow = wallNowMs();
+    ch->armedAtMs = wallNow;
+    auto sit = steadyTimings_.find(ch->challengeId);
+    if (sit != steadyTimings_.end()) {
+        sit->armedAtSteadyMs = steadyNow;
+    } else {
+        steadyTimings_.insert(ch->challengeId, SteadyTiming{steadyNow, steadyNow + (ch->expiresAtMs - wallNow)});
+    }
     if (oplogStore_ && oplogStore_->isOpen()) {
         (void)oplogStore_->updateGateChallengeArmedAt(ch->challengeId, ch->armedAtMs);
     }
@@ -344,10 +377,15 @@ GateVerdict ActionGate::resolveExceptionGate(
         return v;
     }
 
-    const qint64 now = nowMs();
-    if (now >= ch->expiresAtMs) {
+    const qint64 steadyNow = steadyNowMs();
+    const qint64 wallNow = wallNowMs();
+    const SteadyTiming timing = steadyTimings_.value(
+        ch->challengeId,
+        SteadyTiming{steadyNow, steadyNow + (ch->expiresAtMs - wallNow)}
+    );
+    if (steadyNow >= timing.expiresAtSteadyMs || (ch->expiresAtMs > 0 && wallNow >= ch->expiresAtMs)) {
         ch->status = QStringLiteral("expired");
-        recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, now);
+        recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, wallNow);
         if (oplogStore_ && oplogStore_->isOpen()) {
             (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status);
         }
@@ -358,7 +396,7 @@ GateVerdict ActionGate::resolveExceptionGate(
     }
 
     if (action == GateResolutionAction::Approve) {
-        const qint64 elapsed = now - ch->armedAtMs;
+        const qint64 elapsed = steadyNow - timing.armedAtSteadyMs;
         if (elapsed < kMinArmingDelayMs) {
             v.errorCode = QStringLiteral("exception_gate_arming_delay_not_elapsed");
             v.reason = QStringLiteral("400ms ExceptionGate arming delay has not elapsed (%1ms)").arg(elapsed);
@@ -368,7 +406,7 @@ GateVerdict ActionGate::resolveExceptionGate(
     }
 
     // Consume single-use nonce on valid resolution.
-    recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, now);
+    recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, wallNow);
     ch->authMethod = authMethod.trimmed().isEmpty() ? QStringLiteral("trusted_ui") : authMethod.trimmed();
     if (action == GateResolutionAction::Approve) {
         ch->status = QStringLiteral("approved");
@@ -440,10 +478,15 @@ GateVerdict ActionGate::resolveInlineElicitation(
         return v;
     }
 
-    const qint64 now = nowMs();
-    if (now >= ch->expiresAtMs) {
+    const qint64 steadyNow = steadyNowMs();
+    const qint64 wallNow = wallNowMs();
+    const SteadyTiming timing = steadyTimings_.value(
+        ch->challengeId,
+        SteadyTiming{steadyNow, steadyNow + (ch->expiresAtMs - wallNow)}
+    );
+    if (steadyNow >= timing.expiresAtSteadyMs || (ch->expiresAtMs > 0 && wallNow >= ch->expiresAtMs)) {
         ch->status = QStringLiteral("expired");
-        recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, now);
+        recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, wallNow);
         if (oplogStore_ && oplogStore_->isOpen()) {
             (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status);
         }
@@ -452,7 +495,7 @@ GateVerdict ActionGate::resolveInlineElicitation(
         return v;
     }
 
-    recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, now);
+    recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, wallNow);
     if (action == GateResolutionAction::Approve) {
         ch->status = QStringLiteral("approved");
         v.ok = true;
@@ -508,7 +551,12 @@ GateVerdict ActionGate::checkMcpToolCallSpoofGuard(
             }
             v.proposalDigest = ch->proposalDigest;
             const QString cleanDigest = expectedProposalDigest.trimmed();
-            const qint64 now = nowMs();
+            const qint64 steadyNow = steadyNowMs();
+            const qint64 wallNow = wallNowMs();
+            const SteadyTiming timing = steadyTimings_.value(
+                ch->challengeId,
+                SteadyTiming{steadyNow, steadyNow + (ch->expiresAtMs - wallNow)}
+            );
             if (ch->tier != GateTier::ExceptionGate) {
                 v.errorCode = QStringLiteral("exception_gate_challenge_required");
                 v.reason = QStringLiteral("Referenced challenge is not an ExceptionGate challenge");
@@ -519,7 +567,7 @@ GateVerdict ActionGate::checkMcpToolCallSpoofGuard(
                 v.reason = QStringLiteral("ExceptionGate challenge is not in approved state (status=%1)").arg(ch->status);
                 return v;
             }
-            if (now >= ch->expiresAtMs) {
+            if (steadyNow >= timing.expiresAtSteadyMs || (ch->expiresAtMs > 0 && wallNow >= ch->expiresAtMs)) {
                 ch->status = QStringLiteral("expired");
                 if (oplogStore_ && oplogStore_->isOpen()) {
                     (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status);

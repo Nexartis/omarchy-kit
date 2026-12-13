@@ -7,6 +7,7 @@
 #include <QHash>
 
 #include <algorithm>
+#include <condition_variable>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -93,13 +94,69 @@ struct TaskGroupCoordinator::GroupState {
 };
 
 struct TaskGroupCoordinator::CoreState {
-    Core::CancellationRegistry *registry = nullptr; // non-owning (ownedRegistry_ lives longer or caller owns)
-    SqliteStore *store = nullptr;                   // non-owning
+    Core::CancellationRegistry *registry = nullptr; // non-owning (drained via activeCalls/drainCv before teardown)
+    SqliteStore *store = nullptr;                   // non-owning (drained via activeCalls/drainCv before teardown)
 
     mutable std::mutex mutex;
+    std::condition_variable drainCv;
+    int activeCalls = 0;
     bool alive = true;
     QHash<QString, std::shared_ptr<GroupState>> activeGroups;
     QHash<QString, TaskGroupSummary> completedSummaries;
+
+    // RAII scope guard pairing an increment of CoreState::activeCalls (performed under core->mutex)
+    // with a guaranteed decrement and drainCv notification on scope exit or explicit release().
+    class ActiveCallGuard {
+    public:
+        ActiveCallGuard() = default;
+        explicit ActiveCallGuard(std::shared_ptr<CoreState> core)
+            : core_(std::move(core)), active_(true) {}
+
+        ~ActiveCallGuard() {
+            release();
+        }
+
+        ActiveCallGuard(const ActiveCallGuard &) = delete;
+        ActiveCallGuard &operator=(const ActiveCallGuard &) = delete;
+
+        ActiveCallGuard(ActiveCallGuard &&other) noexcept
+            : core_(std::move(other.core_)), active_(other.active_) {
+            other.active_ = false;
+        }
+
+        ActiveCallGuard &operator=(ActiveCallGuard &&other) noexcept {
+            if (this != &other) {
+                release();
+                core_ = std::move(other.core_);
+                active_ = other.active_;
+                other.active_ = false;
+            }
+            return *this;
+        }
+
+        void release() {
+            if (!active_ || !core_) {
+                return;
+            }
+            active_ = false;
+            bool drained = false;
+            {
+                std::lock_guard<std::mutex> lk(core_->mutex);
+                if (core_->activeCalls > 0) {
+                    --core_->activeCalls;
+                }
+                drained = (core_->activeCalls == 0);
+            }
+            if (drained) {
+                core_->drainCv.notify_all();
+            }
+            core_.reset();
+        }
+
+    private:
+        std::shared_ptr<CoreState> core_;
+        bool active_ = false;
+    };
 };
 
 TaskGroupCoordinator::TaskGroupCoordinator(
@@ -125,12 +182,22 @@ TaskGroupCoordinator::~TaskGroupCoordinator() {
         reg = core_->registry;
         toCancel = core_->activeGroups.keys();
         core_->activeGroups.clear();
+    }
+    if (reg) {
+        for (const QString &gid : toCancel) {
+            reg->cancel(gid);
+        }
+    }
+    // Wait until every in-flight callback/pump/finalize holding registry or store drains
+    // before nulling pointers and destroying ownedRegistry_.
+    {
+        std::unique_lock<std::mutex> lk(core_->mutex);
+        core_->drainCv.wait(lk, [&]() { return core_->activeCalls == 0; });
         core_->registry = nullptr;
         core_->store = nullptr;
     }
     if (reg) {
         for (const QString &gid : toCancel) {
-            reg->cancel(gid);
             reg->unregister(gid);
         }
     }
@@ -168,6 +235,7 @@ QString TaskGroupCoordinator::submitGroup(
 
     Core::CancellationRegistry *reg = nullptr;
     SqliteStore *store = nullptr;
+    CoreState::ActiveCallGuard callGuard;
     {
         std::lock_guard<std::mutex> lk(core_->mutex);
         if (!core_->alive) {
@@ -176,6 +244,8 @@ QString TaskGroupCoordinator::submitGroup(
         reg = core_->registry;
         store = core_->store;
         core_->activeGroups.insert(gid, group);
+        ++core_->activeCalls;
+        callGuard = CoreState::ActiveCallGuard(core_);
     }
 
     if (reg) {
@@ -195,6 +265,7 @@ QString TaskGroupCoordinator::submitGroup(
         (void)store->upsertTaskGroup(row);
     }
 
+    callGuard.release();
     pump(core_, group);
     return gid;
 }
@@ -207,6 +278,7 @@ bool TaskGroupCoordinator::cancelGroup(const QString &groupId) {
 
     std::shared_ptr<GroupState> group;
     Core::CancellationRegistry *reg = nullptr;
+    CoreState::ActiveCallGuard callGuard;
     {
         std::lock_guard<std::mutex> lk(core_->mutex);
         if (!core_->alive) {
@@ -218,6 +290,8 @@ bool TaskGroupCoordinator::cancelGroup(const QString &groupId) {
         }
         group = it.value();
         reg = core_->registry;
+        ++core_->activeCalls;
+        callGuard = CoreState::ActiveCallGuard(core_);
     }
 
     bool shouldCancelRegistry = false;
@@ -238,6 +312,7 @@ bool TaskGroupCoordinator::cancelGroup(const QString &groupId) {
         reg->cancel(gid);
     }
 
+    callGuard.release();
     pump(core_, group);
     return true;
 }
@@ -307,14 +382,22 @@ void TaskGroupCoordinator::pump(
         bool shouldFinalize = false;
 
         Core::CancellationRegistry *reg = nullptr;
+        CoreState::ActiveCallGuard callGuard;
+        bool notAlive = false;
         {
             std::lock_guard<std::mutex> clk(core->mutex);
             if (!core->alive) {
-                std::lock_guard<std::mutex> glk(group->mutex);
-                group->pumping = false;
-                return;
+                notAlive = true;
+            } else {
+                reg = core->registry;
+                ++core->activeCalls;
+                callGuard = CoreState::ActiveCallGuard(core);
             }
-            reg = core->registry;
+        }
+        if (notAlive) {
+            std::lock_guard<std::mutex> glk(group->mutex);
+            group->pumping = false;
+            return;
         }
 
         {
@@ -364,6 +447,8 @@ void TaskGroupCoordinator::pump(
             }
         }
 
+        callGuard.release();
+
         if (shouldFinalize) {
             finalizeGroup(core, group);
             return;
@@ -380,12 +465,15 @@ void TaskGroupCoordinator::pump(
                 return;
             }
             Core::CancellationRegistry *cbReg = nullptr;
+            CoreState::ActiveCallGuard cbGuard;
             {
                 std::lock_guard<std::mutex> clk(lockedCore->mutex);
                 if (!lockedCore->alive) {
                     return;
                 }
                 cbReg = lockedCore->registry;
+                ++lockedCore->activeCalls;
+                cbGuard = CoreState::ActiveCallGuard(lockedCore);
             }
 
             bool triggerCancel = false;
@@ -452,6 +540,7 @@ void TaskGroupCoordinator::pump(
                 }
             }
 
+            cbGuard.release();
             pump(lockedCore, group);
         };
 
@@ -506,6 +595,7 @@ void TaskGroupCoordinator::finalizeGroup(
 
     Core::CancellationRegistry *reg = nullptr;
     SqliteStore *store = nullptr;
+    CoreState::ActiveCallGuard callGuard;
     {
         std::lock_guard<std::mutex> clk(core->mutex);
         if (!core->alive) {
@@ -515,6 +605,8 @@ void TaskGroupCoordinator::finalizeGroup(
         store = core->store;
         core->activeGroups.remove(summary.groupId);
         core->completedSummaries.insert(summary.groupId, summary);
+        ++core->activeCalls;
+        callGuard = CoreState::ActiveCallGuard(core);
     }
 
     if (reg) {
@@ -537,6 +629,8 @@ void TaskGroupCoordinator::finalizeGroup(
         row.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
         (void)store->upsertTaskGroup(row);
     }
+
+    callGuard.release();
 
     if (onDone) {
         onDone(summary.results);

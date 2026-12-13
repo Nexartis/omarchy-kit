@@ -547,6 +547,19 @@ bool verifyAgentCard(
             continue;
         }
         const QJsonObject protObj = protDoc->object();
+        // RFC 7515 §4.1.11: reject any critical extension parameter (none are supported here).
+        if (protObj.contains(QStringLiteral("crit"))) {
+            setErr(errorOut, QStringLiteral("agent_card_unsupported_crit_header"));
+            return false;
+        }
+        if (protObj.value(QStringLiteral("typ")).toString() != QLatin1String("a2a-agent-card+json")) {
+            setErr(errorOut, QStringLiteral("agent_card_invalid_jws_typ"));
+            return false;
+        }
+        if (!protObj.value(QStringLiteral("jcs")).isBool() || !protObj.value(QStringLiteral("jcs")).toBool(false)) {
+            setErr(errorOut, QStringLiteral("agent_card_jcs_required"));
+            return false;
+        }
         const QString alg = protObj.value(QStringLiteral("alg")).toString();
         const QByteArray signingInput = protStr.toLatin1() + '.' + payloadB64Url;
 

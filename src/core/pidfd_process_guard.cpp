@@ -31,10 +31,11 @@ namespace {
 
 struct ScopedDupFd {
     int fd = -1;
+    pid_t pid = -1;
     pid_t pgid = -1;
 
-    ScopedDupFd(int duplicatedFd, pid_t groupPgid)
-        : fd(duplicatedFd), pgid(groupPgid) {}
+    ScopedDupFd(int duplicatedFd, pid_t targetPid, pid_t groupPgid)
+        : fd(duplicatedFd), pid(targetPid), pgid(groupPgid) {}
 
     ~ScopedDupFd() {
         if (fd >= 0) {
@@ -47,15 +48,23 @@ struct ScopedDupFd {
     ScopedDupFd &operator=(const ScopedDupFd &) = delete;
 };
 
-// Sends `sig` to the process group pinned by `pidfd` (or to the single process if
-// `pgid` equals our own process group, so we can never accidentally kill ourselves).
-bool sendGroupSignal(int pidfd, pid_t pgid, int sig) {
+// Sends `sig` to the process group pinned by `pidfd`, ONLY after live verification
+// that the target lives in both a distinct session (::getsid(pid) != ::getsid(0))
+// and a distinct process group (::getpgid(pid) != ::getpgrp()). If either live check
+// fails (or returns -1), falls back strictly to signaling the single `pidfd` without
+// PIDFD_SIGNAL_PROCESS_GROUP and never invokes kill(-pgid, ...) against our own group.
+bool sendGroupSignal(int pidfd, pid_t pid, pid_t pgid, int sig) {
     if (pidfd < 0) {
         return false;
     }
 
     const pid_t selfPgrp = ::getpgrp();
-    const bool separateGroup = (pgid > 0 && pgid != selfPgrp);
+    const pid_t selfSid = ::getsid(0);
+    const pid_t liveSid = (pid > 0) ? ::getsid(pid) : static_cast<pid_t>(-1);
+    const pid_t livePgid = (pid > 0) ? ::getpgid(pid) : static_cast<pid_t>(-1);
+    const bool separateGroup = (pgid > 0 && pgid != selfPgrp)
+        && (selfSid > 0 && liveSid > 0 && liveSid != selfSid)
+        && (livePgid > 0 && livePgid != selfPgrp);
 
 #ifdef SYS_pidfd_send_signal
     if (separateGroup) {
@@ -77,15 +86,15 @@ bool sendGroupSignal(int pidfd, pid_t pgid, int sig) {
             return false;
         }
         // Kernel predates PIDFD_SIGNAL_PROCESS_GROUP (Linux < 6.9):
-        // Fall back to kill(-pgid, sig).
-        return ::kill(-pgid, sig) == 0;
+        // Fall back to kill(-livePgid, sig) only against the live-verified separate group.
+        return ::kill(-livePgid, sig) == 0;
     }
 
     const long rc = ::syscall(SYS_pidfd_send_signal, pidfd, sig, nullptr, 0U);
     return rc == 0;
 #else
     if (separateGroup) {
-        return ::kill(-pgid, sig) == 0;
+        return ::kill(-livePgid, sig) == 0;
     }
     return false;
 #endif
@@ -126,7 +135,11 @@ PidfdProcessGuard &PidfdProcessGuard::operator=(PidfdProcessGuard &&other) noexc
 void PidfdProcessGuard::installChildModifier(QProcess &process, bool killOnParentDeath) {
     process.setChildProcessModifier([killOnParentDeath]() noexcept {
         // Strictly async-signal-safe syscalls only.
-        (void)::setpgid(0, 0);
+        // Place the child in a new session (and its own process group) so it cannot
+        // call setpgid(0, parent_pgid) to rejoin our process group.
+        if (::setsid() < 0) {
+            (void)::setpgid(0, 0);
+        }
         if (killOnParentDeath) {
             (void)::prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
         }
@@ -174,7 +187,7 @@ bool PidfdProcessGuard::terminateGroupGracefully(QObject *context, int sigkillDe
         return false;
     }
 
-    const bool delivered = sendGroupSignal(fd_, pgid_, SIGTERM);
+    const bool delivered = sendGroupSignal(fd_, pid_, pgid_, SIGTERM);
     if (!delivered) {
         return false;
     }
@@ -187,16 +200,19 @@ bool PidfdProcessGuard::terminateGroupGracefully(QObject *context, int sigkillDe
     }
 
     const int delayMs = std::max(0, sigkillDelayMs);
-    auto handle = std::make_shared<ScopedDupFd>(dupFd, pgid_);
+    auto handle = std::make_shared<ScopedDupFd>(dupFd, pid_, pgid_);
     auto escalate = [handle]() {
         if (!handle || handle->fd < 0) {
             return;
         }
-        // For separate process groups, sendGroupSignal with PIDFD_SIGNAL_PROCESS_GROUP
-        // safely signals any remaining grandchildren even if the group leader exited.
-        // For single-process fallback (same pgrp), check liveness first.
         const pid_t selfPgrp = ::getpgrp();
-        if (handle->pgid <= 0 || handle->pgid == selfPgrp) {
+        const pid_t selfSid = ::getsid(0);
+        const pid_t liveSid = (handle->pid > 0) ? ::getsid(handle->pid) : static_cast<pid_t>(-1);
+        const pid_t livePgid = (handle->pid > 0) ? ::getpgid(handle->pid) : static_cast<pid_t>(-1);
+        const bool separateGroup = (handle->pgid > 0 && handle->pgid != selfPgrp)
+            && (selfSid > 0 && liveSid > 0 && liveSid != selfSid)
+            && (livePgid > 0 && livePgid != selfPgrp);
+        if (!separateGroup) {
             pollfd pfd {};
             pfd.fd = handle->fd;
             pfd.events = POLLIN;
@@ -204,7 +220,7 @@ bool PidfdProcessGuard::terminateGroupGracefully(QObject *context, int sigkillDe
                 return;
             }
         }
-        (void)sendGroupSignal(handle->fd, handle->pgid, SIGKILL);
+        (void)sendGroupSignal(handle->fd, handle->pid, handle->pgid, SIGKILL);
     };
 
     if (context) {
@@ -219,7 +235,7 @@ void PidfdProcessGuard::killGroupNow() {
     if (fd_ < 0) {
         return;
     }
-    (void)sendGroupSignal(fd_, pgid_, SIGKILL);
+    (void)sendGroupSignal(fd_, pid_, pgid_, SIGKILL);
 }
 
 void PidfdProcessGuard::reset() {

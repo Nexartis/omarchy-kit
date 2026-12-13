@@ -133,11 +133,17 @@ public:
     int pruneExpired(qint64 nowMsOverride = 0);
 
 private:
-    qint64 nowMs() const;
+    struct SteadyTiming {
+        qint64 armedAtSteadyMs = 0;
+        qint64 expiresAtSteadyMs = 0;
+    };
+
+    qint64 steadyNowMs() const;
+    qint64 wallNowMs() const;
     GateChallenge *findOrLoadChallengeLocked(const QString &challengeId);
     std::optional<GateChallenge> loadChallengeFromStoreLocked(const QString &challengeId) const;
     bool isNonceConsumedLocked(const QString &nonce) const;
-    void recordConsumedNonceLocked(const QString &nonce, const QString &challengeId, qint64 expiresAtMs, qint64 now);
+    void recordConsumedNonceLocked(const QString &nonce, const QString &challengeId, qint64 expiresAtMs, qint64 wallNow);
     void persistChallengeLocked(const GateChallenge &ch);
     void logDecisionLocked(
         const GateChallenge &ch,
@@ -148,8 +154,10 @@ private:
     SqliteStore *oplogStore_ = nullptr;
     const Crypto::ReceiptSigner *signer_ = nullptr;
     SteadyClockMsFn clockMs_;
+    bool customClock_ = false;
     mutable std::mutex mutex_;
     QHash<QString, GateChallenge> challenges_;
+    QHash<QString, SteadyTiming> steadyTimings_;
     QSet<QString> consumedNonces_;
 };
 

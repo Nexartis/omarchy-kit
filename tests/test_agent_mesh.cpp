@@ -16,8 +16,10 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 
+#include <atomic>
 #include <list>
 #include <memory>
+#include <thread>
 #include <vector>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -2512,6 +2514,554 @@ private slots:
         QCOMPARE(cliFailSpy.count(), 1);
         QCOMPARE(cliFailSpy.first().first().toString(), QStringLiteral("privacy_egress_blocked"));
         shieldLock.release();
+    }
+
+    void testReview10RemediationRegressions() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        // --------------------------------------------------------------------
+        // P1 #1: TaskGroupCoordinator teardown UAF multi-threaded ASan stress
+        // --------------------------------------------------------------------
+        {
+            SqliteStore tgStore;
+            SqliteStoreOpenOptions tgOpts;
+            tgOpts.dbPath = tmp.path() + QStringLiteral("/tg_teardown_stress.db");
+            QVERIFY(tgStore.open(tgOpts).ok);
+
+            for (int iter = 0; iter < 25; ++iter) {
+                std::vector<std::thread> workers;
+                std::atomic<bool> go{false};
+                {
+                    // Uses owned CancellationRegistry (nullptr) + non-owning SqliteStore
+                    TaskGroupCoordinator coord(nullptr, &tgStore);
+                    QList<TaskGroupCoordinator::WorkItem> items;
+                    for (int i = 0; i < 8; ++i) {
+                        items.append([&workers, &go, i](int, std::stop_token tok, TaskGroupCoordinator::CompletionCallback done) {
+                            workers.emplace_back([&go, i, tok, done = std::move(done)]() {
+                                while (!go.load(std::memory_order_acquire) && !tok.stop_requested()) {
+                                    std::this_thread::yield();
+                                }
+                                if ((i & 1) == 0) {
+                                    std::this_thread::yield();
+                                }
+                                done(!tok.stop_requested(), QJsonObject{{QStringLiteral("i"), i}}, tok.stop_requested() ? QStringLiteral("cancelled") : QString());
+                            });
+                        });
+                    }
+                    const QString gid = coord.submitGroup(items, GroupPolicy::CollectAll, 8);
+                    QVERIFY(!gid.isEmpty());
+                    go.store(true, std::memory_order_release);
+                    if ((iter & 1) == 0) {
+                        std::this_thread::yield();
+                    }
+                    // Destroy coord while worker threads are concurrently invoking done(...)!
+                }
+                for (auto &t : workers) {
+                    if (t.joinable()) {
+                        t.join();
+                    }
+                }
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // P1 #2: advanceTaskAfterElicitation MUST enforce TaintLatch & ActionGate
+        // --------------------------------------------------------------------
+        {
+            SqliteStore store;
+            SqliteStoreOpenOptions opts;
+            opts.dbPath = tmp.path() + QStringLiteral("/mcp_r10_taint.db");
+            QVERIFY(store.open(opts).ok);
+
+            qint64 fakeClockMs = 100000;
+            ActionGate gate(&store, nullptr, [&fakeClockMs]() { return fakeClockMs; });
+            AppIdentity id;
+            id.appId = QStringLiteral("omarchy-r10-taint");
+            McpServer mcp(id, &store, &gate);
+
+            int mutationExecCount = 0;
+            mcp.registerTool(
+                McpToolSpec{QStringLiteral("mutate_after_elicit"), QStringLiteral("Mutating tool with form elicitation"), {}, GateTier::InlineElicitation, false, false, false},
+                [&](const QString &, const QJsonObject &args, const McpRequestContext &ctx) {
+                    if (ctx.inputResponses.isEmpty()) {
+                        return McpServer::makeFormElicitation(
+                            QStringLiteral("Confirm note"),
+                            QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}, {QStringLiteral("properties"), QJsonObject{{QStringLiteral("note"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}}}
+                        );
+                    }
+                    ++mutationExecCount;
+                    return McpServer::makeCompleted(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("target"), args.value(QStringLiteral("target")).toString()}});
+                }
+            );
+
+            auto latch = std::make_shared<TaintLatch>();
+            McpRequestContext ctx;
+            ctx.protocolVersion = QStringLiteral("2026-07-28");
+            ctx.callerId = QStringLiteral("pid:1000:501");
+            ctx.taintLatch = latch;
+
+            // Create two input_required tasks while session is CLEAN (one for tasks/update, one for elicitation/respond)
+            auto createTask = [&](int reqId, const QString &target) -> QPair<QString, QString> {
+                const QJsonObject resp = mcp.handleJsonRpc(
+                    QJsonObject{
+                        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                        {QStringLiteral("id"), reqId},
+                        {QStringLiteral("method"), QStringLiteral("tools/call")},
+                        {QStringLiteral("params"),
+                         QJsonObject{
+                             {QStringLiteral("name"), QStringLiteral("mutate_after_elicit")},
+                             {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("target"), target}}},
+                             {QStringLiteral("task"), QJsonObject{{QStringLiteral("ttl"), 60000}}},
+                         }},
+                    },
+                    ctx
+                );
+                const QJsonObject res = resp.value(QStringLiteral("result")).toObject();
+                const QString tid = res.value(QStringLiteral("task")).toObject().value(QStringLiteral("taskId")).toString();
+                const QString eid = res.value(QStringLiteral("_meta")).toObject()
+                                        .value(QString::fromLatin1(kMcpMetaPendingElicitations)).toArray()
+                                        .first().toObject().value(QStringLiteral("elicitationId")).toString();
+                return {tid, eid};
+            };
+
+            const auto [tidA, eidA] = createTask(1, QStringLiteral("fileA"));
+            const auto [tidB, eidB] = createTask(2, QStringLiteral("fileB"));
+            const auto [tidC, eidC] = createTask(3, QStringLiteral("fileC"));
+            QVERIFY(!tidA.isEmpty() && !eidA.isEmpty());
+            QVERIFY(!tidB.isEmpty() && !eidB.isEmpty());
+            QVERIFY(!tidC.isEmpty() && !eidC.isEmpty());
+
+            // Now TAINT the session AFTER the input_required tasks were created!
+            latch->observe(ContextTaintLevel::EphemeralRemote, QStringLiteral("rc-post-taint"), QStringLiteral("did:key:remote"));
+
+            // 1) tasks/update without ExceptionGate approval MUST fail closed & NOT invoke tool handler!
+            const QJsonObject updA = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 10},
+                    {QStringLiteral("method"), QStringLiteral("tasks/update")},
+                    {QStringLiteral("params"),
+                     QJsonObject{
+                         {QStringLiteral("taskId"), tidA},
+                         {QStringLiteral("inputResponses"),
+                          QJsonObject{{eidA, QJsonObject{{QStringLiteral("action"), QStringLiteral("accept")}, {QStringLiteral("content"), QJsonObject{{QStringLiteral("note"), QStringLiteral("go")}}}}}}},
+                     }},
+                },
+                ctx
+            );
+            QCOMPARE(mutationExecCount, 0);
+            QCOMPARE(updA.value(QStringLiteral("result")).toObject().value(QStringLiteral("status")).toString(), QStringLiteral("failed"));
+            const QJsonObject resA = mcp.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 11}, {QStringLiteral("method"), QStringLiteral("tasks/result")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("taskId"), tidA}}}},
+                ctx
+            );
+            const QString txtA = resA.value(QStringLiteral("result")).toObject().value(QStringLiteral("content")).toArray().first().toObject().value(QStringLiteral("text")).toString();
+            QVERIFY(resA.value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool());
+            QVERIFY(txtA.contains(QStringLiteral("exception_gate_required")));
+            QVERIFY(txtA.contains(QStringLiteral("\"taint_escalated\":true")));
+
+            // 2) elicitation/respond without ExceptionGate approval MUST ALSO fail closed & NOT invoke tool handler!
+            const QJsonObject respB = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 12},
+                    {QStringLiteral("method"), QStringLiteral("elicitation/respond")},
+                    {QStringLiteral("params"),
+                     QJsonObject{
+                         {QStringLiteral("elicitationId"), eidB},
+                         {QStringLiteral("action"), QStringLiteral("accept")},
+                         {QStringLiteral("content"), QJsonObject{{QStringLiteral("note"), QStringLiteral("go")}}},
+                     }},
+                },
+                ctx
+            );
+            QCOMPARE(mutationExecCount, 0);
+            QCOMPARE(respB.value(QStringLiteral("result")).toObject().value(QStringLiteral("task")).toObject().value(QStringLiteral("status")).toString(), QStringLiteral("failed"));
+
+            // 3) Providing a genuinely Trusted-UI-approved ExceptionGate challenge bound to (toolName, args) succeeds!
+            const GateChallenge chC = gate.createChallenge(GateChallengeRequest{
+                GateTier::ExceptionGate,
+                QStringLiteral("mutate_after_elicit"),
+                QStringLiteral("egress"),
+                QStringLiteral("personal"),
+                QStringLiteral("mcp.tool:mutate_after_elicit"),
+                QStringLiteral("Approve tainted mutation"),
+                QJsonObject{{QStringLiteral("target"), QStringLiteral("fileC")}},
+            });
+            PeerProvenance trustedUi;
+            trustedUi.verified = true;
+            trustedUi.isTrustedUiScope = true;
+            fakeClockMs += 500;
+            QVERIFY(gate.resolveExceptionGate(chC.challengeId, chC.nonce, GateResolutionAction::Approve, trustedUi).allowed);
+
+            const QJsonObject updC = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 13},
+                    {QStringLiteral("method"), QStringLiteral("tasks/update")},
+                    {QStringLiteral("params"),
+                     QJsonObject{
+                         {QStringLiteral("taskId"), tidC},
+                         {QStringLiteral("inputResponses"),
+                          QJsonObject{{eidC, QJsonObject{{QStringLiteral("action"), QStringLiteral("accept")}, {QStringLiteral("content"), QJsonObject{{QStringLiteral("note"), QStringLiteral("approved")}}}}}}},
+                         {QStringLiteral("_meta"), QJsonObject{{QStringLiteral("io.omarchy/exceptionGateChallengeId"), chC.challengeId}}},
+                     }},
+                },
+                ctx
+            );
+            QCOMPARE(mutationExecCount, 1);
+            QCOMPARE(updC.value(QStringLiteral("result")).toObject().value(QStringLiteral("status")).toString(), QStringLiteral("completed"));
+        }
+
+        // --------------------------------------------------------------------
+        // P2 #4: ActionGate wall-clock UTC persistence vs SqliteStore pruning
+        // --------------------------------------------------------------------
+        {
+            SqliteStore store;
+            SqliteStoreOpenOptions opts;
+            opts.dbPath = tmp.path() + QStringLiteral("/action_gate_wallclock.db");
+            QVERIFY(store.open(opts).ok);
+
+            // Default production clocks (steady_clock in-memory + wall-clock UTC in SQLite)
+            ActionGate gate(&store, nullptr);
+            const qint64 wallBefore = QDateTime::currentMSecsSinceEpoch();
+            const GateChallenge ch = gate.createChallenge(GateChallengeRequest{
+                GateTier::ExceptionGate,
+                QStringLiteral("fs.delete"),
+                QStringLiteral("destructive"),
+                QStringLiteral("personal"),
+                QStringLiteral("fs:delete"),
+                QStringLiteral("Wall-clock test"),
+                QJsonObject{{QStringLiteral("path"), QStringLiteral("/tmp/wc")}},
+                60000,
+            });
+            QVERIFY(ch.createdAtMs >= wallBefore - 1000);
+            QVERIFY(ch.expiresAtMs >= wallBefore + 59000);
+
+            // Direct SqliteStore wall-clock prune with default nowMs=0 MUST NOT wipe active challenge!
+            QCOMPARE(store.pruneExpiredGateChallenges(), 0);
+            QVERIFY(store.getGateChallenge(ch.challengeId).has_value());
+
+            // Deny immediately (no 400ms wait needed for Deny) to record consumed nonce
+            PeerProvenance trustedUi;
+            trustedUi.verified = true;
+            trustedUi.isTrustedUiScope = true;
+            const GateVerdict denied = gate.resolveExceptionGate(ch.challengeId, ch.nonce, GateResolutionAction::Deny, trustedUi);
+            QVERIFY(denied.ok && !denied.allowed);
+
+            // Direct SqliteStore wall-clock prune with default nowMs=0 MUST NOT wipe active consumed nonce!
+            QCOMPARE(store.pruneExpiredNonces(), 0);
+            QVERIFY(store.isNonceConsumed(ch.nonce));
+
+            // Pruning past wall-clock expiresAtMs MUST remove both!
+            QCOMPARE(store.pruneExpiredGateChallenges(ch.expiresAtMs + 1), 1);
+            QCOMPARE(store.pruneExpiredNonces(ch.expiresAtMs + 1), 1);
+            QVERIFY(!store.getGateChallenge(ch.challengeId).has_value());
+            QVERIFY(!store.isNonceConsumed(ch.nonce));
+        }
+
+        // --------------------------------------------------------------------
+        // P2 #5: AcpClient empty-sessionId_ demux bypass before session/new
+        // --------------------------------------------------------------------
+        {
+            AppIdentity id;
+            id.appId = QStringLiteral("omarchy-acp-demux-pre");
+            AcpClient preClient(id, QStringLiteral("bezz_"));
+
+            QVector<QJsonObject> outbound;
+            preClient.connectTransport([&](const QJsonObject &m) {
+                outbound.append(m);
+                // Intentionally hold initialize / session/new pending so sessionId_ stays empty!
+            });
+            QVERIFY(preClient.sessionId().isEmpty());
+
+            QSignalSpy chunkSpy(&preClient, &AcpClient::chunkReceived);
+            QSignalSpy thoughtSpy(&preClient, &AcpClient::thoughtChunkReceived);
+
+            // Feed session/update with non-empty AND empty sessionId while sessionId_ is still empty
+            for (const QString &sid : {QStringLiteral("sid-early"), QString()}) {
+                preClient.feedMessage(QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("method"), QStringLiteral("session/update")},
+                    {QStringLiteral("params"),
+                     QJsonObject{
+                         {QStringLiteral("sessionId"), sid},
+                         {QStringLiteral("update"), QJsonObject{{QStringLiteral("sessionUpdate"), QStringLiteral("agent_message_chunk")}, {QStringLiteral("text"), QStringLiteral("injected")}}},
+                     }},
+                });
+            }
+            QCOMPARE(chunkSpy.count(), 0);
+            QCOMPARE(thoughtSpy.count(), 0);
+
+            // Feed session/request_permission while sessionId_ is still empty -> MUST reply cancelled!
+            outbound.clear();
+            preClient.feedMessage(QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), 77},
+                {QStringLiteral("method"), QStringLiteral("session/request_permission")},
+                {QStringLiteral("params"),
+                 QJsonObject{
+                     {QStringLiteral("sessionId"), QStringLiteral("sid-early")},
+                     {QStringLiteral("toolCall"), QJsonObject{{QStringLiteral("name"), QStringLiteral("bezz_search")}}},
+                     {QStringLiteral("options"), QJsonArray{QJsonObject{{QStringLiteral("kind"), QStringLiteral("allow_once")}, {QStringLiteral("optionId"), QStringLiteral("a1")}}}},
+                 }},
+            });
+            QCOMPARE(outbound.size(), 1);
+            QCOMPARE(
+                outbound.last().value(QStringLiteral("result")).toObject().value(QStringLiteral("outcome")).toObject().value(QStringLiteral("outcome")).toString(),
+                QStringLiteral("cancelled")
+            );
+        }
+
+        // --------------------------------------------------------------------
+        // P2 #6: Session-caller binding, atomic elicitation consume (no oracle),
+        //        unlinked task substitution rejection, and expired idempotency key
+        // --------------------------------------------------------------------
+        {
+            SqliteStore store;
+            SqliteStoreOpenOptions opts;
+            opts.dbPath = tmp.path() + QStringLiteral("/mcp_r10_p2_6.db");
+            QVERIFY(store.open(opts).ok);
+            ActionGate gate(&store, nullptr);
+            AppIdentity id;
+            id.appId = QStringLiteral("omarchy-r10-p2-6");
+            McpServer mcp(id, &store, &gate);
+
+            mcp.registerTool(
+                McpToolSpec{QStringLiteral("echo_id"), QStringLiteral("Echo"), {}, GateTier::AutoAllow, true, false, false},
+                [](const QString &, const QJsonObject &args, const McpRequestContext &) {
+                    return McpServer::makeCompleted(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("v"), args.value(QStringLiteral("v")).toString()}});
+                }
+            );
+            mcp.registerTool(
+                McpToolSpec{QStringLiteral("ask_step"), QStringLiteral("Form elicitation"), {}, GateTier::InlineElicitation, false, false, false},
+                [](const QString &, const QJsonObject &, const McpRequestContext &ctx) {
+                    if (ctx.inputResponses.isEmpty()) {
+                        return McpServer::makeFormElicitation(
+                            QStringLiteral("Provide tag"),
+                            QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}, {QStringLiteral("properties"), QJsonObject{{QStringLiteral("tag"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}}}
+                        );
+                    }
+                    return McpServer::makeCompleted(QJsonObject{{QStringLiteral("ok"), true}});
+                }
+            );
+
+            // 6a. Session-caller binding on 2025-11-25 sessions
+            McpRequestContext callerA;
+            callerA.callerId = QStringLiteral("pid:1000:111");
+            const QJsonObject initA = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 1},
+                    {QStringLiteral("method"), QStringLiteral("initialize")},
+                    {QStringLiteral("params"), QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2025-11-25")}}},
+                },
+                callerA
+            );
+            const QString sidA = initA.value(QStringLiteral("result")).toObject().value(QStringLiteral("sessionId")).toString();
+            QVERIFY(!sidA.isEmpty());
+
+            callerA.sessionId = sidA;
+            const QJsonObject okA = mcp.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 2}, {QStringLiteral("method"), QStringLiteral("tools/list")}},
+                callerA
+            );
+            QVERIFY(okA.contains(QStringLiteral("result")));
+
+            McpRequestContext callerB;
+            callerB.callerId = QStringLiteral("pid:1000:222");
+            callerB.sessionId = sidA;
+            const QJsonObject hijackB = mcp.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 3}, {QStringLiteral("method"), QStringLiteral("tools/list")}},
+                callerB
+            );
+            QCOMPARE(hijackB.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), -32001);
+            QCOMPARE(hijackB.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("mcp_session_caller_mismatch"));
+
+            // 6b & 6c. Atomic elicitation consume (zero cross-caller status oracle) + unlinked task substitution rejected
+            McpRequestContext ctxA26;
+            ctxA26.protocolVersion = QStringLiteral("2026-07-28");
+            ctxA26.callerId = QStringLiteral("pid:1000:111");
+            McpRequestContext ctxB26 = ctxA26;
+            ctxB26.callerId = QStringLiteral("pid:1000:222");
+
+            // Create a task-bound elicitation AND an unlinked (non-task) elicitation for caller A
+            const QJsonObject taskCall = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 4},
+                    {QStringLiteral("method"), QStringLiteral("tools/call")},
+                    {QStringLiteral("params"), QJsonObject{{QStringLiteral("name"), QStringLiteral("ask_step")}, {QStringLiteral("arguments"), QJsonObject{}}, {QStringLiteral("task"), QJsonObject{{QStringLiteral("ttl"), 60000}}}}},
+                },
+                ctxA26
+            );
+            const QString boundTid = taskCall.value(QStringLiteral("result")).toObject().value(QStringLiteral("task")).toObject().value(QStringLiteral("taskId")).toString();
+            const QString boundEid = taskCall.value(QStringLiteral("result")).toObject().value(QStringLiteral("_meta")).toObject()
+                                         .value(QString::fromLatin1(kMcpMetaPendingElicitations)).toArray()
+                                         .first().toObject().value(QStringLiteral("elicitationId")).toString();
+
+            const QJsonObject unlinkedCall = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 5},
+                    {QStringLiteral("method"), QStringLiteral("tools/call")},
+                    {QStringLiteral("params"), QJsonObject{{QStringLiteral("name"), QStringLiteral("ask_step")}, {QStringLiteral("arguments"), QJsonObject{}}}},
+                },
+                ctxA26
+            );
+            const QString unlinkedEid = unlinkedCall.value(QStringLiteral("result")).toObject().value(QStringLiteral("_meta")).toObject()
+                                            .value(QString::fromLatin1(kMcpMetaPendingElicitations)).toArray()
+                                            .first().toObject().value(QStringLiteral("elicitationId")).toString();
+            QVERIFY(!boundTid.isEmpty() && !boundEid.isEmpty() && !unlinkedEid.isEmpty());
+
+            // 6c: Trying to advance boundTid using unlinkedEid MUST be rejected with elicitation_task_mismatch!
+            const QJsonObject subResp = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 6},
+                    {QStringLiteral("method"), QStringLiteral("tasks/update")},
+                    {QStringLiteral("params"),
+                     QJsonObject{
+                         {QStringLiteral("taskId"), boundTid},
+                         {QStringLiteral("inputResponses"), QJsonObject{{unlinkedEid, QJsonObject{{QStringLiteral("action"), QStringLiteral("accept")}, {QStringLiteral("content"), QJsonObject{{QStringLiteral("tag"), QStringLiteral("x")}}}}}}},
+                     }},
+                },
+                ctxA26
+            );
+            QCOMPARE(subResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("elicitation_task_mismatch"));
+            QCOMPARE(mcp.getTaskForCaller(boundTid, ctxA26.callerId)->status, QStringLiteral("input_required"));
+
+            // 6b: Cross-caller probe BEFORE and AFTER consumption MUST both return "elicitation_not_found" (no oracle!)
+            const QJsonObject probeBefore = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 7},
+                    {QStringLiteral("method"), QStringLiteral("elicitation/respond")},
+                    {QStringLiteral("params"), QJsonObject{{QStringLiteral("elicitationId"), unlinkedEid}, {QStringLiteral("action"), QStringLiteral("accept")}}},
+                },
+                ctxB26
+            );
+            QCOMPARE(probeBefore.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("elicitation_not_found"));
+
+            // Owner consumes unlinkedEid atomically (first succeeds, second fails with elicitation_already_consumed)
+            const QJsonObject ownerConsume1 = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 8},
+                    {QStringLiteral("method"), QStringLiteral("elicitation/respond")},
+                    {QStringLiteral("params"), QJsonObject{{QStringLiteral("elicitationId"), unlinkedEid}, {QStringLiteral("action"), QStringLiteral("accept")}}},
+                },
+                ctxA26
+            );
+            QCOMPARE(ownerConsume1.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool(), true);
+
+            const QJsonObject ownerConsume2 = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 9},
+                    {QStringLiteral("method"), QStringLiteral("elicitation/respond")},
+                    {QStringLiteral("params"), QJsonObject{{QStringLiteral("elicitationId"), unlinkedEid}, {QStringLiteral("action"), QStringLiteral("accept")}}},
+                },
+                ctxA26
+            );
+            QCOMPARE(ownerConsume2.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("elicitation_already_consumed"));
+
+            // Cross-caller probe AFTER consumption MUST STILL return "elicitation_not_found" (not already_consumed)!
+            const QJsonObject probeAfter = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 10},
+                    {QStringLiteral("method"), QStringLiteral("elicitation/respond")},
+                    {QStringLiteral("params"), QJsonObject{{QStringLiteral("elicitationId"), unlinkedEid}, {QStringLiteral("action"), QStringLiteral("accept")}}},
+                },
+                ctxB26
+            );
+            QCOMPARE(probeAfter.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("elicitation_not_found"));
+
+            // 6d: Expired idempotency key MUST NOT wedge retries or fall back to unreachable memoryTasks_
+            const QJsonObject idemFirst = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 11},
+                    {QStringLiteral("method"), QStringLiteral("tools/call")},
+                    {QStringLiteral("params"),
+                     QJsonObject{
+                         {QStringLiteral("name"), QStringLiteral("echo_id")},
+                         {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("v"), QStringLiteral("first")}}},
+                         {QStringLiteral("task"), QJsonObject{{QStringLiteral("ttl"), 60000}}},
+                         {QStringLiteral("_meta"), QJsonObject{{QString::fromLatin1(kMcpMetaIdempotencyKey), QStringLiteral("idem-exp-key")}}},
+                     }},
+                },
+                ctxA26
+            );
+            const QString firstTid = idemFirst.value(QStringLiteral("result")).toObject().value(QStringLiteral("task")).toObject().value(QStringLiteral("taskId")).toString();
+            QVERIFY(!firstTid.isEmpty());
+
+            // Force first task row to expire in SQLite
+            {
+                SqliteStatement expSt(store.rawDb(), "UPDATE mcp_tasks SET expires_at_ms = 1 WHERE task_id = ?1;");
+                expSt.bindText(1, firstTid);
+                expSt.execDone();
+            }
+            QVERIFY(!mcp.getTaskForCaller(firstTid, ctxA26.callerId).has_value());
+
+            // Retrying with the SAME idempotencyKey MUST purge the expired row, create a new SQLite row, and be queryable!
+            const QJsonObject idemRetry = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 12},
+                    {QStringLiteral("method"), QStringLiteral("tools/call")},
+                    {QStringLiteral("params"),
+                     QJsonObject{
+                         {QStringLiteral("name"), QStringLiteral("echo_id")},
+                         {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("v"), QStringLiteral("second")}}},
+                         {QStringLiteral("task"), QJsonObject{{QStringLiteral("ttl"), 60000}}},
+                         {QStringLiteral("_meta"), QJsonObject{{QString::fromLatin1(kMcpMetaIdempotencyKey), QStringLiteral("idem-exp-key")}}},
+                     }},
+                },
+                ctxA26
+            );
+            QVERIFY(!idemRetry.contains(QStringLiteral("error")));
+            const QString retryTid = idemRetry.value(QStringLiteral("result")).toObject().value(QStringLiteral("task")).toObject().value(QStringLiteral("taskId")).toString();
+            QVERIFY(!retryTid.isEmpty() && retryTid != firstTid);
+            const auto persistedRetry = mcp.getTaskForCaller(retryTid, ctxA26.callerId);
+            QVERIFY(persistedRetry.has_value());
+            QCOMPARE(persistedRetry->status, QStringLiteral("completed"));
+        }
+
+        // --------------------------------------------------------------------
+        // P2 #7a: AgentsDirProjection socket_path validation
+        // --------------------------------------------------------------------
+        {
+            auto makeManifest = [](const QString &sockPath) {
+                return QJsonObject{
+                    {QStringLiteral("schema"), QString::fromLatin1(kAcpAgentManifestSchemaV1)},
+                    {QStringLiteral("agent_id"), QStringLiteral("sockcheck")},
+                    {QStringLiteral("name"), QStringLiteral("Socket Check")},
+                    {QStringLiteral("version"), QStringLiteral("1.0.0")},
+                    {QStringLiteral("transport"), QStringLiteral("unix")},
+                    {QStringLiteral("socket_path"), sockPath},
+                };
+            };
+
+            QString err;
+            QVERIFY(AcpAgentManifest::fromJson(makeManifest(QStringLiteral("/run/user/1000/omarchy/agent.sock")), &err).has_value());
+            for (const QString &badSock : {
+                     QStringLiteral("relative/path.sock"),
+                     QStringLiteral("evil.com/pwn"),
+                     QStringLiteral("/run/user/../etc/passwd"),
+                     QStringLiteral("/run/user/1000/a?q=1"),
+                     QStringLiteral("/run/user/1000/a#frag"),
+                     QStringLiteral("/run/user/1000/a b.sock"),
+                     QStringLiteral("/run/user/1000/a\nb.sock"),
+                     QStringLiteral("/run/user/1000/dir/"),
+                     QStringLiteral("/"),
+                     QStringLiteral(" /run/user/1000/lead.sock"),
+                 }) {
+                QVERIFY2(!AcpAgentManifest::fromJson(makeManifest(badSock), &err).has_value(), qPrintable(badSock));
+            }
+        }
     }
 };
 

@@ -2186,6 +2186,146 @@ bool SqliteStore::resolvePendingElicitation(
     }
 }
 
+bool SqliteStore::consumePendingElicitation(
+    const QString &elicitationId,
+    const QString &callerId,
+    const QString &nextStatus,
+    const QJsonObject &response,
+    qint64 nowMs,
+    const QString &expectedTaskId,
+    QString *linkedTaskIdOut,
+    QString *errorOut
+) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    const QString eid = elicitationId.trimmed();
+    const QString caller = callerId.trimmed();
+    const QString targetStatus = nextStatus.trimmed().isEmpty() ? QStringLiteral("consumed") : nextStatus.trimmed();
+    const QString reqTaskId = expectedTaskId.trimmed();
+    if (!db_ || eid.isEmpty() || caller.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("elicitation_not_found");
+        return false;
+    }
+    const qint64 now = nowMs > 0 ? nowMs : clockMs_();
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        const QString respJson = QString::fromUtf8(QJsonDocument(response).toJson(QJsonDocument::Compact));
+
+        if (reqTaskId.isEmpty()) {
+            SqliteStatement st(db_, R"SQL(
+                UPDATE pending_elicitations
+                SET status = ?3,
+                    response_json = ?4,
+                    updated_at_ms = ?5,
+                    hlc_wall_ms = ?6,
+                    hlc_logical = ?7,
+                    hlc_node_id = ?8
+                WHERE elicitation_id = ?1
+                  AND caller_id = ?2
+                  AND status = 'pending'
+                  AND (expires_at_ms <= 0 OR expires_at_ms > ?5);
+            )SQL");
+            st.bindText(1, eid);
+            st.bindText(2, caller);
+            st.bindText(3, targetStatus);
+            st.bindText(4, respJson);
+            st.bindInt64(5, now);
+            st.bindInt64(6, hlc.wallMs);
+            st.bindInt64(7, hlc.logical);
+            st.bindText(8, hlc.nodeId);
+            st.execDone();
+        } else {
+            SqliteStatement st(db_, R"SQL(
+                UPDATE pending_elicitations
+                SET status = ?3,
+                    response_json = ?4,
+                    updated_at_ms = ?5,
+                    hlc_wall_ms = ?6,
+                    hlc_logical = ?7,
+                    hlc_node_id = ?8
+                WHERE elicitation_id = ?1
+                  AND caller_id = ?2
+                  AND task_id = ?9
+                  AND status = 'pending'
+                  AND (expires_at_ms <= 0 OR expires_at_ms > ?5);
+            )SQL");
+            st.bindText(1, eid);
+            st.bindText(2, caller);
+            st.bindText(3, targetStatus);
+            st.bindText(4, respJson);
+            st.bindInt64(5, now);
+            st.bindInt64(6, hlc.wallMs);
+            st.bindInt64(7, hlc.logical);
+            st.bindText(8, hlc.nodeId);
+            st.bindText(9, reqTaskId);
+            st.execDone();
+        }
+
+        const int changed = sqlite3_changes(db_);
+        if (changed == 1) {
+            if (linkedTaskIdOut) {
+                SqliteStatement sel(db_, "SELECT task_id FROM pending_elicitations WHERE elicitation_id = ?1 AND caller_id = ?2;");
+                sel.bindText(1, eid);
+                sel.bindText(2, caller);
+                if (sel.stepRow()) {
+                    *linkedTaskIdOut = sel.colText(0);
+                } else {
+                    linkedTaskIdOut->clear();
+                }
+            }
+            tx.commit();
+            return true;
+        }
+
+        // Caller-scoped diagnostic ONLY: never reveal status of another caller's elicitation (no cross-caller oracle).
+        SqliteStatement chk(db_, R"SQL(
+            SELECT status, task_id, expires_at_ms
+            FROM pending_elicitations
+            WHERE elicitation_id = ?1 AND caller_id = ?2;
+        )SQL");
+        chk.bindText(1, eid);
+        chk.bindText(2, caller);
+        if (!chk.stepRow()) {
+            if (errorOut) *errorOut = QStringLiteral("elicitation_not_found");
+            return false;
+        }
+        const QString curStatus = chk.colText(0);
+        const QString curTaskId = chk.colText(1);
+        const qint64 curExpiresAtMs = chk.colInt64(2);
+        if (curStatus != QLatin1String("pending")) {
+            if (errorOut) *errorOut = QStringLiteral("elicitation_already_consumed");
+            return false;
+        }
+        if (curExpiresAtMs > 0 && now >= curExpiresAtMs) {
+            SqliteStatement expSt(db_, R"SQL(
+                UPDATE pending_elicitations
+                SET status = 'expired', updated_at_ms = ?3,
+                    hlc_wall_ms = ?4, hlc_logical = ?5, hlc_node_id = ?6
+                WHERE elicitation_id = ?1 AND caller_id = ?2 AND status = 'pending';
+            )SQL");
+            expSt.bindText(1, eid);
+            expSt.bindText(2, caller);
+            expSt.bindInt64(3, now);
+            expSt.bindInt64(4, hlc.wallMs);
+            expSt.bindInt64(5, hlc.logical);
+            expSt.bindText(6, hlc.nodeId);
+            expSt.execDone();
+            tx.commit();
+            if (errorOut) *errorOut = QStringLiteral("elicitation_expired");
+            return false;
+        }
+        if (!reqTaskId.isEmpty() && curTaskId != reqTaskId) {
+            if (errorOut) *errorOut = QStringLiteral("elicitation_task_mismatch");
+            return false;
+        }
+        if (errorOut) *errorOut = QStringLiteral("elicitation_not_found");
+        return false;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
 int SqliteStore::pruneExpiredPendingElicitations(qint64 nowMs) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!db_) {

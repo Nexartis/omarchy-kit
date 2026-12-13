@@ -32,7 +32,22 @@ bool isSafeStaticHttpOrUnixUrl(const QString &url) {
     }
     const QString scheme = parsed.scheme().toLower();
     if (scheme == QLatin1String("unix")) {
-        return parsed.host().isEmpty() && parsed.path().startsWith(QLatin1Char('/')) && parsed.path().size() > 1;
+        if (!parsed.host().isEmpty() || parsed.hasQuery() || parsed.hasFragment()) {
+            return false;
+        }
+        const QString path = parsed.path();
+        if (!path.startsWith(QLatin1Char('/')) || path.size() <= 1 || path.contains(QLatin1String(".."))) {
+            return false;
+        }
+        if (QDir::cleanPath(path) != path) {
+            return false;
+        }
+        for (const QChar ch : path) {
+            if (ch.unicode() < 0x20 || ch.unicode() == 0x7F || ch.isSpace()) {
+                return false;
+            }
+        }
+        return true;
     }
     const QString host = parsed.host().toLower();
     if (host.isEmpty()) {
@@ -47,6 +62,28 @@ bool isSafeStaticHttpOrUnixUrl(const QString &url) {
             || host == QLatin1String("::1");
     }
     return false;
+}
+
+bool isSafeSocketPath(const QString &socketPath) {
+    if (socketPath.isEmpty() || !socketPath.startsWith(QLatin1Char('/')) || socketPath.size() <= 1) {
+        return false;
+    }
+    if (socketPath.contains(QLatin1String("..")) || socketPath.endsWith(QLatin1Char('/'))) {
+        return false;
+    }
+    for (const QChar ch : socketPath) {
+        if (ch.unicode() < 0x20
+            || ch.unicode() == 0x7F
+            || ch.isSpace()
+            || ch == QLatin1Char('?')
+            || ch == QLatin1Char('#')) {
+            return false;
+        }
+    }
+    if (QDir::cleanPath(socketPath) != socketPath) {
+        return false;
+    }
+    return isSafeStaticHttpOrUnixUrl(QStringLiteral("unix://") + socketPath);
 }
 
 QString defaultMeshUnixUrl() {
@@ -163,7 +200,7 @@ QJsonObject AcpAgentManifest::toManifestJson() const {
 
 QJsonObject AcpAgentManifest::toUnsignedA2aCard(const QString &baseUrl) const {
     QString cardUrl = url;
-    if (cardUrl.isEmpty() && !socketPath.isEmpty()) {
+    if (cardUrl.isEmpty() && !socketPath.isEmpty() && isSafeSocketPath(socketPath)) {
         cardUrl = QStringLiteral("unix://") + socketPath;
     }
     if (cardUrl.isEmpty() && !baseUrl.isEmpty()) {
@@ -264,7 +301,11 @@ std::optional<AcpAgentManifest> AcpAgentManifest::fromJson(const QJsonObject &ob
     if (!m.url.isEmpty() && !isSafeStaticHttpOrUnixUrl(m.url)) {
         return fail(QStringLiteral("unsafe url in agents.d manifest"));
     }
-    m.socketPath = obj.value(QStringLiteral("socket_path")).toString().trimmed();
+    const QString rawSocketPath = obj.value(QStringLiteral("socket_path")).toString();
+    if (!rawSocketPath.isEmpty() && !isSafeSocketPath(rawSocketPath)) {
+        return fail(QStringLiteral("unsafe socket_path in agents.d manifest"));
+    }
+    m.socketPath = rawSocketPath;
     m.did = obj.value(QStringLiteral("did")).toString().trimmed();
     m.minAssuranceRung = qBound(0, obj.value(QStringLiteral("min_assurance_rung")).toInt(0), 4);
     m.authRequired = obj.value(QStringLiteral("auth_required")).toBool(false);

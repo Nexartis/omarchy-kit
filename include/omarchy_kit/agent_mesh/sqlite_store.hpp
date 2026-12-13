@@ -380,6 +380,18 @@ public:
         const QJsonObject &response = {},
         QString *errorOut = nullptr
     );
+    // Atomically consumes a pending elicitation owned by `callerId` (and optionally bound to `expectedTaskId`),
+    // enforcing `sqlite3_changes == 1` and checking caller ownership before status to avoid cross-caller oracles.
+    bool consumePendingElicitation(
+        const QString &elicitationId,
+        const QString &callerId,
+        const QString &nextStatus = QStringLiteral("consumed"),
+        const QJsonObject &response = {},
+        qint64 nowMs = 0,
+        const QString &expectedTaskId = {},
+        QString *linkedTaskIdOut = nullptr,
+        QString *errorOut = nullptr
+    );
     int pruneExpiredPendingElicitations(qint64 nowMs = 0);
 
     // Schema v2: Durable ActionGate challenges & consumed nonces

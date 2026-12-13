@@ -3,6 +3,7 @@
 
 #include "omarchy_kit/core/fs_util.hpp"
 #include "omarchy_kit/core/unix_json_rpc_transport.hpp"
+#include "omarchy_kit/crypto/jcs_canonicalizer.hpp"
 #include "omarchy_kit/crypto/pqc_primitives.hpp"
 
 #include <QCoreApplication>
@@ -122,6 +123,30 @@ QString normalizeCallerId(const McpRequestContext &ctx) {
         return QStringLiteral("pid:%1:%2").arg(ctx.provenance.uid).arg(ctx.provenance.pid);
     }
     return QStringLiteral("local");
+}
+
+QString extractApprovedChallengeId(const QJsonObject &params) {
+    const QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
+    QString cid = meta.value(QStringLiteral("io.omarchy/exceptionGateChallengeId")).toString().trimmed();
+    if (cid.isEmpty()) {
+        cid = meta.value(QStringLiteral("challengeId")).toString().trimmed();
+    }
+    return cid;
+}
+
+QJsonObject buildToolDenialResult(const QJsonObject &denialPayload, const QString &version) {
+    QJsonObject res{
+        {QStringLiteral("content"),
+         QJsonArray{QJsonObject{
+             {QStringLiteral("type"), QStringLiteral("text")},
+             {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(denialPayload).toJson(QJsonDocument::Compact))},
+         }}},
+        {QStringLiteral("isError"), true},
+    };
+    if (version == QLatin1String(kMcpVersion2026)) {
+        res.insert(QStringLiteral("resultType"), QStringLiteral("complete"));
+    }
+    return res;
 }
 
 } // namespace
@@ -497,7 +522,11 @@ void McpServer::handleJsonRpcAsync(
         if (!ctx.sessionId.trimmed().isEmpty()) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (auto it = sessions_.find(ctx.sessionId.trimmed()); it != sessions_.end()) {
-                it->initializedNotificationSeen = true;
+                if (ctx.callerId.trimmed().isEmpty()
+                    || it->callerId.isEmpty()
+                    || normalizeCallerId(ctx) == it->callerId) {
+                    it->initializedNotificationSeen = true;
+                }
             }
         }
         finish({});
@@ -530,6 +559,9 @@ void McpServer::handleJsonRpcAsync(
         }
         if (validatedCtx.callerId.trimmed().isEmpty()) {
             validatedCtx.callerId = it->callerId;
+        } else if (!it->callerId.isEmpty() && normalizeCallerId(validatedCtx) != it->callerId) {
+            finish(Core::makeJsonRpcError(id, -32001, QStringLiteral("mcp_session_caller_mismatch")));
+            return;
         }
     }
 
@@ -602,7 +634,12 @@ QJsonObject McpServer::handleInitialize(const QJsonValue &id, const QJsonObject 
         sid = QStringLiteral("mcp25_") + QString::fromLatin1(Crypto::randomBytes(12).toHex());
         Session2025 s;
         s.sessionId = sid;
-        s.callerId = normalizeCallerId(ctx);
+        const QString initCaller = normalizeCallerId(ctx);
+        // Loopback HTTP bearer initialize has no per-PID identity yet; bind the session
+        // to "session:<sid>" so subsequent HTTP requests with Mcp-Session-Id match cleanly.
+        s.callerId = (initCaller == QLatin1String("http-bearer"))
+            ? (QStringLiteral("session:") + sid)
+            : initCaller;
         s.protocolVersion = negotiated;
         s.createdAtMs = QDateTime::currentMSecsSinceEpoch();
         std::lock_guard<std::mutex> lock(mutex_);
@@ -753,6 +790,21 @@ QString McpServer::createTaskRow(
         std::lock_guard<std::recursive_mutex> dbLock(store_->mutex());
         try {
             SqliteTransaction tx(store_->rawDb());
+            // Purge any expired task holding the same (caller_id, idempotency_key) so
+            // idx_mcp_tasks_caller_idempotency never wedges retries after TTL expiry.
+            if (!rec.idempotencyKey.isEmpty()) {
+                SqliteStatement purgeSt(store_->rawDb(), R"SQL(
+                    DELETE FROM mcp_tasks
+                    WHERE caller_id = ?1
+                      AND idempotency_key = ?2
+                      AND expires_at_ms > 0
+                      AND expires_at_ms <= ?3;
+                )SQL");
+                purgeSt.bindText(1, rec.callerId);
+                purgeSt.bindText(2, rec.idempotencyKey);
+                purgeSt.bindInt64(3, now);
+                purgeSt.execDone();
+            }
             const HlcTimestamp hlc = store_->tickHlc();
             SqliteStatement st(store_->rawDb(), R"SQL(
                 INSERT INTO mcp_tasks(
@@ -787,10 +839,24 @@ QString McpServer::createTaskRow(
             tx.commit();
             return tid;
         } catch (...) {
+            // Do NOT silently fall back to unreachable memoryTasks_ when store_ is open.
+            return {};
         }
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!rec.idempotencyKey.isEmpty()) {
+        for (auto it = memoryTasks_.begin(); it != memoryTasks_.end();) {
+            if (it->callerId == rec.callerId
+                && it->idempotencyKey == rec.idempotencyKey
+                && it->expiresAtMs > 0
+                && it->expiresAtMs <= now) {
+                it = memoryTasks_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
     memoryTasks_.insert(tid, rec);
     return tid;
 }
@@ -1094,6 +1160,98 @@ QVector<McpTaskRecord> McpServer::listTasksForCaller(const QString &callerId, in
     return out;
 }
 
+McpServer::ToolGateEvaluation McpServer::evaluateToolGate(
+    const McpToolSpec &spec,
+    const QString &toolName,
+    const QJsonObject &args,
+    const McpRequestContext &ctx,
+    const QString &approvedChallengeId
+) const {
+    ToolGateEvaluation eval;
+    GateTier effectiveGateTier = spec.gateTier;
+    const bool taintEscalated = ctx.taintLatch
+        && ctx.taintLatch->forcesExceptionGateForMutation()
+        && !spec.readOnlyHint;
+    eval.taintEscalated = taintEscalated;
+    if (taintEscalated) {
+        effectiveGateTier = GateTier::ExceptionGate;
+    }
+
+    if (effectiveGateTier != GateTier::ExceptionGate) {
+        eval.allowed = true;
+        return eval;
+    }
+
+    if (!actionGate_) {
+        eval.allowed = false;
+        eval.statusMessage = QStringLiteral("ExceptionGate unavailable for tool ") + toolName;
+        eval.denialPayload = QJsonObject{
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("error"), QStringLiteral("exception_gate_unavailable")},
+            {QStringLiteral("taint_escalated"), taintEscalated},
+            {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
+        };
+        return eval;
+    }
+
+    const QString riskClass = spec.destructiveHint ? QStringLiteral("destructive") : QStringLiteral("egress");
+    const QString scope = QStringLiteral("mcp.tool:") + toolName;
+    const QString cleanCid = approvedChallengeId.trimmed();
+    QString expectedProposalDigest;
+    if (!cleanCid.isEmpty()) {
+        const QJsonObject proposalObj{
+            {QStringLiteral("challenge_id"), cleanCid},
+            {QStringLiteral("tier"), gateTierToString(GateTier::ExceptionGate)},
+            {QStringLiteral("action_kind"), toolName},
+            {QStringLiteral("risk_class"), riskClass},
+            {QStringLiteral("context_id"), QStringLiteral("personal")},
+            {QStringLiteral("scope"), scope},
+            {QStringLiteral("payload"), args},
+        };
+        const auto canon = Crypto::JcsCanonicalizer::canonicalize(QJsonValue(proposalObj));
+        if (canon.has_value()) {
+            expectedProposalDigest = Crypto::sha256Hex(*canon);
+        }
+    }
+
+    const GateVerdict spoofCheck = actionGate_->checkMcpToolCallSpoofGuard(
+        GateTier::ExceptionGate,
+        toolName,
+        args,
+        ctx.provenance,
+        cleanCid,
+        expectedProposalDigest
+    );
+    if (spoofCheck.allowed) {
+        eval.allowed = true;
+        return eval;
+    }
+
+    const GateChallenge ch = actionGate_->createChallenge(GateChallengeRequest{
+        GateTier::ExceptionGate,
+        toolName,
+        riskClass,
+        QStringLiteral("personal"),
+        scope,
+        taintEscalated
+            ? (QStringLiteral("Tainted context requires trusted UI approval for tool ") + toolName)
+            : (QStringLiteral("Trusted UI approval required for tool ") + toolName),
+        args,
+    });
+    eval.allowed = false;
+    eval.statusMessage = taintEscalated
+        ? (QStringLiteral("Tainted context requires trusted UI ExceptionGate approval for tool ") + toolName)
+        : (QStringLiteral("Trusted UI ExceptionGate approval required for tool ") + toolName);
+    eval.denialPayload = QJsonObject{
+        {QStringLiteral("ok"), false},
+        {QStringLiteral("error"), QStringLiteral("exception_gate_required")},
+        {QStringLiteral("challenge_id"), ch.challengeId},
+        {QStringLiteral("taint_escalated"), taintEscalated},
+        {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
+    };
+    return eval;
+}
+
 void McpServer::persistPendingElicitation(const McpElicitationSpec &spec, const QString &callerId) {
     if (store_ && store_->isOpen()) {
         PendingElicitationRow row;
@@ -1120,9 +1278,11 @@ bool McpServer::consumePendingElicitation(
     const QString &callerId,
     const McpInputResponse &resp,
     QString *errorOut,
-    QString *linkedTaskIdOut
+    QString *linkedTaskIdOut,
+    const QString &expectedTaskId
 ) {
     const QString eid = elicitationId.trimmed();
+    const QString reqTaskId = expectedTaskId.trimmed();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     auto mapActionToStatus = [](const QString &action) -> QString {
         if (action == QLatin1String("accept")) return QStringLiteral("accepted");
@@ -1131,68 +1291,64 @@ bool McpServer::consumePendingElicitation(
     };
 
     if (store_ && store_->isOpen()) {
-        const auto row = store_->getPendingElicitation(eid);
-        if (row.has_value()) {
-            if (row->status != QLatin1String("pending")) {
-                if (errorOut) *errorOut = QStringLiteral("elicitation_already_consumed");
-                return false;
-            }
-            if (row->callerId != callerId) {
-                if (errorOut) *errorOut = QStringLiteral("elicitation_not_found");
-                return false;
-            }
-            if (row->expiresAtMs > 0 && now >= row->expiresAtMs) {
-                (void)store_->resolvePendingElicitation(eid, QStringLiteral("expired"));
-                std::lock_guard<std::mutex> lock(mutex_);
-                pendingElicitations_.remove(eid);
-                elicitationOwners_.remove(eid);
-                consumedElicitations_.insert(eid);
-                if (errorOut) *errorOut = QStringLiteral("elicitation_expired");
-                return false;
-            }
-            const QJsonObject respDoc{
-                {QStringLiteral("action"), resp.action},
-                {QStringLiteral("content"), resp.content},
-            };
-            if (!store_->resolvePendingElicitation(eid, mapActionToStatus(resp.action), respDoc, errorOut)) {
-                return false;
-            }
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                pendingElicitations_.remove(eid);
-                elicitationOwners_.remove(eid);
-                consumedElicitations_.insert(eid);
-            }
-            if (linkedTaskIdOut) {
-                *linkedTaskIdOut = row->taskId;
-            }
+        const QJsonObject respDoc{
+            {QStringLiteral("action"), resp.action},
+            {QStringLiteral("content"), resp.content},
+        };
+        QString dbErr;
+        if (store_->consumePendingElicitation(
+                eid,
+                callerId,
+                mapActionToStatus(resp.action),
+                respDoc,
+                now,
+                reqTaskId,
+                linkedTaskIdOut,
+                &dbErr)) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pendingElicitations_.remove(eid);
+            consumedElicitations_.insert(eid);
             return true;
         }
+        if (dbErr == QLatin1String("elicitation_expired") || dbErr == QLatin1String("elicitation_already_consumed")) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pendingElicitations_.remove(eid);
+            consumedElicitations_.insert(eid);
+        }
+        if (errorOut) {
+            *errorOut = dbErr.isEmpty() ? QStringLiteral("elicitation_not_found") : dbErr;
+        }
+        return false;
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    // Check caller ownership BEFORE status to avoid cross-caller status oracle.
+    const auto ownerIt = elicitationOwners_.constFind(eid);
+    if (ownerIt == elicitationOwners_.constEnd() || ownerIt.value() != callerId) {
+        if (errorOut) *errorOut = QStringLiteral("elicitation_not_found");
+        return false;
+    }
     if (consumedElicitations_.contains(eid)) {
         if (errorOut) *errorOut = QStringLiteral("elicitation_already_consumed");
         return false;
     }
-    if (!pendingElicitations_.contains(eid)) {
+    const auto specIt = pendingElicitations_.constFind(eid);
+    if (specIt == pendingElicitations_.constEnd()) {
         if (errorOut) *errorOut = QStringLiteral("elicitation_not_found");
         return false;
     }
-    if (elicitationOwners_.value(eid) != callerId) {
-        if (errorOut) *errorOut = QStringLiteral("elicitation_not_found");
-        return false;
-    }
-    const McpElicitationSpec spec = pendingElicitations_.value(eid);
+    const McpElicitationSpec spec = specIt.value();
     if (spec.expiresAtMs > 0 && now >= spec.expiresAtMs) {
         pendingElicitations_.remove(eid);
-        elicitationOwners_.remove(eid);
         consumedElicitations_.insert(eid);
         if (errorOut) *errorOut = QStringLiteral("elicitation_expired");
         return false;
     }
+    if (!reqTaskId.isEmpty() && spec.taskId != reqTaskId) {
+        if (errorOut) *errorOut = QStringLiteral("elicitation_task_mismatch");
+        return false;
+    }
     pendingElicitations_.remove(eid);
-    elicitationOwners_.remove(eid);
     consumedElicitations_.insert(eid);
     if (linkedTaskIdOut) {
         *linkedTaskIdOut = spec.taskId;
@@ -1205,7 +1361,8 @@ void McpServer::advanceTaskAfterElicitation(
     const QString &callerId,
     const QHash<QString, McpInputResponse> &responses,
     const McpRequestContext &ctx,
-    const QString &version
+    const QString &version,
+    const QString &approvedChallengeId
 ) {
     const QString tid = taskId.trimmed();
     if (tid.isEmpty()) {
@@ -1274,6 +1431,30 @@ void McpServer::advanceTaskAfterElicitation(
     resumeCtx.callerId = callerId;
     resumeCtx.inputResponses = responses;
     const QJsonObject args = rec->request.value(QStringLiteral("arguments")).toObject();
+
+    // Re-evaluate TaintLatch escalation & ActionGate spoof-guard under CURRENT taint/provenance
+    // immediately before invoking tool.handler / tool.asyncHandler (fail closed if unapproved!).
+    const ToolGateEvaluation gateEval = evaluateToolGate(
+        tool.spec,
+        rec->toolName,
+        args,
+        resumeCtx,
+        approvedChallengeId
+    );
+    if (!gateEval.allowed) {
+        const QJsonObject finalRes = buildToolDenialResult(gateEval.denialPayload, version);
+        (void)updateTaskState(
+            tid,
+            callerId,
+            QStringLiteral("failed"),
+            gateEval.statusMessage,
+            finalRes,
+            /*updateResult=*/true,
+            QJsonObject{},
+            /*updateElicitation=*/true
+        );
+        return;
+    }
 
     if (tool.handler) {
         const McpToolOutcome outcome = tool.handler(rec->toolName, args, resumeCtx);
@@ -1440,75 +1621,16 @@ void McpServer::handleToolsCallAsync(
 
     // Enforce ActionGate non-spoofable ExceptionGate tiering (fail closed if actionGate_ is absent!),
     // including automatic TaintLatch escalation for any non-read-only tool.
-    GateTier effectiveGateTier = tool.spec.gateTier;
-    const bool taintEscalated = enrichedCtx.taintLatch
-        && enrichedCtx.taintLatch->forcesExceptionGateForMutation()
-        && !tool.spec.readOnlyHint;
-    if (taintEscalated) {
-        effectiveGateTier = GateTier::ExceptionGate;
-    }
-
-    if (effectiveGateTier == GateTier::ExceptionGate) {
-        if (!actionGate_) {
-            const QJsonObject payload{
-                {QStringLiteral("ok"), false},
-                {QStringLiteral("error"), QStringLiteral("exception_gate_unavailable")},
-                {QStringLiteral("taint_escalated"), taintEscalated},
-                {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
-            };
-            QJsonObject res{
-                {QStringLiteral("content"),
-                 QJsonArray{QJsonObject{
-                     {QStringLiteral("type"), QStringLiteral("text")},
-                     {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact))},
-                 }}},
-                {QStringLiteral("isError"), true},
-            };
-            if (version == QLatin1String(kMcpVersion2026)) {
-                res.insert(QStringLiteral("resultType"), QStringLiteral("complete"));
-            }
-            finish(Core::makeJsonRpcResult(id, res));
-            return;
-        }
-        const GateVerdict spoofCheck = actionGate_->checkMcpToolCallSpoofGuard(
-            GateTier::ExceptionGate,
-            toolName,
-            args,
-            enrichedCtx.provenance
-        );
-        if (!spoofCheck.allowed) {
-            const GateChallenge ch = actionGate_->createChallenge(GateChallengeRequest{
-                GateTier::ExceptionGate,
-                toolName,
-                tool.spec.destructiveHint ? QStringLiteral("destructive") : QStringLiteral("egress"),
-                QStringLiteral("personal"),
-                QStringLiteral("mcp.tool:") + toolName,
-                taintEscalated
-                    ? (QStringLiteral("Tainted context requires trusted UI approval for tool ") + toolName)
-                    : (QStringLiteral("Trusted UI approval required for tool ") + toolName),
-                args,
-            });
-            const QJsonObject payload{
-                {QStringLiteral("ok"), false},
-                {QStringLiteral("error"), QStringLiteral("exception_gate_required")},
-                {QStringLiteral("challenge_id"), ch.challengeId},
-                {QStringLiteral("taint_escalated"), taintEscalated},
-                {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
-            };
-            QJsonObject res{
-                {QStringLiteral("content"),
-                 QJsonArray{QJsonObject{
-                     {QStringLiteral("type"), QStringLiteral("text")},
-                     {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact))},
-                 }}},
-                {QStringLiteral("isError"), true},
-            };
-            if (version == QLatin1String(kMcpVersion2026)) {
-                res.insert(QStringLiteral("resultType"), QStringLiteral("complete"));
-            }
-            finish(Core::makeJsonRpcResult(id, res));
-            return;
-        }
+    const ToolGateEvaluation gateEval = evaluateToolGate(
+        tool.spec,
+        toolName,
+        args,
+        enrichedCtx,
+        extractApprovedChallengeId(params)
+    );
+    if (!gateEval.allowed) {
+        finish(Core::makeJsonRpcResult(id, buildToolDenialResult(gateEval.denialPayload, version)));
+        return;
     }
 
     const QString idempotencyKey = meta.value(QString::fromLatin1(kMcpMetaIdempotencyKey)).toString().trimmed();
@@ -1548,6 +1670,10 @@ void McpServer::handleToolsCallAsync(
                 parentTaskId,
                 groupId
             );
+            if (taskId.isEmpty()) {
+                finish(Core::makeJsonRpcError(id, Core::kJsonRpcInternalError, QStringLiteral("task_persistence_failed")));
+                return;
+            }
             const QString taskCancelKey = QStringLiteral("task:") + taskId;
             const std::stop_token tok = cancellationRegistry_.registerToken(taskCancelKey);
             const auto rec = getTaskForCaller(taskId, enrichedCtx.callerId);
@@ -1638,7 +1764,7 @@ void McpServer::handleToolsCallAsync(
         const QJsonObject elJson = el.toJson();
         if (!taskId.isEmpty()) {
             const qint64 ttl = params.value(QStringLiteral("task")).toObject().value(QStringLiteral("ttl")).toInteger(kDefaultTaskTtlMs);
-            (void)createTaskRow(
+            const QString createdTid = createTaskRow(
                 enrichedCtx,
                 QStringLiteral("tools/call"),
                 toolName,
@@ -1653,6 +1779,10 @@ void McpServer::handleToolsCallAsync(
                 parentTaskId,
                 groupId
             );
+            if (createdTid.isEmpty()) {
+                finish(Core::makeJsonRpcError(id, Core::kJsonRpcInternalError, QStringLiteral("task_persistence_failed")));
+                return;
+            }
         }
 
         const QJsonObject msgObj{
@@ -1708,6 +1838,10 @@ void McpServer::handleToolsCallAsync(
             parentTaskId,
             groupId
         );
+        if (taskId.isEmpty()) {
+            finish(Core::makeJsonRpcError(id, Core::kJsonRpcInternalError, QStringLiteral("task_persistence_failed")));
+            return;
+        }
         const auto rec = getTaskForCaller(taskId, enrichedCtx.callerId);
         QJsonObject res{
             {QStringLiteral("task"), rec.has_value() ? rec->toTaskStatusJson() : QJsonObject{{QStringLiteral("taskId"), taskId}, {QStringLiteral("status"), QStringLiteral("working")}}},
@@ -1822,16 +1956,16 @@ QJsonObject McpServer::handleTasksUpdate(
     for (const McpInputResponse &r : parsedResponses) {
         QString err;
         QString linkedTid;
-        if (!consumePendingElicitation(r.elicitationId, caller, r, &err, &linkedTid)) {
+        if (!consumePendingElicitation(r.elicitationId, caller, r, &err, &linkedTid, tid)) {
             return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, err);
         }
-        if (!linkedTid.isEmpty() && linkedTid != tid) {
+        if (linkedTid != tid) {
             return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("elicitation_task_mismatch"));
         }
         consumedMap.insert(r.elicitationId, r);
     }
 
-    advanceTaskAfterElicitation(tid, caller, consumedMap, ctx, version);
+    advanceTaskAfterElicitation(tid, caller, consumedMap, ctx, version, extractApprovedChallengeId(params));
 
     const auto updated = getTaskForCaller(tid, caller);
     return Core::makeJsonRpcResult(
@@ -1934,7 +2068,7 @@ QJsonObject McpServer::handleElicitationRespond(
     if (!linkedTaskId.isEmpty()) {
         QHash<QString, McpInputResponse> oneResp;
         oneResp.insert(parsed->elicitationId, *parsed);
-        advanceTaskAfterElicitation(linkedTaskId, caller, oneResp, ctx, version);
+        advanceTaskAfterElicitation(linkedTaskId, caller, oneResp, ctx, version, extractApprovedChallengeId(params));
         if (const auto updatedTask = getTaskForCaller(linkedTaskId, caller); updatedTask.has_value()) {
             respObj.insert(QStringLiteral("task"), updatedTask->toTaskStatusJson());
         }

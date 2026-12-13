@@ -714,7 +714,7 @@ void AcpClient::handleMessage(const QJsonObject &msg) {
 
 void AcpClient::handleSessionUpdate(const QJsonObject &params) {
     const QString msgSid = params.value(QStringLiteral("sessionId")).toString().trimmed();
-    if (!sessionId_.isEmpty() && msgSid != sessionId_) {
+    if (sessionId_.isEmpty() || msgSid.isEmpty() || msgSid != sessionId_) {
         return;
     }
 
@@ -762,7 +762,7 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
 
 void AcpClient::handlePermissionRequest(const QJsonValue &id, const QJsonObject &params) {
     const QString msgSid = params.value(QStringLiteral("sessionId")).toString().trimmed();
-    if (!sessionId_.isEmpty() && msgSid != sessionId_) {
+    if (sessionId_.isEmpty() || msgSid.isEmpty() || msgSid != sessionId_) {
         writeJsonObject(QJsonObject{
             {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
             {QStringLiteral("id"), id},

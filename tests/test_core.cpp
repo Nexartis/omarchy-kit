@@ -846,6 +846,12 @@ private slots:
         QVERIFY(guard.isAttached());
         QVERIFY(guard.pidfdInode() > 0);
         QCOMPARE(guard.pgid(), proc.processId());
+        // Child must live in its own session (setsid) so it cannot rejoin parent's pgrp via setpgid().
+        const pid_t childPid = static_cast<pid_t>(proc.processId());
+        const pid_t childSid = ::getsid(childPid);
+        QVERIFY(childSid > 0);
+        QVERIFY(childSid != ::getsid(0));
+        QCOMPARE(childSid, childPid);
 
         // Non-blocking SIGTERM -> SIGKILL escalation kills both leader (which ignores SIGTERM) AND grandchild!
         QVERIFY(guard.terminateGroupGracefully(&proc, 120));
@@ -864,10 +870,22 @@ private slots:
         PidfdProcessGuard::installChildModifier(proc2, true);
         proc2.start(QStringLiteral("/bin/sleep"), {QStringLiteral("30")});
         QVERIFY(proc2.waitForStarted(3000));
+        QVERIFY(::getsid(static_cast<pid_t>(proc2.processId())) != ::getsid(0));
         PidfdProcessGuard guard2;
         QVERIFY(guard2.attach(proc2.processId()));
         guard2.killGroupNow();
         QTRY_COMPARE_WITH_TIMEOUT(proc2.state(), QProcess::NotRunning, 3000);
+
+        // Same-session / same-pgrp fallback safety: attaching to a child without installChildModifier
+        // MUST fall back to single-pidfd signal and never kill our own process group!
+        QProcess sameSessionProc;
+        sameSessionProc.start(QStringLiteral("/bin/sleep"), {QStringLiteral("30")});
+        QVERIFY(sameSessionProc.waitForStarted(3000));
+        QCOMPARE(::getsid(static_cast<pid_t>(sameSessionProc.processId())), ::getsid(0));
+        PidfdProcessGuard guard3;
+        QVERIFY(guard3.attach(sameSessionProc.processId()));
+        guard3.killGroupNow();
+        QTRY_COMPARE_WITH_TIMEOUT(sameSessionProc.state(), QProcess::NotRunning, 3000);
     }
 
     void testAsyncUnixJsonRpcServerBackpressureDisconnectAndNotifications() {

@@ -223,6 +223,12 @@ private:
         ToolHandler handler;
         AsyncToolHandler asyncHandler;
     };
+    struct ToolGateEvaluation {
+        bool allowed = true;
+        bool taintEscalated = false;
+        QJsonObject denialPayload;
+        QString statusMessage;
+    };
     struct RegisteredResource {
         McpResourceSpec spec;
         ResourceReader reader;
@@ -303,20 +309,29 @@ private:
         bool updateElicitation,
         QString *errorOut = nullptr
     );
+    ToolGateEvaluation evaluateToolGate(
+        const McpToolSpec &spec,
+        const QString &toolName,
+        const QJsonObject &args,
+        const McpRequestContext &ctx,
+        const QString &approvedChallengeId = {}
+    ) const;
     void persistPendingElicitation(const McpElicitationSpec &spec, const QString &callerId);
     bool consumePendingElicitation(
         const QString &elicitationId,
         const QString &callerId,
         const McpInputResponse &resp,
         QString *errorOut,
-        QString *linkedTaskIdOut = nullptr
+        QString *linkedTaskIdOut = nullptr,
+        const QString &expectedTaskId = {}
     );
     void advanceTaskAfterElicitation(
         const QString &taskId,
         const QString &callerId,
         const QHash<QString, McpInputResponse> &responses,
         const McpRequestContext &ctx,
-        const QString &version
+        const QString &version,
+        const QString &approvedChallengeId = {}
     );
 
     Core::AppIdentity identity_;

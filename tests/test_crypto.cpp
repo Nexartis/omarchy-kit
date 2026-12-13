@@ -253,6 +253,59 @@ private slots:
         QJsonObject tamperedCard = signedCard;
         tamperedCard.insert(QStringLiteral("url"), QStringLiteral("https://evil.example"));
         QVERIFY(!verifyAgentCard(tamperedCard, signer.ed25519PubkeyB64(), mlDsaPub, &err));
+
+        // P2 #7: verifyAgentCard MUST enforce typ == "a2a-agent-card+json", jcs == true, and reject crit headers!
+        auto forgeCardWithHeader = [&](const QJsonObject &hdrObj) -> QJsonObject {
+            QJsonObject body = card;
+            const QByteArray canonicalBody = JcsCanonicalizer::canonicalizeOrThrow(QJsonValue(body));
+            const QByteArray payloadB64 = canonicalBody.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+            const QByteArray protB64 = JcsCanonicalizer::canonicalizeOrThrow(QJsonValue(hdrObj))
+                .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+            const QByteArray signingInput = protB64 + '.' + payloadB64;
+            const QByteArray rawSig = signer.signRawEd25519(signingInput);
+            body.insert(
+                QStringLiteral("signatures"),
+                QJsonArray{QJsonObject{
+                    {QStringLiteral("protected"), QString::fromLatin1(protB64)},
+                    {QStringLiteral("signature"), QString::fromLatin1(rawSig.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals))},
+                }}
+            );
+            return body;
+        };
+
+        const QJsonObject badTypCard = forgeCardWithHeader(QJsonObject{
+            {QStringLiteral("alg"), QStringLiteral("EdDSA")},
+            {QStringLiteral("jcs"), true},
+            {QStringLiteral("typ"), QStringLiteral("JWT")},
+        });
+        QVERIFY(!verifyAgentCard(badTypCard, signer.ed25519PubkeyB64(), {}, &err));
+        QCOMPARE(err, QStringLiteral("agent_card_invalid_jws_typ"));
+
+        const QJsonObject badJcsCard = forgeCardWithHeader(QJsonObject{
+            {QStringLiteral("alg"), QStringLiteral("EdDSA")},
+            {QStringLiteral("jcs"), false},
+            {QStringLiteral("typ"), QStringLiteral("a2a-agent-card+json")},
+        });
+        QVERIFY(!verifyAgentCard(badJcsCard, signer.ed25519PubkeyB64(), {}, &err));
+        QCOMPARE(err, QStringLiteral("agent_card_jcs_required"));
+
+        const QJsonObject critNonEmptyCard = forgeCardWithHeader(QJsonObject{
+            {QStringLiteral("alg"), QStringLiteral("EdDSA")},
+            {QStringLiteral("jcs"), true},
+            {QStringLiteral("typ"), QStringLiteral("a2a-agent-card+json")},
+            {QStringLiteral("crit"), QJsonArray{QStringLiteral("b64")}},
+        });
+        QVERIFY(!verifyAgentCard(critNonEmptyCard, signer.ed25519PubkeyB64(), {}, &err));
+        QCOMPARE(err, QStringLiteral("agent_card_unsupported_crit_header"));
+
+        const QJsonObject critEmptyCard = forgeCardWithHeader(QJsonObject{
+            {QStringLiteral("alg"), QStringLiteral("EdDSA")},
+            {QStringLiteral("jcs"), true},
+            {QStringLiteral("typ"), QStringLiteral("a2a-agent-card+json")},
+            {QStringLiteral("crit"), QJsonArray{}},
+        });
+        QVERIFY(!verifyAgentCard(critEmptyCard, signer.ed25519PubkeyB64(), {}, &err));
+        QCOMPARE(err, QStringLiteral("agent_card_unsupported_crit_header"));
     }
 
     void testSealedBoxV1VectorsAndRoundTrip() {
