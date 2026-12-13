@@ -364,6 +364,133 @@ private slots:
         QCOMPARE(verRogue.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool(), false);
         QCOMPARE(verRogue.value(QStringLiteral("result")).toObject().value(QStringLiteral("error_code")).toString(), QStringLiteral("runtime_grant_issuer_untrusted"));
     }
+
+    void testOperatorCliSubcommands() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString sockPath = tmp.path() + QStringLiteral("/mesh.sock");
+        const QString lockDir = tmp.path() + QStringLiteral("/privacy-shield.d");
+        const QString dbPath = tmp.path() + QStringLiteral("/mesh.db");
+        const QString idDir = tmp.path() + QStringLiteral("/id");
+
+        QProcess daemonProc;
+        struct ProcCleanup {
+            QProcess &p;
+            ~ProcCleanup() {
+                if (p.state() != QProcess::NotRunning) {
+                    p.terminate();
+                    if (!p.waitForFinished(1500)) {
+                        p.kill();
+                        p.waitForFinished(1000);
+                    }
+                }
+            }
+        } daemonGuard{daemonProc};
+
+        daemonProc.start(
+            QStringLiteral(OMARCHYKIT_MESHD_BIN),
+            {
+                QStringLiteral("--socket"), sockPath,
+                QStringLiteral("--db"), dbPath,
+                QStringLiteral("--lock-dir"), lockDir,
+                QStringLiteral("--identity-dir"), idDir,
+                QStringLiteral("--context"), QStringLiteral("personal"),
+            }
+        );
+        QVERIFY2(daemonProc.waitForStarted(3000), "omarchy-meshd daemon failed to start");
+        bool sockReady = false;
+        for (int i = 0; i < 60; ++i) {
+            if (QFile::exists(sockPath)) {
+                sockReady = true;
+                break;
+            }
+            QTest::qWait(25);
+        }
+        QVERIFY(sockReady);
+
+        auto runCli = [&](const QStringList &args, int *exitCodeOut, QByteArray *stderrOut = nullptr) -> QJsonObject {
+            QProcess cli;
+            cli.start(QStringLiteral(OMARCHYKIT_MESHD_BIN), args);
+            if (!cli.waitForStarted(3000) || !cli.waitForFinished(4000)) {
+                if (exitCodeOut) *exitCodeOut = -1;
+                return {};
+            }
+            if (exitCodeOut) *exitCodeOut = cli.exitCode();
+            const QByteArray out = cli.readAllStandardOutput().trimmed();
+            const QByteArray err = cli.readAllStandardError().trimmed();
+            if (stderrOut) *stderrOut = err;
+            return QJsonDocument::fromJson(out.isEmpty() ? err : out).object();
+        };
+
+        // 1. omarchy-meshd status
+        int ec = -1;
+        const QJsonObject statusObj = runCli({QStringLiteral("status"), QStringLiteral("--socket"), sockPath}, &ec);
+        QCOMPARE(ec, 0);
+        QCOMPARE(statusObj.value(QStringLiteral("ok")).toBool(), true);
+        QCOMPARE(statusObj.value(QStringLiteral("health")).toObject().value(QStringLiteral("schema")).toString(),
+                 QStringLiteral("omarchy-health/2"));
+        QCOMPARE(statusObj.value(QStringLiteral("privacy")).toObject().value(QStringLiteral("shield_active")).toBool(), false);
+
+        // 2. omarchy-meshd shield status (inactive)
+        const QJsonObject shieldInactive = runCli({QStringLiteral("shield"), QStringLiteral("status"), QStringLiteral("--socket"), sockPath}, &ec);
+        QCOMPARE(ec, 0);
+        QCOMPARE(shieldInactive.value(QStringLiteral("shield_active")).toBool(), false);
+
+        // 3. omarchy-meshd shield on --tier sensitive --reason "operator check" --shield-id op-sens
+        const QJsonObject sensOn = runCli(
+            {
+                QStringLiteral("shield"), QStringLiteral("on"),
+                QStringLiteral("--socket"), sockPath,
+                QStringLiteral("--tier"), QStringLiteral("sensitive"),
+                QStringLiteral("--reason"), QStringLiteral("operator check"),
+                QStringLiteral("--shield-id"), QStringLiteral("op-sens"),
+            },
+            &ec
+        );
+        QCOMPARE(ec, 0);
+        QCOMPARE(sensOn.value(QStringLiteral("ok")).toBool(), true);
+        QCOMPARE(sensOn.value(QStringLiteral("lock")).toObject().value(QStringLiteral("tier")).toString(),
+                 QStringLiteral("confidential"));
+
+        // 4. omarchy-meshd shield on --tier local_only --reason "lockdown" (default shield_id)
+        const QJsonObject localOn = runCli(
+            {
+                QStringLiteral("shield"), QStringLiteral("on"),
+                QStringLiteral("--socket"), sockPath,
+                QStringLiteral("--tier"), QStringLiteral("local_only"),
+                QStringLiteral("--reason"), QStringLiteral("lockdown"),
+            },
+            &ec
+        );
+        QCOMPARE(ec, 0);
+        QCOMPARE(localOn.value(QStringLiteral("ok")).toBool(), true);
+        QCOMPARE(localOn.value(QStringLiteral("lock")).toObject().value(QStringLiteral("tier")).toString(),
+                 QStringLiteral("local_only"));
+
+        // 5. omarchy-meshd shield status (active)
+        const QJsonObject shieldActive = runCli({QStringLiteral("shield"), QStringLiteral("status"), QStringLiteral("--socket"), sockPath}, &ec);
+        QCOMPARE(ec, 0);
+        QCOMPARE(shieldActive.value(QStringLiteral("shield_active")).toBool(), true);
+        QCOMPARE(shieldActive.value(QStringLiteral("effective_tier")).toString(), QStringLiteral("local_only"));
+        QCOMPARE(shieldActive.value(QStringLiteral("egress_blocked")).toBool(), true);
+
+        // 6. omarchy-meshd shield off (must fail closed from non-trusted-UI CLI binary!)
+        const QJsonObject offDenied = runCli({QStringLiteral("shield"), QStringLiteral("off"), QStringLiteral("--socket"), sockPath}, &ec);
+        QCOMPARE(ec, 1);
+        QCOMPARE(offDenied.value(QStringLiteral("ok")).toBool(), false);
+        QCOMPARE(offDenied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+
+        // 7. Invalid tier on shield on returns exit code 2
+        const QJsonObject badTier = runCli(
+            {QStringLiteral("shield"), QStringLiteral("on"), QStringLiteral("--socket"), sockPath, QStringLiteral("--tier"), QStringLiteral("standard")},
+            &ec
+        );
+        QCOMPARE(ec, 2);
+        QCOMPARE(badTier.value(QStringLiteral("ok")).toBool(), false);
+
+        daemonProc.terminate();
+        QVERIFY(daemonProc.waitForFinished(3000));
+    }
 };
 
 QTEST_MAIN(TestMeshd)

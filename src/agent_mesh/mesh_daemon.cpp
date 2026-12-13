@@ -375,9 +375,16 @@ QJsonObject MeshDaemon::handlePrivacyStatus(
 }
 
 QJsonObject MeshDaemon::handlePrivacyShieldEnable(const QJsonValue &id, const QJsonObject &params) {
-    const QString shieldId = params.value(QStringLiteral("shield_id")).toString(QStringLiteral("omarchy-meshd")).trimmed();
-    const QString ctxId = params.value(QStringLiteral("context_id")).toString(options_.activeContextId).trimmed();
-    const Core::PrivacyTier tier = Core::parsePrivacyTier(params.value(QStringLiteral("tier")).toString(QStringLiteral("local_only")));
+    QString shieldId = params.value(QStringLiteral("shield_id")).toString().trimmed();
+    if (shieldId.isEmpty()) {
+        shieldId = QStringLiteral("omarchy-meshd");
+    }
+    QString ctxId = params.value(QStringLiteral("context_id")).toString().trimmed();
+    if (ctxId.isEmpty()) {
+        ctxId = options_.activeContextId;
+    }
+    const QString tierRaw = params.value(QStringLiteral("tier")).toString(QStringLiteral("local_only"));
+    const Core::PrivacyTier tier = Core::parsePrivacyTier(tierRaw);
     if (!PrivacyShieldLock::isValidLockId(shieldId) || !isValidContextSlug(ctxId)) {
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid shield_id or context_id"));
     }
@@ -390,13 +397,19 @@ QJsonObject MeshDaemon::handlePrivacyShieldEnable(const QJsonValue &id, const QJ
     const ActiveShieldLockInfo info = lock->info();
     heldLocks_.insert_or_assign(shieldId, std::move(lock));
 
+    QJsonObject detail = info.toJson();
+    const QString reason = params.value(QStringLiteral("reason")).toString().trimmed();
+    if (!reason.isEmpty()) {
+        detail.insert(QStringLiteral("reason"), reason.left(256));
+    }
+
     store_.appendOplog(
         ctxId,
         QStringLiteral("privacy.shield.enable"),
         shieldId,
         QStringLiteral("enabled"),
         {},
-        info.toJson(),
+        detail,
         signer_.get()
     );
     return Core::makeJsonRpcResult(id, QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("lock"), info.toJson()}});

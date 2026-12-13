@@ -14,6 +14,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace OmarchyKit::AgentMesh;
@@ -78,6 +79,17 @@ private slots:
         QVERIFY2(okRes.ok, qPrintable(okRes.message));
         QVERIFY(timer.elapsed() < 300);
         QCOMPARE(store.schemaVersion(), 1);
+
+        // Verify DB and any newly created WAL/SHM sidecars are strictly 0600 immediately after open.
+        for (const QString &dbArtifact : {
+                 stdOpts.dbPath,
+                 stdOpts.dbPath + QStringLiteral("-wal"),
+                 stdOpts.dbPath + QStringLiteral("-shm")}) {
+            struct stat st {};
+            if (::lstat(QFile::encodeName(dbArtifact).constData(), &st) == 0) {
+                QCOMPARE(st.st_mode & 0777, mode_t(0600));
+            }
+        }
 
         // HLC monotonicity
         const HlcTimestamp t1 = store.tickHlc();

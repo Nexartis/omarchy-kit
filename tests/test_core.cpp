@@ -462,6 +462,57 @@ private slots:
             QVERIFY(PeerProvenance::isTrustedUiExePath(QStringLiteral("/usr/bin/busctl"), QStringLiteral("voyager-overlay.service"), false, false));
         }
 
+        // Verify compat-symlink target binaries ("omarchy-rocks", "voyager-mail") alongside legacy names
+        {
+            QTemporaryDir fakeHome;
+            QVERIFY(fakeHome.isValid());
+            const QByteArray prevHome = qgetenv("HOME");
+            struct HomeRestore {
+                QByteArray prev;
+                ~HomeRestore() {
+                    if (prev.isNull()) {
+                        qunsetenv("HOME");
+                    } else {
+                        qputenv("HOME", prev);
+                    }
+                }
+            } restoreHome{prevHome};
+            qputenv("HOME", QFile::encodeName(fakeHome.path()));
+
+            const QString localBin = fakeHome.path() + QStringLiteral("/.local/bin");
+            QVERIFY(FsUtil::ensurePrivateDir0700(fakeHome.path() + QStringLiteral("/.local")));
+            QVERIFY(FsUtil::ensurePrivateDir0700(localBin));
+
+            auto makeStubBin = [&](const QString &name) -> QString {
+                const QString path = localBin + QLatin1Char('/') + name;
+                QFile f(path);
+                if (!f.open(QIODevice::WriteOnly)) {
+                    return {};
+                }
+                f.write("#!/bin/sh\n");
+                f.close();
+                ::chmod(QFile::encodeName(path).constData(), 0755);
+                return path;
+            };
+
+            const QString rocksPath = makeStubBin(QStringLiteral("omarchy-rocks"));
+            const QString voyagerMailPath = makeStubBin(QStringLiteral("voyager-mail"));
+            const QString aimvcPath = makeStubBin(QStringLiteral("aimvc"));
+            const QString aurisMailPath = makeStubBin(QStringLiteral("auris-mail"));
+            const QString untrustedPath = makeStubBin(QStringLiteral("untrusted-helper"));
+            QVERIFY(!rocksPath.isEmpty());
+            QVERIFY(!voyagerMailPath.isEmpty());
+
+            QVERIFY(PeerProvenance::isTrustedUiExePath(rocksPath, {}, false, false));
+            QVERIFY(PeerProvenance::isTrustedUiExePath(voyagerMailPath, {}, false, false));
+            QVERIFY(PeerProvenance::isTrustedUiExePath(aimvcPath, {}, false, false));
+            QVERIFY(PeerProvenance::isTrustedUiExePath(aurisMailPath, {}, false, false));
+            QVERIFY(!PeerProvenance::isTrustedUiExePath(untrustedPath, {}, false, false));
+            // Browser or sandboxed callers MUST still be denied even with allowlisted exe path
+            QVERIFY(!PeerProvenance::isTrustedUiExePath(rocksPath, {}, true, false));
+            QVERIFY(!PeerProvenance::isTrustedUiExePath(voyagerMailPath, {}, false, true));
+        }
+
         // P2-9b: readPidfdTargetPid rejects invalid/non-pidfd descriptors
         QVERIFY(!PeerProvenance::readPidfdTargetPid(-1).has_value());
         int dummyPipe[2] = {-1, -1};

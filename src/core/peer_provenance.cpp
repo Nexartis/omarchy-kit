@@ -540,11 +540,13 @@ bool PeerProvenance::isTrustedUiExePath(
     const QString base = segments.last();
     static const QStringList kDefaultTrustedBinaries = {
         QStringLiteral("auris-mail"),
+        QStringLiteral("voyager-mail"),
         QStringLiteral("auris-core"),
         QStringLiteral("aurisd"),
         QStringLiteral("cubicle-open"),
         QStringLiteral("voyager"),
         QStringLiteral("aimvc"),
+        QStringLiteral("omarchy-rocks"),
         QStringLiteral("qs"),
         QStringLiteral("quickshell"),
         QStringLiteral("omarchy-mesh-ui"),

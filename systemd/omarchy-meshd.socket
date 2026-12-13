@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Omarchy Local Mesh Broker Socket
+Documentation=https://github.com/Nexartis/omarchy-kit
+
+[Socket]
+ListenStream=%t/omarchy/mesh.sock
+FileDescriptorName=mesh
+SocketMode=0600
+DirectoryMode=0700
+Service=omarchy-meshd.service
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

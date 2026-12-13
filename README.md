@@ -1,42 +1,165 @@
 # Nexartis OmarchyKit (`OmarchyKit`)
 
-Pure MIT-licensed C++20 / Qt 6 (`6.8+`) / OpenSSL (`3.5+` / `4.1+`) foundational SDK for headless Omarchy daemons, cryptographic identity/delegation, and desktop integration.
+Pure MIT-licensed C++20 / Qt 6 (`6.8+`) / OpenSSL (`3.5+`) foundational SDK for headless Omarchy daemons, post-quantum cryptographic identity and delegation, local agent mesh orchestration, and Omarchy desktop UI integration.
 
 ## Targets & Dependency DAG
 
-- **`OmarchyKit::Core`** (`STATIC`, links `Qt6::Core`, `Qt6::Network` — zero `Qt6::Gui`, zero `Qt6::DBus`):
-  - `AppIdentity` — generic application identity & environment variable fallback
-  - `FsUtil` — `mkstemp` `0600` atomic writes, `fstat()` ownership/mode checks, `O_NOFOLLOW` strict reads, parameterized `migrateLegacyFiles(oldDir, newDir, entries, markerPath)` preserving `0600` without skipping populated target directories
-  - `SingleInstance` — `0700` runtime directory, `QLockFile` exclusion, `SO_PEERCRED` check, stale socket recovery
-  - `PosixListenFds` — pure-POSIX `LISTEN_PID` / `LISTEN_FDS` / `LISTEN_FDNAMES` systemd socket activation parser
-  - `UnixJsonRpcTransport` — newline-delimited JSON-RPC 2.0 over `AF_UNIX` `0600` sockets with strict frame size cap and kernel peer verification
-  - `HyprlandIpc` — validated `\A[A-Za-z0-9._-]+\z` `HYPRLAND_INSTANCE_SIGNATURE`, non-empty absolute `XDG_RUNTIME_DIR`, `SO_PEERCRED`, 2 MiB reply cap
-  - `PrivacyRedactor` — sensitive token, secret, SSN, Luhn card, OTP, contact redaction and `<untrusted>` tag escaping
-  - `HealthV2` — structured `omarchy-health/2` degradation snapshot
-  - `PeerProvenance` — Linux `SO_PEERCRED` + `SO_PEERPIDFD` + `/proc/<pid>/stat` `starttime` + host init-userns 3-namespace (`user`/`pid`/`mnt`) check, zero `cmdline`/`comm` fallback, `isTrustedUiScope` classification
+OmarchyKit splits cleanly into six static/QML library targets plus the headless `omarchy-meshd` daemon so background services never pull in GUI dependencies (`Qt6::Gui = 0`):
 
-- **`OmarchyKit::Dbus`** (`STATIC`, links `OmarchyKit::Core`, `Qt6::DBus` — zero `Qt6::Gui`):
-  - `DbusPeerProvenance` — `org.freedesktop.DBus.GetConnectionCredentials` (`ProcessFD` / `UnixUserID` / `ProcessID` / `UnixGroupIDs`) resolving into `OmarchyKit::Core::PeerProvenance`
+1. **`OmarchyKit::Core`** (`STATIC`, links `Qt6::Core`, `Qt6::Network` — zero `Qt6::Gui`, zero `Qt6::DBus`):
+   - `AppIdentity` — generic application identity & environment variable fallback
+   - `FsUtil` — `mkstemp` `0600` atomic writes, `fstat()` ownership/mode checks, `O_NOFOLLOW` strict reads, parameterized `migrateLegacyFiles()` preserving `0600` without skipping populated directories
+   - `SingleInstance` — `0700` runtime directory, `QLockFile` exclusion, `SO_PEERCRED` verification, stale socket recovery
+   - `PosixListenFds` — pure-POSIX `LISTEN_PID` / `LISTEN_FDS` / `LISTEN_FDNAMES` systemd socket activation parser
+   - `UnixJsonRpcTransport` — newline-delimited JSON-RPC 2.0 over `AF_UNIX` `0600` sockets with strict frame size cap and kernel peer verification
+   - `HyprlandIpc` — validated `HYPRLAND_INSTANCE_SIGNATURE`, absolute `XDG_RUNTIME_DIR`, `SO_PEERCRED`, 2 MiB reply cap
+   - `PrivacyRedactor` — sensitive token, secret, SSN, Luhn card, OTP, and contact redaction, privacy tier parsing (`standard`, `confidential`/`sensitive`, `local_only`), and `<untrusted>` tag escaping
+   - `HealthV2` — structured `omarchy-health/2` degradation snapshot
+   - `PeerProvenance` — Linux `SO_PEERCRED` + `SO_PEERPIDFD` + `/proc/<pid>/stat` `starttime` + host init-userns 3-namespace (`user`/`pid`/`mnt`) check, zero `cmdline`/`comm` fallback, and `isTrustedUiScope` allowlist (`auris-mail`, `voyager-mail`, `auris-core`, `aurisd`, `cubicle-open`, `voyager`, `aimvc`, `omarchy-rocks`, `qs`, `quickshell`, `omarchy-mesh-ui`)
 
-- **`OmarchyKit::Crypto`** (`STATIC`, links `OmarchyKit::Core`, `OpenSSL::Crypto` — zero `Qt6::Gui`, zero `Qt6::DBus`):
-  - `XWingKem` — exact `draft-connolly-cfrg-xwing-kem` §5.3 composition (`ML-KEM-768` + `X25519` + `SHA3-256` with domain label `0x5c2e2f2f5e5c`, `\.//^\`)
-  - `DeviceIdentity` — Ed25519 + optional ML-DSA-65 hybrid custody (`0600` atomic storage, `OPENSSL_cleanse`)
-  - `JcsCanonicalizer` — strict RFC 8785 parser & serializer rejecting duplicate keys, `> 2^53 - 1` unsafe integers, and lone UTF-16 surrogates
-  - `ReceiptSigner` — Ed25519 + ML-DSA-65 hybrid JCS receipts (`TrustBundle`) and A2A Signed Agent Cards
-  - `SealedBox` — Sign-then-Encrypt-then-Authenticate pipeline (`omarchy.mesh-payload/v1` -> `omarchy.signed-payload/v1` -> `omarchy.sealed-box/v1` -> metadata-stripped `omarchy.relay-envelope/v1`)
-  - `PeerKeyStore` — KERI pre-rotation & fail-closed revocation, `>= 7d` previous SPK retention window, OPK exhaustion fallback to `spk-N` with replenish signal, atomic post-verify OPK purge, `wire_digest` replay vs expiry differentiation
-  - `DelegationChainVerifier` — chained `AuthorityGrantV1` verification (`MAX_DELEGATION_DEPTH = 10`, `par_hash_sha256` anti-splicing, `assertChainNarrowing`, COAR assurance rungs `0..4`, optional WIMSE `txn_context_hash`)
+2. **`OmarchyKit::Dbus`** (`STATIC`, links `OmarchyKit::Core`, `Qt6::DBus` — zero `Qt6::Gui`):
+   - `DbusPeerProvenance` — `org.freedesktop.DBus.GetConnectionCredentials` (`ProcessFD`, `UnixUserID`, `ProcessID`, `UnixGroupIDs`) resolved into `OmarchyKit::Core::PeerProvenance`
 
-## Build & Verification
+3. **`OmarchyKit::Crypto`** (`STATIC`, links `OmarchyKit::Core`, `OpenSSL::Crypto` — zero `Qt6::Gui`, zero `Qt6::DBus`):
+   - `XWingKem` — exact `draft-connolly-cfrg-xwing-kem` §5.3 composition (`ML-KEM-768` + `X25519` + `SHA3-256` with domain label `0x5c2e2f2f5e5c`, `\.//^\`)
+   - `DeviceIdentity` — Ed25519 + optional ML-DSA-65 hybrid custody (`0600` atomic storage, `OPENSSL_cleanse`)
+   - `JcsCanonicalizer` — strict RFC 8785 parser & serializer rejecting duplicate keys, `> 2^53 - 1` unsafe integers, and lone UTF-16 surrogates
+   - `ReceiptSigner` — Ed25519 + ML-DSA-65 hybrid JCS receipts (`TrustBundle`) and A2A Signed Agent Cards
+   - `SealedBox` — Sign-then-Encrypt-then-Authenticate pipeline (`omarchy.mesh-payload/v1` -> `omarchy.signed-payload/v1` -> `omarchy.sealed-box/v1` -> metadata-stripped `omarchy.relay-envelope/v1` with lowercase 64-hex `wire_digest`)
+   - `PeerKeyStore` — KERI pre-rotation & fail-closed revocation, `>= 7d` previous SPK retention window, OPK exhaustion fallback to `spk-N` with replenish signal, atomic post-verify OPK purge, `wire_digest` replay vs expiry differentiation
+   - `DelegationChainVerifier` — chained `AuthorityGrantV1` verification (`MAX_DELEGATION_DEPTH = 10`, `par_hash_sha256` anti-splicing, `assertChainNarrowing`, COAR assurance rungs `0..4`, optional WIMSE `txn_context_hash`)
+
+4. **`OmarchyKit::AgentMesh`** (`STATIC`, links `OmarchyKit::Core`, `OmarchyKit::Dbus`, `OmarchyKit::Crypto`, `PkgConfig::SQLCIPHER` or `SQLite3::SQLite3` — zero `Qt6::Gui`):
+   - `SqliteStore` — WAL-mode SQLite/SQLCipher store with fail-closed `SqlCipherRequired` enforcement for `local_only` and `existence_hidden` contexts, `0600` enforcement on DB + `-wal`/`-shm` sidecars, HLC timestamps, atomic thread/inbox delivery, replay rejection, and signed oplog
+   - `PrivacyShieldLock` — kernel-backed `flock(LOCK_EX | LOCK_NB)` locks under `/run/user/$UID/omarchy/privacy-shield.d` (`0700` dir, `0600` lock files, automatic kernel release on crash)
+   - `MeshDaemon` & `MeshClient` — local `AF_UNIX` NDJSON-RPC 2.0 broker (`privacy.status`, `privacy.shield.enable`, `privacy.shield.disable`, `mesh.send`, `mesh.poll`, `mesh.ack`, `mesh.threads`, `grants.*`, `gate.*`, `agents.card`, `health.v2`)
+   - `RuntimeGrantStore`, `PeerAdmissionPolicy`, `ActionGate`, `ConsentStore`, `AgentsDirProjection`, `OmarchyHostProbe`
+   - `AcpClient`, `AcpServer`, `McpServer`, `HeadlessCliClient` — structured ACP/MCP and headless CLI integration with strict allowlisting and fail-closed peer checks
+
+5. **`OmarchyKit::PlatformGui`** (`STATIC`, links `OmarchyKit::Core`, `OmarchyKit::Dbus`, `Qt6::Gui`, `Qt6::Quick`):
+   - `Theme` — live Omarchy theme palette watcher (`colors.toml`)
+   - `Translator` — JSON catalog i18n loader with live language switching and RTL layout direction
+   - `DesktopWindowController`, `IdleInhibitor`, `MprisService` — Hyprland/Wayland window management, D-Bus idle inhibition, and MPRIS2 media metadata
+
+6. **`OmarchyKit::UI`** (`STATIC` QML module URI `Omarchy.UI` `1.0`, links `OmarchyKit::PlatformGui`, `Qt6::Qml`, `Qt6::Quick`, `Qt6::QuickControls2`):
+   - Reusable `QtQuick.Controls.Basic` components (`Tokens`, `Sanitize.js`, `CornerFlowController`, `GlassPanel`, `Keycap`, `PillBadge`, `ActionButton`, `IconButton`, `DragHandle`, `TouchpadWheelAccumulator`, `ExceptionGateSheet`, `InlineElicitation`) plus C++ visual items (`FractalBackdrop`, `WavingFlag`)
+
+7. **`omarchy-meshd`** (`EXECUTABLE`, links `OmarchyKit::AgentMesh` — zero `Qt6::Gui`):
+   - Headless local mesh broker daemon and operator CLI backed by `MeshDaemon` and `MeshClient`
+
+> **Architecture Scope Note:** `MeshDaemon` (`omarchy-meshd`) handles local `AF_UNIX` IPC, kernel-backed Privacy Shield locks, runtime grants, action gates, and A2A Signed Agent Cards today. `RelayEnvelopeV1`, `XWingKem`, and `PeerKeyStore` in `OmarchyKit::Crypto` provide the verified post-quantum wire primitives for cross-machine blind relay transport.
+
+## Requirements
+
+- **Compiler:** C++20 (`GCC 13+` or `Clang 17+`), CMake `>= 3.24`, Ninja (recommended)
+- **Qt 6 (`>= 6.8`):**
+  - Core: `Qt6::Core`, `Qt6::Network`
+  - Dbus / AgentMesh / PlatformGui: `Qt6::DBus`
+  - PlatformGui: `Qt6::Gui`, `Qt6::Quick`
+  - UI: `Qt6::Gui`, `Qt6::Qml`, `Qt6::Quick`, `Qt6::QuickControls2`
+  - Tests: `Qt6::Test`
+- **OpenSSL (`>= 3.5`):** Required by `OmarchyKit::Crypto` and `OmarchyKit::AgentMesh` for native `ML-KEM-768` (`X-Wing`) and `ML-DSA-65`
+- **SQLCipher (`sqlcipher` via `pkg-config`):** Required at build and runtime for encrypted `local_only` and `existence_hidden` contexts. By default `OMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=ON` allows building with vanilla `SQLite3` for unencrypted `standard` dev contexts (while still failing closed with `SqlCipherRequired` on encrypted contexts). Set `-DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF` for production builds to require `libsqlcipher`.
+
+## Build, Sanitizers & Verification
 
 ```bash
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+# Release build (require SQLCipher for production)
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 
+# AddressSanitizer + UndefinedBehaviorSanitizer build
+cmake -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DOMARCHYKIT_SANITIZERS=ON \
+  -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF
+cmake --build build-asan -j
+ctest --test-dir build-asan --output-on-failure
+
+# Independent Python protocol & crypto vector verification
 python3 spec/vectors/verify_vectors.py
+
+# Static QML lint (Omarchy.UI)
+cmake --build build --target omarchy_kit_ui_qml_qmllint
+```
+
+### CMake Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `OMARCHYKIT_BUILD_TESTS` | `ON` (top-level) | Build QtTest unit & integration suites |
+| `OMARCHYKIT_BUILD_DBUS` | `ON` | Build `OmarchyKit::Dbus` |
+| `OMARCHYKIT_BUILD_CRYPTO` | `ON` | Build `OmarchyKit::Crypto` |
+| `OMARCHYKIT_BUILD_AGENT_MESH` | `ON` | Build `OmarchyKit::AgentMesh` |
+| `OMARCHYKIT_BUILD_MESHD` | `ON` | Build `omarchy-meshd` and install systemd user units |
+| `OMARCHYKIT_BUILD_PLATFORM_GUI` | `ON` | Build `OmarchyKit::PlatformGui` |
+| `OMARCHYKIT_BUILD_UI` | `ON` | Build `OmarchyKit::UI` (`Omarchy.UI` QML module) |
+| `OMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK` | `ON` | Allow vanilla `SQLite3` when `sqlcipher` is absent |
+| `OMARCHYKIT_SANITIZERS` | `OFF` | Enable `-fsanitize=address,undefined` |
+
+## Consuming via `find_package(OmarchyKit)`
+
+```cmake
+cmake --install build --prefix ~/.local
+```
+
+```cmake
+find_package(OmarchyKit 0.1 REQUIRED)
+
+# Headless daemon (zero Qt6::Gui):
+target_link_libraries(my_daemon PRIVATE OmarchyKit::AgentMesh)
+
+# Desktop app with Omarchy theme + QML components:
+target_link_libraries(my_app PRIVATE OmarchyKit::UI OmarchyKit::AgentMesh)
+```
+
+## `omarchy-meshd` Daemon, Operator CLI & Systemd User Units
+
+### Daemon Mode (default when invoked with no subcommand)
+
+```bash
+omarchy-meshd \
+  [--socket <path>] \
+  [--db <path>] \
+  [--lock-dir <path>] \
+  [--agents-dir <path>] \
+  [--identity-dir <path>] \
+  [--context <slug>] \
+  [--tier standard|confidential|local_only] \
+  [--encryption-key-env <ENV_VAR>] \
+  [--trusted-ui-binary <basename>]
+```
+
+Supports systemd socket activation (`LISTEN_PID` / `LISTEN_FDS` / `LISTEN_FDNAMES=mesh`) automatically via `PosixListenFds`.
+
+### Operator CLI Subcommands
+
+All subcommands connect to `--socket` or `$OMARCHY_MESH_SOCK` (default `/run/user/$UID/omarchy/mesh.sock`) via `MeshClient` and print concise JSON:
+
+```bash
+# Daemon health.v2 + privacy.status summary
+omarchy-meshd status [--socket <path>] [--context <slug>]
+
+# Query active Privacy Shield locks and effective tier
+omarchy-meshd shield status [--socket <path>] [--context <slug>]
+
+# Activate a kernel-backed Privacy Shield lock (default tier: local_only)
+omarchy-meshd shield on [--tier local_only|sensitive] [--reason "text"] [--shield-id <id>] [--context <slug>]
+
+# Request Privacy Shield release (enforces daemon trusted-UI provenance policy)
+omarchy-meshd shield off [--shield-id <id>]
+```
+
+### Systemd User Units
+
+When `OMARCHYKIT_BUILD_MESHD=ON`, `cmake --install` installs `omarchy-meshd.socket` (`ListenStream=%t/omarchy/mesh.sock`, `FileDescriptorName=mesh`, `SocketMode=0600`, `DirectoryMode=0700`) and `omarchy-meshd.service` (`UMask=0077`, `Restart=on-failure`) into `${CMAKE_INSTALL_LIBDIR}/systemd/user`.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now omarchy-meshd.socket
 ```
 
 ## License
 
-Pure MIT License (`LICENSE`). See `NOTICE` for Nexartis and Omarchy/Omacut MIT lineage notices.
+Pure MIT License ([LICENSE](LICENSE)). See [NOTICE](NOTICE) for Nexartis and Omarchy/Omacut MIT lineage notices, and [REUSE.toml](REUSE.toml) for SPDX metadata.

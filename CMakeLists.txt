@@ -267,6 +267,18 @@ if(OMARCHYKIT_BUILD_MESHD)
     target_link_libraries(omarchy-meshd PRIVATE OmarchyKit::AgentMesh)
     omarchy_kit_apply_hardening(omarchy-meshd)
     install(TARGETS omarchy-meshd RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+    set(OMARCHYKIT_MESHD_EXEC "${CMAKE_INSTALL_FULL_BINDIR}/omarchy-meshd")
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-meshd.service.in
+        ${CMAKE_CURRENT_BINARY_DIR}/systemd/omarchy-meshd.service
+        @ONLY
+    )
+    install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/systemd/omarchy-meshd.service
+        ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-meshd.socket
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/systemd/user
+    )
 endif()
 
 # ----------------------------------------------------------------------------

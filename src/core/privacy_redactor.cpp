@@ -32,7 +32,7 @@ PrivacyTier parsePrivacyTier(const QString &tier) {
     if (norm == QLatin1String("local_only") || norm == QLatin1String("local-only")) {
         return PrivacyTier::LocalOnly;
     }
-    if (norm == QLatin1String("confidential")) {
+    if (norm == QLatin1String("confidential") || norm == QLatin1String("sensitive")) {
         return PrivacyTier::Confidential;
     }
     return PrivacyTier::Standard;

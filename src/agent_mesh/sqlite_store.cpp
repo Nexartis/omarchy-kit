@@ -665,6 +665,14 @@ SqliteOpenResult SqliteStore::open(const SqliteStoreOpenOptions &options) {
         return fail(SqliteOpenError::OpenFailed, QStringLiteral("OpenFailed"), pragmaErr);
     }
 
+    if (!isMemory) {
+        for (const QString &sidecar : {cleanPath + QStringLiteral("-wal"), cleanPath + QStringLiteral("-shm")}) {
+            if (const auto errRes = validateSidecarOrDbPath(sidecar, /*chmodExisting=*/true); errRes.has_value()) {
+                return *errRes;
+            }
+        }
+    }
+
     options_ = options;
     if (options_.hlcNodeId.trimmed().isEmpty()) {
         options_.hlcNodeId = QStringLiteral("local");
@@ -674,6 +682,14 @@ SqliteOpenResult SqliteStore::open(const SqliteStoreOpenOptions &options) {
     QString migErr;
     if (!runMigrationsLocked(&migErr)) {
         return fail(SqliteOpenError::MigrationFailed, QStringLiteral("MigrationFailed"), migErr);
+    }
+
+    if (!isMemory) {
+        for (const QString &sidecar : {cleanPath + QStringLiteral("-wal"), cleanPath + QStringLiteral("-shm")}) {
+            if (const auto errRes = validateSidecarOrDbPath(sidecar, /*chmodExisting=*/true); errRes.has_value()) {
+                return *errRes;
+            }
+        }
     }
 
     return SqliteOpenResult{true, SqliteOpenError::None, {}, {}};

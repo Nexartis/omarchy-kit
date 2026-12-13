@@ -1,0 +1,42 @@
+version = 1
+SPDX-PackageName = "Nexartis OmarchyKit"
+SPDX-PackageSupplier = "Nexartis, LLC <security@nexartis.com>"
+SPDX-PackageDownloadLocation = "https://github.com/Nexartis/omarchy-kit"
+
+[[annotations]]
+path = [
+    ".gitignore",
+    "CHANGELOG.md",
+    "CMakeLists.txt",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "REUSE.toml",
+    "SECURITY.md",
+    "cmake/**",
+    "include/**",
+    "spec/**",
+    "src/core/**",
+    "src/dbus/**",
+    "src/crypto/**",
+    "src/agent_mesh/**",
+    "src/meshd/**",
+    "systemd/**",
+    "tests/**",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Nexartis, LLC / Tony Rose"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = [
+    "src/platform_gui/**",
+    "src/ui/**",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+    "2026 Nexartis, LLC / Tony Rose",
+    "David Heinemeier Hansson (Omarchy/Omacut MIT lineage)",
+]
+SPDX-License-Identifier = "MIT"

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Omarchy Local Mesh Broker Daemon
+Documentation=https://github.com/Nexartis/omarchy-kit
+Requires=omarchy-meshd.socket
+After=omarchy-meshd.socket
+
+[Service]
+Type=simple
+ExecStart=@OMARCHYKIT_MESHD_EXEC@
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
+Also=omarchy-meshd.socket
