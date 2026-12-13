@@ -97,22 +97,29 @@ cmake --build build --target omarchy_kit_ui_qml_qmllint
 | `OMARCHYKIT_BUILD_UI` | `ON` | Build `OmarchyKit::UI` (`Omarchy.UI` QML module) |
 | `OMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK` | `ON` | Allow vanilla `SQLite3` when `sqlcipher` is absent |
 | `OMARCHYKIT_SANITIZERS` | `OFF` | Enable `-fsanitize=address,undefined` |
+| `OMARCHYKIT_SYSTEMD_USER_DIR` | auto | Systemd user unit install path (`share/systemd/user` for `*/.local` prefixes, else `${CMAKE_INSTALL_LIBDIR}/systemd/user`) |
 
 ## Consuming via `find_package(OmarchyKit)`
 
-```cmake
-cmake --install build --prefix ~/.local
+```bash
+# Quick user install into ~/.local (binaries, libraries, CMake config, user systemd units)
+./scripts/install.sh
+
+# Clean uninstall (zero orphans)
+./scripts/uninstall.sh
 ```
 
 ```cmake
-find_package(OmarchyKit 0.1 REQUIRED)
-
-# Headless daemon (zero Qt6::Gui):
+# Headless daemon (zero Qt6::Gui / Qt6::Quick required):
+find_package(OmarchyKit 0.1 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh)
 target_link_libraries(my_daemon PRIVATE OmarchyKit::AgentMesh)
 
 # Desktop app with Omarchy theme + QML components:
+find_package(OmarchyKit 0.1 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
 target_link_libraries(my_app PRIVATE OmarchyKit::UI OmarchyKit::AgentMesh)
 ```
+
+See [examples/minimal-daemon](examples/minimal-daemon) for a minimal standalone consumer using `MeshClient::status()`, and [packaging/PKGBUILD](packaging/PKGBUILD) for Arch Linux packaging.
 
 ## `omarchy-meshd` Daemon, Operator CLI & Systemd User Units
 
@@ -153,7 +160,7 @@ omarchy-meshd shield off [--shield-id <id>]
 
 ### Systemd User Units
 
-When `OMARCHYKIT_BUILD_MESHD=ON`, `cmake --install` installs `omarchy-meshd.socket` (`ListenStream=%t/omarchy/mesh.sock`, `FileDescriptorName=mesh`, `SocketMode=0600`, `DirectoryMode=0700`) and `omarchy-meshd.service` (`UMask=0077`, `Restart=on-failure`) into `${CMAKE_INSTALL_LIBDIR}/systemd/user`.
+When `OMARCHYKIT_BUILD_MESHD=ON`, `cmake --install` installs `omarchy-meshd.socket` (`ListenStream=%t/omarchy/mesh.sock`, `FileDescriptorName=mesh`, `SocketMode=0600`, `DirectoryMode=0700`) and hardened `omarchy-meshd.service` (`UMask=0077`, `NoNewPrivileges=yes`, `PrivateTmp=yes`, `MemoryDenyWriteExecute=yes`, `RestrictAddressFamilies=AF_UNIX`) into `share/systemd/user` for `*/.local` prefixes (or `${CMAKE_INSTALL_LIBDIR}/systemd/user` for `/usr` system packages, overridable via `-DOMARCHYKIT_SYSTEMD_USER_DIR=`).
 
 ```bash
 systemctl --user daemon-reload

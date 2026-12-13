@@ -56,6 +56,11 @@ public:
         Core::PrivacyTier tier = Core::PrivacyTier::LocalOnly,
         QString *errorOut = nullptr
     );
+    bool updateHeld(
+        const QString &contextId,
+        Core::PrivacyTier tier,
+        QString *errorOut = nullptr
+    );
     void release();
 
     bool isHeld() const { return fd_ >= 0; }

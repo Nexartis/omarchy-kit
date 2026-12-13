@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.24)
-project(OmarchyKit VERSION 0.1.0 LANGUAGES CXX)
+project(OmarchyKit VERSION 0.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,6 +22,7 @@ option(OMARCHYKIT_BUILD_PLATFORM_GUI "Build OmarchyKit::PlatformGui target" ON)
 option(OMARCHYKIT_BUILD_UI "Build OmarchyKit::UI QML module target" ON)
 option(OMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK "Allow vanilla SQLite3 for standard contexts when SQLCipher is not installed" ON)
 option(OMARCHYKIT_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+set(OMARCHYKIT_SYSTEMD_USER_DIR "" CACHE STRING "Install directory for systemd user units (defaults to lib/systemd/user, or share/systemd/user for ~/.local prefixes)")
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -274,10 +275,20 @@ if(OMARCHYKIT_BUILD_MESHD)
         ${CMAKE_CURRENT_BINARY_DIR}/systemd/omarchy-meshd.service
         @ONLY
     )
+    if(OMARCHYKIT_SYSTEMD_USER_DIR)
+        set(_omarchykit_systemd_user_dir "${OMARCHYKIT_SYSTEMD_USER_DIR}")
+    else()
+        string(REGEX REPLACE "/+$" "" _omarchykit_clean_prefix "${CMAKE_INSTALL_PREFIX}")
+        if(_omarchykit_clean_prefix MATCHES "/\\.local$")
+            set(_omarchykit_systemd_user_dir "${CMAKE_INSTALL_DATADIR}/systemd/user")
+        else()
+            set(_omarchykit_systemd_user_dir "${CMAKE_INSTALL_LIBDIR}/systemd/user")
+        endif()
+    endif()
     install(FILES
         ${CMAKE_CURRENT_BINARY_DIR}/systemd/omarchy-meshd.service
         ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-meshd.socket
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/systemd/user
+        DESTINATION "${_omarchykit_systemd_user_dir}"
     )
 endif()
 

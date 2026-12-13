@@ -421,7 +421,7 @@
     .diagram-main-row {
       position: relative;
       display: grid;
-      grid-template-columns: 200px 1fr 270px auto 1fr 200px;
+      grid-template-columns: 235px 1fr 260px auto 1fr 235px;
       align-items: center;
       gap: 0;
     }
@@ -1397,7 +1397,7 @@
       }
 
       .diagram-main-row {
-        grid-template-columns: 165px 1fr 220px auto 1fr 165px;
+        grid-template-columns: 195px 1fr 210px auto 1fr 195px;
       }
 
       .diagram-hub {
@@ -1731,23 +1731,20 @@
                 <div class="diagram-node">
                   <span class="diagram-node-icon">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6d5df6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect x="3" y="3" width="8" height="8" rx="4"/>
-                      <rect x="13" y="3" width="8" height="8" rx="4"/>
-                      <rect x="3" y="13" width="8" height="8" rx="4"/>
-                      <rect x="13" y="13" width="8" height="8" rx="4"/>
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                      <polyline points="9 12 11 14 15 10"/>
                     </svg>
                   </span>
-                  <span>omarchy-platform</span>
+                  <span>OmarchyKit::Core</span>
                 </div>
                 <div class="diagram-node">
                   <span class="diagram-node-icon">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <circle cx="12" cy="7" r="4"/>
-                      <path d="M6 21v-2a6 6 0 0 1 12 0v2"/>
-                      <line x1="9" y1="21" x2="15" y2="21"/>
+                      <circle cx="12" cy="12" r="3"/>
+                      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
                     </svg>
                   </span>
-                  <span>omarchy-agentmesh</span>
+                  <span>OmarchyKit::Dbus</span>
                 </div>
                 <div class="diagram-node">
                   <span class="diagram-node-icon">
@@ -1757,7 +1754,7 @@
                       <path d="M15.5 7.5l3 3"/>
                     </svg>
                   </span>
-                  <span>omarchy-crypto</span>
+                  <span>OmarchyKit::Crypto</span>
                 </div>
               </div>
 
@@ -1797,20 +1794,23 @@
                 <div class="diagram-node">
                   <span class="diagram-node-icon">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                      <polyline points="9 12 11 14 15 10"/>
+                      <circle cx="12" cy="7" r="4"/>
+                      <path d="M6 21v-2a6 6 0 0 1 12 0v2"/>
+                      <line x1="9" y1="21" x2="15" y2="21"/>
                     </svg>
                   </span>
-                  <span>omarchy-core</span>
+                  <span>OmarchyKit::AgentMesh</span>
                 </div>
                 <div class="diagram-node">
                   <span class="diagram-node-icon">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <circle cx="12" cy="12" r="3"/>
-                      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                      <rect x="3" y="3" width="8" height="8" rx="4"/>
+                      <rect x="13" y="3" width="8" height="8" rx="4"/>
+                      <rect x="3" y="13" width="8" height="8" rx="4"/>
+                      <rect x="13" y="13" width="8" height="8" rx="4"/>
                     </svg>
                   </span>
-                  <span>omarchy-dbus</span>
+                  <span>OmarchyKit::PlatformGui</span>
                 </div>
                 <div class="diagram-node">
                   <span class="diagram-node-icon">
@@ -1823,7 +1823,7 @@
                       <line x1="15" y1="20" x2="15" y2="23"/>
                     </svg>
                   </span>
-                  <span>omarchy-ui</span>
+                  <span>OmarchyKit::UI</span>
                 </div>
               </div>
             </div>
@@ -1869,7 +1869,7 @@
         <h2 class="layer-heading">How the Architecture Works</h2>
         <div class="layer-timer">
           <span class="timer-square" aria-hidden="true"></span>
-          <span>T+0ms — Kernel &amp; IPC</span>
+          <span>Stage 01 — Kernel &amp; IPC</span>
         </div>
       </div>
 
@@ -1886,8 +1886,8 @@
         </div>
 
         <div class="code-grid-2x2">
-          <div class="code-box reveal-box">listen(fd, 16); // Kernel Backlog</div>
-          <div class="code-box reveal-box">accept4(sockfd, SOCK_NONBLOCK);</div>
+          <div class="code-box reveal-box">QLocalServer (AF_UNIX 0600)</div>
+          <div class="code-box reveal-box">PosixListenFds (LISTEN_FDNAMES)</div>
           <div class="code-box reveal-box">SO_PEERCRED / SO_PEERPIDFD</div>
           <div class="code-box reveal-box">systemd Socket Activation</div>
         </div>
@@ -1900,7 +1900,7 @@
   <!-- LAYER 2 -->
   <section class="stage stage-layer">
     <div class="stage-bg">
-      <img src="./assets/2.jpg" alt="illustration: broad smooth diagonal bands of slate blue and muted indigo folding across the frame like draped fabric" data-img="1">
+      <img src="./assets/1.jpg" alt="illustration: broad smooth diagonal bands of slate blue and muted indigo folding across the frame like draped fabric" data-img="1">
     </div>
 
     <div class="container">
@@ -1909,7 +1909,7 @@
         <h2 class="layer-heading">Post-Quantum Crypto &amp; Trust</h2>
         <div class="layer-timer">
           <span class="timer-square" aria-hidden="true"></span>
-          <span>T+500ms — Math Verification</span>
+          <span>Stage 02 — Cryptographic Verification</span>
         </div>
       </div>
 
@@ -1935,9 +1935,9 @@
               </svg>
               <span>X-WING HYBRID CRYPTO</span>
             </div>
-            <div class="code-box reveal-box">ML-KEM-768 (Kyber)</div>
+            <div class="code-box reveal-box">ML-KEM-768 (FIPS 203)</div>
             <div class="code-box reveal-box">X25519 (Curve25519)</div>
-            <div class="code-box reveal-box">HMAC-SHA256</div>
+            <div class="code-box reveal-box">Ed25519 + ML-DSA-65 · AES-256-GCM</div>
             <div class="code-box reveal-box">SQLCipher 4 (WAL Mode)</div>
           </div>
 
@@ -1960,9 +1960,9 @@
                 <rect x="13" y="13" width="8" height="8" rx="4"/>
               </svg>
             </span>
-            <span class="dock-tile-sm">Ai</span>
-            <span class="dock-tile-sm">λ</span>
-            <span class="dock-tile-sm">λ</span>
+            <span class="dock-tile-sm">Qt6</span>
+            <span class="dock-tile-sm">PQC</span>
+            <span class="dock-tile-sm">IPC</span>
             <span class="dock-tile-sm">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f4f4f6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="7" r="4"/>
@@ -1979,7 +1979,7 @@
   <!-- LAYER 3 -->
   <section class="stage stage-layer">
     <div class="stage-bg">
-      <img src="./assets/3.jpg" alt="illustration: broad smooth diagonal bands of slate blue and muted indigo folding across the frame like draped fabric" data-img="1">
+      <img src="./assets/1.jpg" alt="illustration: broad smooth diagonal bands of slate blue and muted indigo folding across the frame like draped fabric" data-img="1">
     </div>
 
     <div class="container">
@@ -1988,7 +1988,7 @@
         <h2 class="layer-heading">Open Agent Protocols</h2>
         <div class="layer-timer">
           <span class="timer-square" aria-hidden="true"></span>
-          <span>T+1200ms — Agent Orchestration</span>
+          <span>Stage 03 — Agent Orchestration</span>
         </div>
       </div>
 
@@ -2009,7 +2009,7 @@
 
         <div class="layer3-body">
           <div class="code-box reveal-box">MCP 2025-11-25 &amp; 2026-07-28 (Tasks + MRTR)</div>
-          <div class="code-box reveal-box">ACP v1 / v2 · herdr PeerProvenance</div>
+          <div class="code-box reveal-box">ACP · PeerProvenance &amp; Tool Allowlists</div>
           <div class="code-box reveal-box">rg_ Attenuated Runtime Grants</div>
           <div class="code-box reveal-box">agents.d · RFC 8785 Signed A2A Cards</div>
         </div>
@@ -2040,7 +2040,7 @@
   <!-- LAYER 4 -->
   <section class="stage stage-layer stage-layer-4">
     <div class="stage-bg">
-      <img src="./assets/4.jpg" alt="illustration: broad smooth diagonal bands of slate blue and muted indigo folding across the frame like draped fabric" data-img="1">
+      <img src="./assets/1.jpg" alt="illustration: broad smooth diagonal bands of slate blue and muted indigo folding across the frame like draped fabric" data-img="1">
     </div>
 
     <div class="container">
@@ -2049,7 +2049,7 @@
         <h2 class="layer-heading">Liquid Glass UI &amp; Platform</h2>
         <div class="layer-timer">
           <span class="timer-square" aria-hidden="true"></span>
-          <span>T+1800ms — Application Render</span>
+          <span>Stage 04 — Application Render</span>
         </div>
       </div>
 
@@ -2074,10 +2074,10 @@
 
         <div class="layer4-right">
           <div class="layer4-dock" aria-label="Omarchy.UI Liquid Glass Dock">
-            <span class="dock-tile-lg">AI</span>
-            <span class="dock-tile-lg">ƒ</span>
-            <span class="dock-tile-lg">⌘</span>
-            <span class="dock-tile-lg">ϟ</span>
+            <span class="dock-tile-lg">UI</span>
+            <span class="dock-tile-lg">Qt</span>
+            <span class="dock-tile-lg">ACP</span>
+            <span class="dock-tile-lg">MCP</span>
             <span class="dock-tile-lg dock-tile-shield">
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#6d5df6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="3" width="8" height="8" rx="4"/>
@@ -2090,7 +2090,7 @@
 
           <div class="gate-sheets">
             <div class="gate-sheet">
-              <div class="gate-kicker">AIT</div>
+              <div class="gate-kicker">HITL</div>
               <div class="gate-title">Human-in-the-Loop Gate</div>
               <div class="gate-rule"></div>
               <div class="gate-row">
@@ -2175,8 +2175,8 @@
           <p class="card-body">ExceptionGateSheet for elevated actions. InlineElicitation for non-blocking MCP prompts.</p>
           <div class="card-divider"></div>
           <div class="card-boxes">
-            <div class="code-box">Arming Delay: 400ms</div>
-            <div class="code-box">Popup.NoAutoClose</div>
+            <div class="code-box">ExceptionGateSheet · Trusted UI</div>
+            <div class="code-box">GlassPanel · 400ms arming · no bare Enter</div>
           </div>
         </article>
 
@@ -2191,11 +2191,11 @@
             <h3 class="card-title">Local-Only Privacy Shield</h3>
           </div>
           <div class="card-rule"></div>
-          <p class="card-body">Kernel-flocked shield. MPRIS2 metadata redaction and oma-use exit 126 fail-closed gate.</p>
+          <p class="card-body">Kernel-flocked shield under privacy-shield.d, fail-closed egress blocking, and MPRIS2 metadata redaction.</p>
           <div class="card-divider"></div>
           <div class="card-boxes">
-            <div class="code-box">flock(LOCK_EX)</div>
-            <div class="code-box">Redact MPRIS2</div>
+            <div class="code-box">flock(LOCK_EX | LOCK_NB)</div>
+            <div class="code-box">Redact MPRIS2 &amp; Status</div>
           </div>
         </article>
       </div>
@@ -2210,6 +2210,7 @@
 
     <div class="container-inset">
       <h2 class="section-heading">The OmarchyKit Ecosystem</h2>
+      <div class="layer-num" style="text-align: center; margin-top: 20px;">BUILT ON OMARCHYKIT</div>
 
       <div class="apps-grid">
         <article class="app-panel">
@@ -2217,8 +2218,8 @@
             <img src="./assets/7.jpg" alt="illustration: glossy 3D render of a large violet-and-cobalt faceted crystal floating over dark rippled water" data-img="4">
           </div>
           <div class="app-panel-copy">
-            <h3 class="app-title">Omarchy Rocks</h3>
-            <p class="app-body">A native Wayland broadcast &amp; VoD player for the OCME network. Features a Liquid Glass cinema UX, the Bezz curator agent (27 bezz_* tools), and a single-owner headless daemon.</p>
+            <h3 class="app-title">Omarchy Rocks v2.1.0</h3>
+            <p class="app-body">MIT-licensed native Wayland broadcast &amp; VoD player for the OCME network. Built on OmarchyKit::UI and OmarchyKit::AgentMesh with Liquid Glass cinema UX, the Bezz curator agent (27 bezz_* tools), and a single-owner headless daemon.</p>
             <div class="app-cta">
               <a href="https://github.com/Nexartis/omarchy-rocks" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
                 <span>View on GitHub</span>
@@ -2233,7 +2234,7 @@
           </div>
           <div class="app-panel-copy">
             <h3 class="app-title">Voyager Suite</h3>
-            <p class="app-body">Sovereign post-quantum communications. Includes Voyager Mail, the Voyager Cockpit system overlay, and the Auris voice co-pilot. Built on the same MIT OmarchyKit foundation.</p>
+            <p class="app-body">Commercial open-core sovereign post-quantum communications suite (Voyager Mail, Voyager Cockpit overlay, and Auris voice co-pilot). Built directly on the MIT OmarchyKit foundation.</p>
             <div class="app-cta">
               <a href="https://voyagersuite.com" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
                 <span>Explore Voyager</span>
@@ -2243,30 +2244,31 @@
         </article>
       </div>
 
+      <div class="layer-num" style="text-align: center; margin-top: 120px; margin-bottom: -150px;">PROTOCOL &amp; ECOSYSTEM INTEROP</div>
       <div class="peers-grid">
         <a href="https://github.com/0xkaitou/oma-use" target="_blank" rel="noopener noreferrer" class="peer-tile">
           <h3 class="peer-title">oma-use</h3>
-          <p class="peer-body">Low-level Wayland GUI automation and the Local-Only Privacy Shield orchestrator.</p>
+          <p class="peer-body">Wayland GUI automation peer interoperating over local Privacy Shield lock and status conventions.</p>
           <span class="peer-chevron" aria-hidden="true">›</span>
         </a>
         <a href="https://github.com/kvm404/Auren" target="_blank" rel="noopener noreferrer" class="peer-tile">
           <h3 class="peer-title">Auren</h3>
-          <p class="peer-body">Headless voice ACP daemon bridging local speech models to the mesh.</p>
+          <p class="peer-body">Voice ACP assistant interoperating over standard Agent Client Protocol workflows.</p>
           <span class="peer-chevron" aria-hidden="true">›</span>
         </a>
         <a href="https://github.com/Nexartis/homeport" target="_blank" rel="noopener noreferrer" class="peer-tile">
           <h3 class="peer-title">Homeport</h3>
-          <p class="peer-body">NANDA-compliant edge identity provider for secure peer discovery.</p>
+          <p class="peer-body">NANDA edge node for decentralized peer discovery and verifiable agent identity routing.</p>
           <span class="peer-chevron" aria-hidden="true">›</span>
         </a>
         <a href="https://nexartis.github.io/open-creator-studio/" target="_blank" rel="noopener noreferrer" class="peer-tile">
           <h3 class="peer-title">Open Creator Studio</h3>
-          <p class="peer-body">Agentic media workspace leveraging OmarchyKit hardware delegates.</p>
+          <p class="peer-body">OCME media studio workspace interoperating with Omarchy publishing and agent workflows.</p>
           <span class="peer-chevron" aria-hidden="true">›</span>
         </a>
         <a href="https://nexartis.github.io/showrunner-media-studio/" target="_blank" rel="noopener noreferrer" class="peer-tile">
           <h3 class="peer-title">Showrunner Media Studio</h3>
-          <p class="peer-body">Cinematic video production suite built on the Omarchy.UI Liquid Glass stack.</p>
+          <p class="peer-body">OCME cinematic production studio sharing open media pipelines and agent protocol standards.</p>
           <span class="peer-chevron" aria-hidden="true">›</span>
         </a>
       </div>
@@ -2287,9 +2289,9 @@
           <div class="step-rule-track"><div class="step-rule-fill"></div></div>
           <span class="step-num">01</span>
           <div class="step-content">
-            <h3 class="step-title">Install Prerequisites</h3>
-            <p class="step-desc">System dependencies for local builds.</p>
-            <div class="code-box step-code">$ sudo pacman -S qt6-base qt6-declarative openssl sqlcipher cmake ninja</div>
+            <h3 class="step-title">Install Prerequisites &amp; Clone</h3>
+            <p class="step-desc">System build dependencies on Arch / Omarchy Linux and repository checkout.</p>
+            <div class="code-box step-code">$ sudo pacman -S --needed git base-devel cmake ninja pkgconf dbus openssl sqlcipher qt6-base qt6-declarative<br>$ git clone https://github.com/Nexartis/omarchy-kit.git &amp;&amp; cd omarchy-kit</div>
           </div>
         </div>
 
@@ -2297,9 +2299,9 @@
           <div class="step-rule-track"><div class="step-rule-fill"></div></div>
           <span class="step-num">02</span>
           <div class="step-content">
-            <h3 class="step-title">Initialize CMake</h3>
-            <p class="step-desc">Link the SDK in your project.</p>
-            <div class="code-box step-code">$ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF<br>$ cmake --build build -j</div>
+            <h3 class="step-title">Configure, Build &amp; Install</h3>
+            <p class="step-desc">Build all targets with SQLCipher required and install CMake packages + user systemd units.</p>
+            <div class="code-box step-code">$ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/.local" -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF<br>$ cmake --build build -j &amp;&amp; cmake --install build</div>
           </div>
         </div>
 
@@ -2308,8 +2310,8 @@
           <span class="step-num">03</span>
           <div class="step-content">
             <h3 class="step-title">Start the Mesh</h3>
-            <p class="step-desc">Launch the background broker and verify health.</p>
-            <div class="code-box step-code">$ systemctl --user enable --now omarchy-meshd.socket<br>$ omarchy-meshd status</div>
+            <p class="step-desc">Enable socket-activated omarchy-meshd and inspect broker status.</p>
+            <div class="code-box step-code">$ systemctl --user daemon-reload &amp;&amp; systemctl --user enable --now omarchy-meshd.socket<br>$ omarchy-meshd status</div>
           </div>
         </div>
       </div>
@@ -2324,12 +2326,12 @@
           <div><span class="term-prompt">$</span> cd omarchy-kit</div>
           <div><span class="term-prompt">$</span> cmake --build build -j &amp;&amp; ctest --test-dir build --output-on-failure</div>
           <div>&nbsp;</div>
-          <div><span class="term-prompt">✓</span> OmarchyKit v0.1.0 Ready.</div>
+          <div><span class="term-prompt">✓</span> OmarchyKit v0.1.1 Ready.</div>
         </div>
       </div>
 
       <div class="quickstart-closing">
-        <p>Ready to build for Omarchy Linux.</p>
+        <p style="max-width: 780px;">Scope Note: <code>omarchy-meshd</code> handles local <code>AF_UNIX</code> IPC, kernel-backed Privacy Shield locks, runtime grants, action gates, and A2A Signed Agent Cards today. <code>RelayEnvelopeV1</code>, <code>XWingKem</code>, and <code>PeerKeyStore</code> in <code>OmarchyKit::Crypto</code> provide the verified post-quantum wire primitives for cross-machine blind relay transport.</p>
         <a href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
           <span>View on GitHub</span>
           <svg class="icon-ext-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -2357,6 +2359,7 @@
             <span class="brand-wordmark">OmarchyKit</span>
           </div>
           <p class="footer-copy">© 2026 Nexartis LLC · Nexartis Cognition</p>
+          <p class="footer-copy" style="font-size: 14px; line-height: 20px; margin-top: 12px; color: var(--ink-dim);">Starter Qt 6 desktop platform &amp; UI patterns draw from Omacut / Omarchy app templates (MIT License, David Heinemeier Hansson · omarchy.org).</p>
         </div>
 
         <div>
@@ -2391,6 +2394,7 @@
           </div>
           <ul class="footer-links">
             <li><a href="https://github.com/Nexartis/omarchy-kit/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a></li>
+            <li><a href="https://github.com/Nexartis/omarchy-kit/blob/main/NOTICE" target="_blank" rel="noopener noreferrer">NOTICE</a></li>
           </ul>
         </div>
       </div>

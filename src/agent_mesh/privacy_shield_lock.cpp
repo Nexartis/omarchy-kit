@@ -110,7 +110,10 @@ bool PrivacyShieldLock::acquire(
     Core::PrivacyTier tier,
     QString *errorOut
 ) {
-    release();
+    if (tier != Core::PrivacyTier::LocalOnly && tier != Core::PrivacyTier::Confidential) {
+        setErr(errorOut, QStringLiteral("Privacy shield lock requires tier local_only or confidential"));
+        return false;
+    }
 
     const QString cleanShieldId = shieldId.trimmed();
     if (!isValidLockId(cleanShieldId)) {
@@ -121,6 +124,8 @@ bool PrivacyShieldLock::acquire(
         setErr(errorOut, QStringLiteral("contextId cannot be empty"));
         return false;
     }
+
+    release();
     if (!Core::FsUtil::ensurePrivateDir0700(lockDir_, errorOut)) {
         return false;
     }
@@ -191,6 +196,53 @@ bool PrivacyShieldLock::acquire(
         fileName,
         true,
     };
+    return true;
+}
+
+bool PrivacyShieldLock::updateHeld(
+    const QString &contextId,
+    Core::PrivacyTier tier,
+    QString *errorOut
+) {
+    if (fd_ < 0 || !info_.flockHeld) {
+        setErr(errorOut, QStringLiteral("Privacy shield lock is not currently held"));
+        return false;
+    }
+    if (tier != Core::PrivacyTier::LocalOnly && tier != Core::PrivacyTier::Confidential) {
+        setErr(errorOut, QStringLiteral("Privacy shield lock requires tier local_only or confidential"));
+        return false;
+    }
+    const QString cleanCtx = contextId.trimmed();
+    if (cleanCtx.isEmpty()) {
+        setErr(errorOut, QStringLiteral("contextId cannot be empty"));
+        return false;
+    }
+
+    const qint64 pid = static_cast<qint64>(::getpid());
+    const QString startTicks = QString::number(Core::PeerProvenance::readProcStartTimeTicks(pid).value_or(0));
+    const QString activatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    const QString tierStr = Core::privacyTierToString(tier);
+
+    const QJsonObject payload{
+        {QStringLiteral("schema"), QString::fromLatin1(kPrivacyShieldLockSchemaV1)},
+        {QStringLiteral("shield_id"), info_.shieldId},
+        {QStringLiteral("context_id"), cleanCtx},
+        {QStringLiteral("tier"), tierStr},
+        {QStringLiteral("pid"), pid},
+        {QStringLiteral("start_time_ticks"), startTicks},
+        {QStringLiteral("activated_at"), activatedAt},
+    };
+    const QByteArray bytes = QJsonDocument(payload).toJson(QJsonDocument::Compact) + '\n';
+    if (!writeAllFd(fd_, bytes)) {
+        setErr(errorOut, QStringLiteral("Failed to update shield lock payload"));
+        return false;
+    }
+
+    info_.contextId = cleanCtx;
+    info_.tier = tierStr;
+    info_.pid = pid;
+    info_.startTimeTicks = startTicks;
+    info_.activatedAt = activatedAt;
     return true;
 }
 

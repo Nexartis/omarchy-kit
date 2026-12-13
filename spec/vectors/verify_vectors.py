@@ -393,7 +393,7 @@ def verify_privacy_status_rpc_vectors() -> None:
     assert re.match(lock_sem["lock_file_pattern"], f"{sample['shield_id']}.lock")
 
     rpcs = doc["rpc_vectors"]
-    assert len(rpcs) >= 2
+    assert len(rpcs) >= 5
     for item in rpcs:
         req = item["request"]
         resp = item["response"]
@@ -402,6 +402,16 @@ def verify_privacy_status_rpc_vectors() -> None:
         assert resp["jsonrpc"] == "2.0"
         assert resp["id"] == req["id"]
         assert ("result" in resp) ^ ("error" in resp)
+        if "result" in resp:
+            res = resp["result"]
+            assert res["schema"] == "omarchy.privacy-status/v1"
+            assert isinstance(res["reason"], str) and res["reason"]
+            assert isinstance(res["redacted"], bool)
+            if res["redacted"]:
+                assert set(res.keys()) == {"schema", "shield_active", "egress_blocked", "reason", "redacted"}
+                assert "context_id" not in res
+                assert "lock_dir" not in res
+                assert "active_locks" not in res
 
 
 def main() -> int:

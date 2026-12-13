@@ -75,6 +75,12 @@ public:
         QString *errorOut = nullptr
     ) const;
 
+    QJsonObject status(
+        const QString &contextId = {},
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
 private:
     QString socketPath_;
 };

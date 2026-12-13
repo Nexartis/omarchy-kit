@@ -68,7 +68,7 @@ public:
 
 private:
     QJsonObject handlePrivacyStatus(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
-    QJsonObject handlePrivacyShieldEnable(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handlePrivacyShieldEnable(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handlePrivacyShieldDisable(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleMeshSend(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleMeshPoll(const QJsonValue &id, const QJsonObject &params);

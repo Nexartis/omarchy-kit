@@ -685,7 +685,7 @@ private slots:
 
         // AgentsDirProjection (static agents.d/*.json, zero subprocesses, signed A2A card)
         const QString agentsDir = tmp.path() + QStringLiteral("/agents.d");
-        QVERIFY(QDir().mkpath(agentsDir));
+        QVERIFY(FsUtil::ensurePrivateDir0700(agentsDir));
         QVERIFY(FsUtil::writeAtomicFile(
             agentsDir + QStringLiteral("/herdr.json"),
             QJsonDocument(QJsonObject{
@@ -1038,7 +1038,7 @@ private slots:
             QVERIFY(!gotGranted);
         }
 
-        // P2 #10: AgentsDirProjection URL host/userInfo hardening
+        // P2 #10: AgentsDirProjection URL host/userInfo hardening + lstat directory validation + dynamic UID
         QString parseErr;
         QVERIFY(!AcpAgentManifest::fromJson(QJsonObject{
             {QStringLiteral("schema"), QString::fromLatin1(kAcpAgentManifestSchemaV1)},
@@ -1054,6 +1054,55 @@ private slots:
             {QStringLiteral("transport"), QStringLiteral("http")},
             {QStringLiteral("url"), QStringLiteral("http://127.0.0.1@evil.com/mcp")},
         }, &parseErr).has_value());
+
+        // Dynamic getuid() fallback URL in unsigned A2A card
+        {
+            AcpAgentManifest minManifest;
+            minManifest.agentId = QStringLiteral("uid-check");
+            minManifest.name = QStringLiteral("UID Check");
+            const QJsonObject card = minManifest.toUnsignedA2aCard();
+            const QString expectedUrl = QStringLiteral("unix:///run/user/%1/omarchy/mesh.sock")
+                .arg(static_cast<qulonglong>(::getuid()));
+            QCOMPARE(card.value(QStringLiteral("url")).toString(), expectedUrl);
+        }
+
+        // Symlinked or group/world-writable agents.d directory MUST be rejected
+        {
+            const QString realDir = tmp.path() + QStringLiteral("/agents_real");
+            QVERIFY(FsUtil::ensurePrivateDir0700(realDir));
+            QVERIFY(FsUtil::writeAtomicFile(
+                realDir + QStringLiteral("/ok.json"),
+                QJsonDocument(QJsonObject{
+                    {QStringLiteral("schema"), QString::fromLatin1(kAcpAgentManifestSchemaV1)},
+                    {QStringLiteral("agent_id"), QStringLiteral("ok-agent")},
+                    {QStringLiteral("name"), QStringLiteral("OK")},
+                }).toJson(),
+                false
+            ));
+            const QString symAgentsDir = tmp.path() + QStringLiteral("/agents_symlink");
+            QCOMPARE(::symlink(QFile::encodeName(realDir).constData(), QFile::encodeName(symAgentsDir).constData()), 0);
+            QStringList symWarnings;
+            QVERIFY(AgentsDirProjection::loadAgentsDir(symAgentsDir, &symWarnings).isEmpty());
+            QVERIFY(!symWarnings.isEmpty());
+
+            const QString badModeDir = tmp.path() + QStringLiteral("/agents_world_writable");
+            QVERIFY(FsUtil::ensurePrivateDir0700(badModeDir));
+            QCOMPARE(::chmod(QFile::encodeName(badModeDir).constData(), 0777), 0);
+            QStringList modeWarnings;
+            QVERIFY(AgentsDirProjection::loadAgentsDir(badModeDir, &modeWarnings).isEmpty());
+            QVERIFY(!modeWarnings.isEmpty());
+            ::chmod(QFile::encodeName(badModeDir).constData(), 0700);
+        }
+
+        // P0 #4: PrivacyShieldLock::acquire MUST reject PrivacyTier::Standard
+        {
+            const QString lockDir = tmp.path() + QStringLiteral("/shield_tier_check");
+            PrivacyShieldLock lock(lockDir);
+            QString lockErr;
+            QVERIFY(!lock.acquire(QStringLiteral("bad-tier"), QStringLiteral("personal"), PrivacyTier::Standard, &lockErr));
+            QVERIFY(!lock.isHeld());
+            QVERIFY(!lockErr.isEmpty());
+        }
     }
 };
 

@@ -522,7 +522,7 @@ bool PeerProvenance::isTrustedUiExePath(
     if (dirPath.endsWith(QLatin1Char('/'))) {
         dirPath.chop(1);
     }
-    if (::stat(QFile::encodeName(dirPath).constData(), &dirSt) != 0
+    if (::lstat(QFile::encodeName(dirPath).constData(), &dirSt) != 0
         || !S_ISDIR(dirSt.st_mode)
         || (dirSt.st_uid != 0 && dirSt.st_uid != ::geteuid())
         || (dirSt.st_mode & 0022) != 0) {
@@ -530,7 +530,7 @@ bool PeerProvenance::isTrustedUiExePath(
     }
 
     struct stat st {};
-    if (::stat(QFile::encodeName(exePath).constData(), &st) != 0
+    if (::lstat(QFile::encodeName(exePath).constData(), &st) != 0
         || !S_ISREG(st.st_mode)
         || (st.st_uid != 0 && st.st_uid != ::geteuid())
         || (st.st_mode & 0022) != 0) {

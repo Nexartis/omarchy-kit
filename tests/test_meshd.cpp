@@ -87,7 +87,7 @@ private slots:
         const QJsonObject vecDoc = loadPrivacyVectorFile();
         QVERIFY(!vecDoc.isEmpty());
         const QJsonArray rpcVecs = vecDoc.value(QStringLiteral("rpc_vectors")).toArray();
-        QVERIFY(rpcVecs.size() >= 3);
+        QVERIFY(rpcVecs.size() >= 5);
 
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
@@ -117,7 +117,89 @@ private slots:
         alicePol.enabled = true;
         QVERIFY(daemon.admissionPolicies().upsertPolicy(alicePol));
 
-        // Run client via real `omarchy-meshd` binary for end-to-end AF_UNIX vector & IPC verification.
+        // Verify trusted-UI spec vectors directly against MeshDaemon::dispatchRpc
+        PeerProvenance trustedUi;
+        trustedUi.verified = true;
+        trustedUi.uid = ::geteuid();
+        trustedUi.pid = static_cast<int64_t>(::getpid());
+        trustedUi.isTrustedUiScope = true;
+
+        // 1. Trusted UI inactive shield vector (`privacy_status_shield_inactive`)
+        {
+            const QJsonObject vecInactive = rpcVecs.at(1).toObject();
+            const QJsonObject expectedInactiveRes = vecInactive.value(QStringLiteral("response")).toObject().value(QStringLiteral("result")).toObject();
+            const QJsonObject gotInactive = daemon.dispatchRpc(QStringLiteral("privacy.status"), QJsonObject{}, QStringLiteral("req-2"), trustedUi);
+            const QJsonObject gotInactiveRes = gotInactive.value(QStringLiteral("result")).toObject();
+            QCOMPARE(gotInactiveRes.value(QStringLiteral("schema")), expectedInactiveRes.value(QStringLiteral("schema")));
+            QCOMPARE(gotInactiveRes.value(QStringLiteral("shield_active")), expectedInactiveRes.value(QStringLiteral("shield_active")));
+            QCOMPARE(gotInactiveRes.value(QStringLiteral("effective_tier")), expectedInactiveRes.value(QStringLiteral("effective_tier")));
+            QCOMPARE(gotInactiveRes.value(QStringLiteral("egress_blocked")), expectedInactiveRes.value(QStringLiteral("egress_blocked")));
+            QCOMPARE(gotInactiveRes.value(QStringLiteral("reason")), expectedInactiveRes.value(QStringLiteral("reason")));
+            QCOMPARE(gotInactiveRes.value(QStringLiteral("redacted")), expectedInactiveRes.value(QStringLiteral("redacted")));
+            QCOMPARE(gotInactiveRes.value(QStringLiteral("context_id")), expectedInactiveRes.value(QStringLiteral("context_id")));
+            QCOMPARE(gotInactiveRes.value(QStringLiteral("lock_dir_mode")), expectedInactiveRes.value(QStringLiteral("lock_dir_mode")));
+            QCOMPARE(gotInactiveRes.value(QStringLiteral("active_locks")), expectedInactiveRes.value(QStringLiteral("active_locks")));
+            QCOMPARE(gotInactiveRes.value(QStringLiteral("peer_provenance_verified")), expectedInactiveRes.value(QStringLiteral("peer_provenance_verified")));
+        }
+
+        // 2. Trusted UI invalid context_id vector (`privacy_status_invalid_context_param`)
+        {
+            const QJsonObject vecInvalid = rpcVecs.at(2).toObject();
+            const QJsonObject expectedInvalidErr = vecInvalid.value(QStringLiteral("response")).toObject().value(QStringLiteral("error")).toObject();
+            const QJsonObject gotInvalid = daemon.dispatchRpc(
+                QStringLiteral("privacy.status"),
+                QJsonObject{{QStringLiteral("context_id"), QStringLiteral("../escape")}},
+                3,
+                trustedUi
+            );
+            QCOMPARE(gotInvalid.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")), expectedInvalidErr.value(QStringLiteral("code")));
+            QCOMPARE(gotInvalid.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")), expectedInvalidErr.value(QStringLiteral("message")));
+        }
+
+        // 3. Trusted UI active shield vector (`privacy_status_shield_active`)
+        {
+            const QJsonObject enRes = daemon.dispatchRpc(
+                QStringLiteral("privacy.shield.enable"),
+                QJsonObject{
+                    {QStringLiteral("shield_id"), QStringLiteral("ctx-healthcare")},
+                    {QStringLiteral("context_id"), QStringLiteral("healthcare")},
+                    {QStringLiteral("tier"), QStringLiteral("local_only")},
+                },
+                10,
+                trustedUi
+            );
+            QVERIFY(enRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+
+            const QJsonObject vecActive = rpcVecs.at(0).toObject();
+            const QJsonObject expectedActiveRes = vecActive.value(QStringLiteral("response")).toObject().value(QStringLiteral("result")).toObject();
+            const QJsonObject gotActive = daemon.dispatchRpc(
+                QStringLiteral("privacy.status"),
+                QJsonObject{{QStringLiteral("context_id"), QStringLiteral("healthcare")}},
+                1,
+                trustedUi
+            );
+            const QJsonObject gotActiveRes = gotActive.value(QStringLiteral("result")).toObject();
+            QCOMPARE(gotActiveRes.value(QStringLiteral("schema")), expectedActiveRes.value(QStringLiteral("schema")));
+            QCOMPARE(gotActiveRes.value(QStringLiteral("shield_active")), expectedActiveRes.value(QStringLiteral("shield_active")));
+            QCOMPARE(gotActiveRes.value(QStringLiteral("effective_tier")), expectedActiveRes.value(QStringLiteral("effective_tier")));
+            QCOMPARE(gotActiveRes.value(QStringLiteral("egress_blocked")), expectedActiveRes.value(QStringLiteral("egress_blocked")));
+            QCOMPARE(gotActiveRes.value(QStringLiteral("reason")), expectedActiveRes.value(QStringLiteral("reason")));
+            QCOMPARE(gotActiveRes.value(QStringLiteral("redacted")), expectedActiveRes.value(QStringLiteral("redacted")));
+            QCOMPARE(gotActiveRes.value(QStringLiteral("context_id")), expectedActiveRes.value(QStringLiteral("context_id")));
+            QCOMPARE(gotActiveRes.value(QStringLiteral("lock_dir_mode")), expectedActiveRes.value(QStringLiteral("lock_dir_mode")));
+            QCOMPARE(gotActiveRes.value(QStringLiteral("peer_provenance_verified")), expectedActiveRes.value(QStringLiteral("peer_provenance_verified")));
+            const QJsonArray activeLocks = gotActiveRes.value(QStringLiteral("active_locks")).toArray();
+            QCOMPARE(activeLocks.size(), 1);
+            const QJsonObject lk = activeLocks.first().toObject();
+            QCOMPARE(lk.value(QStringLiteral("shield_id")).toString(), QStringLiteral("ctx-healthcare"));
+            QCOMPARE(lk.value(QStringLiteral("context_id")).toString(), QStringLiteral("healthcare"));
+            QCOMPARE(lk.value(QStringLiteral("tier")).toString(), QStringLiteral("local_only"));
+            QCOMPARE(lk.value(QStringLiteral("lock_file")).toString(), QStringLiteral("ctx-healthcare.lock"));
+            QCOMPARE(lk.value(QStringLiteral("flock_held")).toBool(), true);
+            QVERIFY(!lk.value(QStringLiteral("start_time_ticks")).toString().isEmpty());
+        }
+
+        // Run client via real `omarchy-meshd` binary for end-to-end AF_UNIX non-UI redaction & IPC verification.
         daemon.stop();
 
         QProcess proc;
@@ -158,53 +240,43 @@ private slots:
 
         MeshClient client(sockPath);
 
-        // 1. Inactive shield vector match (`privacy_status_shield_inactive`)
-        const QJsonObject vecInactive = rpcVecs.at(1).toObject();
-        const QJsonObject expectedInactiveRes = vecInactive.value(QStringLiteral("response")).toObject().value(QStringLiteral("result")).toObject();
+        // 4. Non-UI caller gets redacted inactive privacy.status (no context_id, lock_dir, active_locks)
         QString rpcErr;
         const QJsonObject gotInactive = client.privacyStatus({}, 2000, &rpcErr);
         QVERIFY2(!gotInactive.isEmpty(), qPrintable(rpcErr));
         const QJsonObject gotInactiveRes = gotInactive.value(QStringLiteral("result")).toObject();
-        QCOMPARE(gotInactiveRes.value(QStringLiteral("schema")), expectedInactiveRes.value(QStringLiteral("schema")));
-        QCOMPARE(gotInactiveRes.value(QStringLiteral("shield_active")), expectedInactiveRes.value(QStringLiteral("shield_active")));
-        QCOMPARE(gotInactiveRes.value(QStringLiteral("effective_tier")), expectedInactiveRes.value(QStringLiteral("effective_tier")));
-        QCOMPARE(gotInactiveRes.value(QStringLiteral("egress_blocked")), expectedInactiveRes.value(QStringLiteral("egress_blocked")));
-        QCOMPARE(gotInactiveRes.value(QStringLiteral("context_id")), expectedInactiveRes.value(QStringLiteral("context_id")));
-        QCOMPARE(gotInactiveRes.value(QStringLiteral("lock_dir_mode")), expectedInactiveRes.value(QStringLiteral("lock_dir_mode")));
-        QCOMPARE(gotInactiveRes.value(QStringLiteral("active_locks")), expectedInactiveRes.value(QStringLiteral("active_locks")));
-        QCOMPARE(gotInactiveRes.value(QStringLiteral("peer_provenance_verified")), expectedInactiveRes.value(QStringLiteral("peer_provenance_verified")));
+        QCOMPARE(gotInactiveRes.value(QStringLiteral("schema")).toString(), QStringLiteral("omarchy.privacy-status/v1"));
+        QCOMPARE(gotInactiveRes.value(QStringLiteral("shield_active")).toBool(), false);
+        QCOMPARE(gotInactiveRes.value(QStringLiteral("egress_blocked")).toBool(), false);
+        QCOMPARE(gotInactiveRes.value(QStringLiteral("reason")).toString(), QStringLiteral("clear"));
+        QCOMPARE(gotInactiveRes.value(QStringLiteral("redacted")).toBool(), true);
+        QVERIFY(!gotInactiveRes.contains(QStringLiteral("context_id")));
+        QVERIFY(!gotInactiveRes.contains(QStringLiteral("lock_dir")));
+        QVERIFY(!gotInactiveRes.contains(QStringLiteral("active_locks")));
 
-        // 2. Invalid context_id vector match (`privacy_status_invalid_context_param`)
-        const QJsonObject vecInvalid = rpcVecs.at(2).toObject();
-        const QJsonObject expectedInvalidErr = vecInvalid.value(QStringLiteral("response")).toObject().value(QStringLiteral("error")).toObject();
-        const QJsonObject gotInvalid = client.privacyStatus(QStringLiteral("../escape"), 2000, &rpcErr);
-        QCOMPARE(gotInvalid.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")), expectedInvalidErr.value(QStringLiteral("code")));
-        QCOMPARE(gotInvalid.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")), expectedInvalidErr.value(QStringLiteral("message")));
+        // 5. Non-UI caller querying params.context_id MUST fail closed (`privacy_status_non_ui_context_id_denied`)
+        const QJsonObject vecDenied = rpcVecs.at(4).toObject();
+        const QJsonObject expectedDeniedErr = vecDenied.value(QStringLiteral("response")).toObject().value(QStringLiteral("error")).toObject();
+        const QJsonObject gotDenied = client.privacyStatus(QStringLiteral("healthcare"), 2000, &rpcErr);
+        QCOMPARE(gotDenied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")), expectedDeniedErr.value(QStringLiteral("code")));
+        QCOMPARE(gotDenied.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")), expectedDeniedErr.value(QStringLiteral("message")));
 
-        // 3. Active shield vector match (`privacy_status_shield_active`)
+        // 6. Active shield redacted vector match (`privacy_status_redacted_non_ui_active`)
         const QJsonObject enableRes = client.enablePrivacyShield(QStringLiteral("ctx-healthcare"), QStringLiteral("healthcare"), PrivacyTier::LocalOnly, 2000, &rpcErr);
         QVERIFY2(enableRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool(), qPrintable(rpcErr));
 
-        const QJsonObject vecActive = rpcVecs.at(0).toObject();
-        const QJsonObject expectedActiveRes = vecActive.value(QStringLiteral("response")).toObject().value(QStringLiteral("result")).toObject();
-        const QJsonObject gotActive = client.privacyStatus(QStringLiteral("healthcare"), 2000, &rpcErr);
+        const QJsonObject vecRedactedActive = rpcVecs.at(3).toObject();
+        const QJsonObject expectedRedactedActive = vecRedactedActive.value(QStringLiteral("response")).toObject().value(QStringLiteral("result")).toObject();
+        const QJsonObject gotActive = client.privacyStatus({}, 2000, &rpcErr);
         const QJsonObject gotActiveRes = gotActive.value(QStringLiteral("result")).toObject();
-        QCOMPARE(gotActiveRes.value(QStringLiteral("schema")), expectedActiveRes.value(QStringLiteral("schema")));
-        QCOMPARE(gotActiveRes.value(QStringLiteral("shield_active")), expectedActiveRes.value(QStringLiteral("shield_active")));
-        QCOMPARE(gotActiveRes.value(QStringLiteral("effective_tier")), expectedActiveRes.value(QStringLiteral("effective_tier")));
-        QCOMPARE(gotActiveRes.value(QStringLiteral("egress_blocked")), expectedActiveRes.value(QStringLiteral("egress_blocked")));
-        QCOMPARE(gotActiveRes.value(QStringLiteral("context_id")), expectedActiveRes.value(QStringLiteral("context_id")));
-        QCOMPARE(gotActiveRes.value(QStringLiteral("lock_dir_mode")), expectedActiveRes.value(QStringLiteral("lock_dir_mode")));
-        QCOMPARE(gotActiveRes.value(QStringLiteral("peer_provenance_verified")), expectedActiveRes.value(QStringLiteral("peer_provenance_verified")));
-        const QJsonArray activeLocks = gotActiveRes.value(QStringLiteral("active_locks")).toArray();
-        QCOMPARE(activeLocks.size(), 1);
-        const QJsonObject lk = activeLocks.first().toObject();
-        QCOMPARE(lk.value(QStringLiteral("shield_id")).toString(), QStringLiteral("ctx-healthcare"));
-        QCOMPARE(lk.value(QStringLiteral("context_id")).toString(), QStringLiteral("healthcare"));
-        QCOMPARE(lk.value(QStringLiteral("tier")).toString(), QStringLiteral("local_only"));
-        QCOMPARE(lk.value(QStringLiteral("lock_file")).toString(), QStringLiteral("ctx-healthcare.lock"));
-        QCOMPARE(lk.value(QStringLiteral("flock_held")).toBool(), true);
-        QVERIFY(!lk.value(QStringLiteral("start_time_ticks")).toString().isEmpty());
+        QCOMPARE(gotActiveRes, expectedRedactedActive);
+
+        // 7. MeshClient::status() combines health.v2 + privacy.status cleanly
+        const QJsonObject combinedStatus = client.status({}, 2000, &rpcErr);
+        QVERIFY2(combinedStatus.value(QStringLiteral("ok")).toBool(), qPrintable(rpcErr));
+        QCOMPARE(combinedStatus.value(QStringLiteral("health")).toObject().value(QStringLiteral("schema")).toString(), QStringLiteral("omarchy-health/2"));
+        QCOMPARE(combinedStatus.value(QStringLiteral("privacy")).toObject().value(QStringLiteral("shield_active")).toBool(), true);
+        QCOMPARE(combinedStatus.value(QStringLiteral("privacy")).toObject().value(QStringLiteral("redacted")).toBool(), true);
 
         // 4. End-to-end mesh.send, mesh.poll, mesh.threads, grants.*, health.v2
         const QJsonObject sendRes = client.meshSend(QJsonObject{
@@ -297,7 +369,19 @@ private slots:
         PeerProvenance browserPeer = normalPeer;
         browserPeer.isBrowserOrigin = true;
 
-        // Enable shield lock first
+        // P0 #4: privacy.shield.enable MUST reject "standard" & unrecognized ("bogus") tiers fail-closed!
+        for (const QString &badTier : {QStringLiteral("standard"), QStringLiteral("bogus"), QStringLiteral("")}) {
+            const QJsonObject badRes = daemon.dispatchRpc(
+                QStringLiteral("privacy.shield.enable"),
+                QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s-bad")}, {QStringLiteral("tier"), badTier}},
+                100,
+                normalPeer
+            );
+            QCOMPARE(badRes.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcInvalidParams);
+        }
+
+        // Enable shield lock as confidential, then upgrade to local_only (allowed for non-UI),
+        // then verify non-UI caller CANNOT downgrade active local_only shield back to confidential!
         const QJsonObject enRes = daemon.dispatchRpc(
             QStringLiteral("privacy.shield.enable"),
             QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s1")}, {QStringLiteral("tier"), QStringLiteral("confidential")}},
@@ -305,6 +389,38 @@ private slots:
             normalPeer
         );
         QVERIFY(enRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+
+        const QJsonObject upgradeRes = daemon.dispatchRpc(
+            QStringLiteral("privacy.shield.enable"),
+            QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s1")}, {QStringLiteral("tier"), QStringLiteral("local_only")}},
+            101,
+            normalPeer
+        );
+        QVERIFY(upgradeRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+        QCOMPARE(upgradeRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("lock")).toObject().value(QStringLiteral("tier")).toString(), QStringLiteral("local_only"));
+
+        const QJsonObject downgradeDenied = daemon.dispatchRpc(
+            QStringLiteral("privacy.shield.enable"),
+            QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s1")}, {QStringLiteral("tier"), QStringLiteral("confidential")}},
+            102,
+            normalPeer
+        );
+        QCOMPARE(downgradeDenied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+
+        // Verify shield is STILL local_only after rejected downgrade attempt
+        const QJsonObject statusAfterReject = daemon.dispatchRpc(QStringLiteral("privacy.status"), QJsonObject{}, 103, trustedUi);
+        QCOMPARE(statusAfterReject.value(QStringLiteral("result")).toObject().value(QStringLiteral("effective_tier")).toString(), QStringLiteral("local_only"));
+        QCOMPARE(statusAfterReject.value(QStringLiteral("result")).toObject().value(QStringLiteral("egress_blocked")).toBool(), true);
+
+        // Trusted UI caller IS permitted to downgrade active shield from local_only -> confidential
+        const QJsonObject uiDowngrade = daemon.dispatchRpc(
+            QStringLiteral("privacy.shield.enable"),
+            QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s1")}, {QStringLiteral("tier"), QStringLiteral("confidential")}},
+            104,
+            trustedUi
+        );
+        QVERIFY(uiDowngrade.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+        QCOMPARE(uiDowngrade.value(QStringLiteral("result")).toObject().value(QStringLiteral("lock")).toObject().value(QStringLiteral("tier")).toString(), QStringLiteral("confidential"));
 
         // P0 #1: Sandboxed and browser peers denied on all privileged state/inbox methods!
         const QList<QPair<QString, QJsonObject>> privilegedCalls{
@@ -324,8 +440,18 @@ private slots:
                 QCOMPARE(denied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
             }
         }
-        // Read-only privacy.status remains available to host peer while shield.disable & gate.resolve require isTrustedUiScope
-        QVERIFY(daemon.dispatchRpc(QStringLiteral("privacy.status"), QJsonObject{}, 3, sandboxPeer).contains(QStringLiteral("result")));
+        // Read-only privacy.status remains available to non-UI/sandbox peer in redacted form, while context_id queries fail closed
+        const QJsonObject sandboxStatus = daemon.dispatchRpc(QStringLiteral("privacy.status"), QJsonObject{}, 3, sandboxPeer);
+        QVERIFY(sandboxStatus.contains(QStringLiteral("result")));
+        QCOMPARE(sandboxStatus.value(QStringLiteral("result")).toObject().value(QStringLiteral("redacted")).toBool(), true);
+        QVERIFY(!sandboxStatus.value(QStringLiteral("result")).toObject().contains(QStringLiteral("context_id")));
+        QVERIFY(!sandboxStatus.value(QStringLiteral("result")).toObject().contains(QStringLiteral("lock_dir")));
+        QVERIFY(!sandboxStatus.value(QStringLiteral("result")).toObject().contains(QStringLiteral("active_locks")));
+        QCOMPARE(
+            daemon.dispatchRpc(QStringLiteral("privacy.status"), QJsonObject{{QStringLiteral("context_id"), QStringLiteral("personal")}}, 30, normalPeer)
+                .value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+            kJsonRpcAccessDenied
+        );
         QCOMPARE(
             daemon.dispatchRpc(QStringLiteral("privacy.shield.disable"), QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s1")}}, 4, normalPeer)
                 .value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
@@ -467,12 +593,16 @@ private slots:
         QCOMPARE(localOn.value(QStringLiteral("lock")).toObject().value(QStringLiteral("tier")).toString(),
                  QStringLiteral("local_only"));
 
-        // 5. omarchy-meshd shield status (active)
+        // 5. omarchy-meshd shield status (active, redacted for non-trusted-UI CLI binary)
         const QJsonObject shieldActive = runCli({QStringLiteral("shield"), QStringLiteral("status"), QStringLiteral("--socket"), sockPath}, &ec);
         QCOMPARE(ec, 0);
         QCOMPARE(shieldActive.value(QStringLiteral("shield_active")).toBool(), true);
-        QCOMPARE(shieldActive.value(QStringLiteral("effective_tier")).toString(), QStringLiteral("local_only"));
         QCOMPARE(shieldActive.value(QStringLiteral("egress_blocked")).toBool(), true);
+        QCOMPARE(shieldActive.value(QStringLiteral("reason")).toString(), QStringLiteral("live_flock"));
+        QCOMPARE(shieldActive.value(QStringLiteral("redacted")).toBool(), true);
+        QVERIFY(!shieldActive.contains(QStringLiteral("context_id")));
+        QVERIFY(!shieldActive.contains(QStringLiteral("lock_dir")));
+        QVERIFY(!shieldActive.contains(QStringLiteral("active_locks")));
 
         // 6. omarchy-meshd shield off (must fail closed from non-trusted-UI CLI binary!)
         const QJsonObject offDenied = runCli({QStringLiteral("shield"), QStringLiteral("off"), QStringLiteral("--socket"), sockPath}, &ec);

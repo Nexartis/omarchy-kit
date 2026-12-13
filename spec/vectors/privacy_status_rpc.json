@@ -30,8 +30,7 @@
       ],
       "valid_tiers": [
         "local_only",
-        "confidential",
-        "standard"
+        "confidential"
       ]
     },
     "sample_lock_payload": {
@@ -47,6 +46,7 @@
   "rpc_vectors": [
     {
       "name": "privacy_status_shield_active",
+      "caller_scope": "trusted_ui",
       "request": {
         "jsonrpc": "2.0",
         "id": 1,
@@ -63,6 +63,8 @@
           "shield_active": true,
           "effective_tier": "local_only",
           "egress_blocked": true,
+          "reason": "live_flock",
+          "redacted": false,
           "context_id": "healthcare",
           "lock_dir": "/run/user/1000/omarchy/privacy-shield.d",
           "lock_dir_mode": "0700",
@@ -83,6 +85,7 @@
     },
     {
       "name": "privacy_status_shield_inactive",
+      "caller_scope": "trusted_ui",
       "request": {
         "jsonrpc": "2.0",
         "id": "req-2",
@@ -97,6 +100,8 @@
           "shield_active": false,
           "effective_tier": "standard",
           "egress_blocked": false,
+          "reason": "clear",
+          "redacted": false,
           "context_id": "personal",
           "lock_dir": "/run/user/1000/omarchy/privacy-shield.d",
           "lock_dir_mode": "0700",
@@ -107,6 +112,7 @@
     },
     {
       "name": "privacy_status_invalid_context_param",
+      "caller_scope": "trusted_ui",
       "request": {
         "jsonrpc": "2.0",
         "id": 3,
@@ -121,6 +127,47 @@
         "error": {
           "code": -32602,
           "message": "invalid context_id parameter"
+        }
+      }
+    },
+    {
+      "name": "privacy_status_redacted_non_ui_active",
+      "caller_scope": "non_ui",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "privacy.status",
+        "params": {}
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "result": {
+          "schema": "omarchy.privacy-status/v1",
+          "shield_active": true,
+          "egress_blocked": true,
+          "reason": "live_flock",
+          "redacted": true
+        }
+      }
+    },
+    {
+      "name": "privacy_status_non_ui_context_id_denied",
+      "caller_scope": "non_ui",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "privacy.status",
+        "params": {
+          "context_id": "healthcare"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "error": {
+          "code": -32001,
+          "message": "trusted UI scope required to query context_id"
         }
       }
     }

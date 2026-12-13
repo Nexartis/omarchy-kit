@@ -9,6 +9,10 @@
 #include <QRegularExpression>
 #include <QUrl>
 
+#include <cerrno>
+#include <sys/stat.h>
+#include <unistd.h>
+
 namespace OmarchyKit::AgentMesh {
 
 namespace {
@@ -74,7 +78,7 @@ QJsonObject AcpAgentManifest::toUnsignedA2aCard(const QString &baseUrl) const {
         cardUrl = baseUrl;
     }
     if (cardUrl.isEmpty()) {
-        cardUrl = QStringLiteral("unix:///run/user/1000/omarchy/mesh.sock");
+        cardUrl = QStringLiteral("unix:///run/user/%1/omarchy/mesh.sock").arg(static_cast<qulonglong>(::getuid()));
     }
 
     QJsonArray a2aSkills = skills;
@@ -185,6 +189,23 @@ QVector<AcpAgentManifest> AgentsDirProjection::loadAgentsDir(
 ) {
     QVector<AcpAgentManifest> out;
     const QString dirPath = agentsDir.trimmed().isEmpty() ? defaultAgentsDir() : agentsDir.trimmed();
+    struct stat dirSt {};
+    const QByteArray rawDir = QFile::encodeName(dirPath);
+    if (::lstat(rawDir.constData(), &dirSt) != 0) {
+        if (errno != ENOENT && warningsOut) {
+            warningsOut->append(QStringLiteral("agents.d lstat failed: ") + dirPath);
+        }
+        return out;
+    }
+    if (!S_ISDIR(dirSt.st_mode)
+        || S_ISLNK(dirSt.st_mode)
+        || dirSt.st_uid != ::geteuid()
+        || (dirSt.st_mode & 0022) != 0) {
+        if (warningsOut) {
+            warningsOut->append(QStringLiteral("agents.d failed directory/symlink/ownership/mode check: ") + dirPath);
+        }
+        return out;
+    }
     const QDir dir(dirPath);
     if (!dir.exists()) {
         return out;
@@ -276,7 +297,7 @@ QJsonObject AgentsDirProjection::projectCombinedWellKnownCard(
         {QStringLiteral("name"), serviceName},
         {QStringLiteral("description"), QStringLiteral("Omarchy Local Mesh Agent Directory Projection")},
         {QStringLiteral("url"), serviceUrl},
-        {QStringLiteral("version"), QStringLiteral("0.1.0")},
+        {QStringLiteral("version"), QStringLiteral("0.1.1")},
         {QStringLiteral("protocolVersion"), QStringLiteral("0.3.0")},
         {QStringLiteral("defaultInputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},
         {QStringLiteral("defaultOutputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},

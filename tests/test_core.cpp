@@ -511,6 +511,11 @@ private slots:
             // Browser or sandboxed callers MUST still be denied even with allowlisted exe path
             QVERIFY(!PeerProvenance::isTrustedUiExePath(rocksPath, {}, true, false));
             QVERIFY(!PeerProvenance::isTrustedUiExePath(voyagerMailPath, {}, false, true));
+
+            // Symlinked binary in ~/.local/bin MUST be rejected under lstat()
+            const QString symBinPath = fakeHome.path() + QStringLiteral("/.local/bin/qs");
+            QCOMPARE(::symlink(QFile::encodeName(rocksPath).constData(), QFile::encodeName(symBinPath).constData()), 0);
+            QVERIFY(!PeerProvenance::isTrustedUiExePath(symBinPath, {}, false, false));
         }
 
         // P2-9b: readPidfdTargetPid rejects invalid/non-pidfd descriptors

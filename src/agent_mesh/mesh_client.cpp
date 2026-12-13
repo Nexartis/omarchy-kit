@@ -122,4 +122,33 @@ QJsonObject MeshClient::health(int timeoutMs, QString *errorOut) const {
     return call(QStringLiteral("health.v2"), QJsonObject{}, timeoutMs, errorOut);
 }
 
+QJsonObject MeshClient::status(const QString &contextId, int timeoutMs, QString *errorOut) const {
+    QString healthErr;
+    const QJsonObject healthResp = health(timeoutMs, &healthErr);
+    if (healthResp.isEmpty() || healthResp.contains(QStringLiteral("error"))) {
+        if (errorOut) {
+            *errorOut = !healthErr.isEmpty()
+                ? healthErr
+                : healthResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString();
+        }
+        return healthResp;
+    }
+
+    QString privErr;
+    const QJsonObject privResp = privacyStatus(contextId, timeoutMs, &privErr);
+    QJsonObject out{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("socket"), socketPath_},
+        {QStringLiteral("health"), healthResp.value(QStringLiteral("result"))},
+    };
+    if (privResp.contains(QStringLiteral("result"))) {
+        out.insert(QStringLiteral("privacy"), privResp.value(QStringLiteral("result")));
+    } else if (privResp.contains(QStringLiteral("error"))) {
+        out.insert(QStringLiteral("privacy_error"), privResp.value(QStringLiteral("error")));
+    } else if (!privErr.isEmpty()) {
+        out.insert(QStringLiteral("privacy_error"), privErr);
+    }
+    return out;
+}
+
 } // namespace OmarchyKit::AgentMesh

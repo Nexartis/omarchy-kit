@@ -40,6 +40,24 @@ Core::PrivacyTier stricterTier(Core::PrivacyTier a, Core::PrivacyTier b) {
     return privacyTierRank(a) >= privacyTierRank(b) ? a : b;
 }
 
+std::optional<Core::PrivacyTier> parseStrictShieldTier(const QJsonObject &params) {
+    if (!params.contains(QStringLiteral("tier"))) {
+        return Core::PrivacyTier::LocalOnly;
+    }
+    const QJsonValue tv = params.value(QStringLiteral("tier"));
+    if (!tv.isString()) {
+        return std::nullopt;
+    }
+    const QString norm = tv.toString().trimmed().toLower();
+    if (norm == QLatin1String("local_only") || norm == QLatin1String("local-only")) {
+        return Core::PrivacyTier::LocalOnly;
+    }
+    if (norm == QLatin1String("confidential") || norm == QLatin1String("sensitive")) {
+        return Core::PrivacyTier::Confidential;
+    }
+    return std::nullopt;
+}
+
 QString readHostBootId() {
     QFile f(QStringLiteral("/proc/sys/kernel/random/boot_id"));
     if (f.open(QIODevice::ReadOnly)) {
@@ -190,7 +208,7 @@ QString MeshDaemon::socketPath() const {
 Core::HealthV2Report MeshDaemon::healthReport() const {
     Core::HealthV2Report rep;
     rep.service = QStringLiteral("omarchy-meshd");
-    rep.version = QStringLiteral("0.1.0");
+    rep.version = QStringLiteral("0.1.1");
     rep.bootId = bootId_;
     rep.epoch = 1;
     rep.activeContextId = options_.activeContextId;
@@ -273,7 +291,7 @@ QJsonObject MeshDaemon::dispatchRpc(
         return handlePrivacyStatus(id, p, peer);
     }
     if (method == QLatin1String("privacy.shield.enable")) {
-        return handlePrivacyShieldEnable(id, p);
+        return handlePrivacyShieldEnable(id, p, peer);
     }
     if (method == QLatin1String("privacy.shield.disable")) {
         return handlePrivacyShieldDisable(id, p, peer);
@@ -325,6 +343,13 @@ QJsonObject MeshDaemon::handlePrivacyStatus(
 ) {
     QString ctxId = options_.activeContextId;
     if (params.contains(QStringLiteral("context_id"))) {
+        if (!peer.isTrustedUiScope) {
+            return Core::makeJsonRpcError(
+                id,
+                Core::kJsonRpcAccessDenied,
+                QStringLiteral("trusted UI scope required to query context_id")
+            );
+        }
         const QJsonValue cv = params.value(QStringLiteral("context_id"));
         if (!cv.isString()) {
             return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid context_id parameter"));
@@ -361,11 +386,28 @@ QJsonObject MeshDaemon::handlePrivacyStatus(
     const bool shieldActive = insp.shieldActive || (effectiveTier == QLatin1String("local_only"));
     const bool egressBlocked = (effectiveTier == QLatin1String("local_only")) || insp.dirInvalidOrUnreadable;
 
+    QString reason = insp.reason;
+    if (reason == QLatin1String("clear") && effectiveTier == QLatin1String("local_only")) {
+        reason = QStringLiteral("active_context_local_only");
+    }
+
+    if (!peer.isTrustedUiScope) {
+        return Core::makeJsonRpcResult(id, QJsonObject{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.privacy-status/v1")},
+            {QStringLiteral("shield_active"), shieldActive},
+            {QStringLiteral("egress_blocked"), egressBlocked},
+            {QStringLiteral("reason"), reason},
+            {QStringLiteral("redacted"), true},
+        });
+    }
+
     return Core::makeJsonRpcResult(id, QJsonObject{
         {QStringLiteral("schema"), QStringLiteral("omarchy.privacy-status/v1")},
         {QStringLiteral("shield_active"), shieldActive},
         {QStringLiteral("effective_tier"), effectiveTier},
         {QStringLiteral("egress_blocked"), egressBlocked},
+        {QStringLiteral("reason"), reason},
+        {QStringLiteral("redacted"), false},
         {QStringLiteral("context_id"), ctxId},
         {QStringLiteral("lock_dir"), insp.lockDir},
         {QStringLiteral("lock_dir_mode"), QStringLiteral("0700")},
@@ -374,7 +416,11 @@ QJsonObject MeshDaemon::handlePrivacyStatus(
     });
 }
 
-QJsonObject MeshDaemon::handlePrivacyShieldEnable(const QJsonValue &id, const QJsonObject &params) {
+QJsonObject MeshDaemon::handlePrivacyShieldEnable(
+    const QJsonValue &id,
+    const QJsonObject &params,
+    const Core::PeerProvenance &peer
+) {
     QString shieldId = params.value(QStringLiteral("shield_id")).toString().trimmed();
     if (shieldId.isEmpty()) {
         shieldId = QStringLiteral("omarchy-meshd");
@@ -383,19 +429,43 @@ QJsonObject MeshDaemon::handlePrivacyShieldEnable(const QJsonValue &id, const QJ
     if (ctxId.isEmpty()) {
         ctxId = options_.activeContextId;
     }
-    const QString tierRaw = params.value(QStringLiteral("tier")).toString(QStringLiteral("local_only"));
-    const Core::PrivacyTier tier = Core::parsePrivacyTier(tierRaw);
+    const std::optional<Core::PrivacyTier> parsedTier = parseStrictShieldTier(params);
+    if (!parsedTier.has_value()) {
+        return Core::makeJsonRpcError(
+            id,
+            Core::kJsonRpcInvalidParams,
+            QStringLiteral("invalid privacy shield tier (expected local_only, confidential, or sensitive)")
+        );
+    }
+    const Core::PrivacyTier tier = *parsedTier;
     if (!PrivacyShieldLock::isValidLockId(shieldId) || !isValidContextSlug(ctxId)) {
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid shield_id or context_id"));
     }
 
-    auto lock = std::make_unique<PrivacyShieldLock>(options_.lockDir);
-    QString err;
-    if (!lock->acquire(shieldId, ctxId, tier, &err)) {
-        return Core::makeJsonRpcError(id, -32002, err);
+    ActiveShieldLockInfo info;
+    if (auto it = heldLocks_.find(shieldId); it != heldLocks_.end() && it->second && it->second->isHeld()) {
+        const Core::PrivacyTier existingTier = Core::parsePrivacyTier(it->second->info().tier);
+        if (privacyTierRank(tier) < privacyTierRank(existingTier) && !peer.isTrustedUiScope) {
+            return Core::makeJsonRpcError(
+                id,
+                Core::kJsonRpcAccessDenied,
+                QStringLiteral("trusted UI scope required to downgrade active privacy shield tier")
+            );
+        }
+        QString err;
+        if (!it->second->updateHeld(ctxId, tier, &err)) {
+            return Core::makeJsonRpcError(id, -32002, err);
+        }
+        info = it->second->info();
+    } else {
+        auto lock = std::make_unique<PrivacyShieldLock>(options_.lockDir);
+        QString err;
+        if (!lock->acquire(shieldId, ctxId, tier, &err)) {
+            return Core::makeJsonRpcError(id, -32002, err);
+        }
+        info = lock->info();
+        heldLocks_.insert_or_assign(shieldId, std::move(lock));
     }
-    const ActiveShieldLockInfo info = lock->info();
-    heldLocks_.insert_or_assign(shieldId, std::move(lock));
 
     QJsonObject detail = info.toJson();
     const QString reason = params.value(QStringLiteral("reason")).toString().trimmed();

@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Tony Rose <174962249+tony-nexartis@users.noreply.github.com>
+
+pkgname=omarchy-kit
+pkgver=0.1.1
+pkgrel=1
+pkgdesc='MIT-licensed C++20 / Qt 6 SDK, Omarchy.UI QML module, and headless local mesh broker for Omarchy Linux'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Nexartis/omarchy-kit'
+license=('MIT')
+depends=(
+  'qt6-base'
+  'qt6-declarative'
+  'openssl'
+  'sqlcipher'
+  'dbus'
+)
+makedepends=(
+  'cmake'
+  'ninja'
+  'pkgconf'
+)
+checkdepends=(
+  'python'
+  'python-cryptography'
+)
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cmake -S "${srcdir}/${pkgname}-${pkgver}" -B "${srcdir}/build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DOMARCHYKIT_SYSTEMD_USER_DIR=lib/systemd/user \
+    -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF \
+    -DOMARCHYKIT_BUILD_TESTS=ON
+  cmake --build "${srcdir}/build" -j"$(nproc)"
+}
+
+check() {
+  dbus-run-session -- env QT_QPA_PLATFORM=offscreen \
+    ctest --test-dir "${srcdir}/build" --output-on-failure --no-tests=error
+  python3 "${srcdir}/${pkgname}-${pkgver}/spec/vectors/verify_vectors.py"
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
+}

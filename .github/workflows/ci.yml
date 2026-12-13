@@ -33,7 +33,7 @@ jobs:
 
       - name: Configure and build (Release, SQLCipher required)
         run: |
-          su tester -c 'cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF && cmake --build build -j"$(nproc)"'
+          su tester -c 'cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF && cmake --build build -j"$(nproc)"'
 
       - name: Run CTest suite
         run: |
@@ -63,3 +63,12 @@ jobs:
           test -f /tmp/omarchy-kit-stage/usr/lib/systemd/user/omarchy-meshd.service
           test -f /tmp/omarchy-kit-stage/usr/lib/systemd/user/omarchy-meshd.socket
           test -f /tmp/omarchy-kit-stage/usr/lib/cmake/OmarchyKit/OmarchyKitConfig.cmake
+
+      - name: Build installed-package headless consumer (find_package COMPONENTS)
+        run: |
+          su tester -c 'cmake -S examples/minimal-daemon -B /tmp/minimal-daemon-build -G Ninja -DCMAKE_PREFIX_PATH=/tmp/omarchy-kit-stage/usr && cmake --build /tmp/minimal-daemon-build -j"$(nproc)"'
+          if ldd /tmp/minimal-daemon-build/minimal-daemon | grep -Eq 'libQt6(Gui|Quick)\.so'; then
+            echo "ERROR: headless consumer minimal-daemon must not link Qt6Gui or Qt6Quick"
+            exit 1
+          fi
+          /tmp/minimal-daemon-build/minimal-daemon --help >/dev/null
