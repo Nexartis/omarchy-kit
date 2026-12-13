@@ -1,0 +1,11 @@
+build/
+build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+*.swp
+*.swo
+*~
+__pycache__/
+*.pyc
+.pytest_cache/

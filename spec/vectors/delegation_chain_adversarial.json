@@ -1,0 +1,503 @@
+{
+    "adversarial_cases": [
+        {
+            "chain": [
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-1",
+                    "delegator": "did:key:root",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-0",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "proof": {
+                        "ed25519_sig_b64": "5jngQUcz+V/Am+YydkZ6flDN3acf1Z4nva7GN7Lf0WybzMSfyTlDRW4AzHNFz3iZV9gAUlHe/1lra7TjcKOuAA==",
+                        "signer_ed25519_pubkey_b64": "tTPYrZ/Pvd4LSBwbM03cPFNBL9YUVk5+Wv0CA2jTgsM="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-2",
+                    "delegator": "did:key:agent-1",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-1",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "79508ef94ff1a144112e67dfa0b79d2bc25347ff69ba16c9540a0c329d5a9586",
+                    "proof": {
+                        "ed25519_sig_b64": "keTgyCgwS+Q5ULFZoU+PGR5ZvCoYGVVazCr/BdQgkksMbKz6SyNbyMyEskkBdXbSFtdhRa85v4R0We3cfrovCw==",
+                        "signer_ed25519_pubkey_b64": "vHy8tWNjdfodgkNNRmck2SN39TuYBpXdSdJtDOEiBaU="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-3",
+                    "delegator": "did:key:agent-2",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-2",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "2f35fd2ad15d6b8315146eebc618a4a053f456e33f75c8209efa51eb965afa4f",
+                    "proof": {
+                        "ed25519_sig_b64": "FTzO18MGTMQ3PAxRc9ejv8KAygyiWnqmomnPfjQpshu4h2CirVy3kSUUxPL4tTIZgdU+Rg7F07Ps75HGVCPSDA==",
+                        "signer_ed25519_pubkey_b64": "Zej5sLxurhJBafBXb5c2LSlajPX3cLReFDV85kfTPuw="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-4",
+                    "delegator": "did:key:agent-3",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-3",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "0bee93a194b22bf32e058dfb093bf97004e68bd0483a55ea54e749e2edd70536",
+                    "proof": {
+                        "ed25519_sig_b64": "bFaDIu+7n9IZkjfdB6k8IN2xwQ6/xA9l99vo8YC4vfYEx7DTC5D1nf2dep6MLnL5JBXtiSD/o9Dzh0VOIddPBw==",
+                        "signer_ed25519_pubkey_b64": "rPErSswcZgqDJq7TQDnvtyil5JZIgkD1CpMqt6ulF1E="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-5",
+                    "delegator": "did:key:agent-4",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-4",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "08c7782dfbdfd83be4298e1058e625d9b0188b16b5848fd8b91101c608a2fb64",
+                    "proof": {
+                        "ed25519_sig_b64": "F7rqP76P6bBkXsIhC4p10DZftgnWIC3UzWhKBIrMek2nOeGI2lrXlJ1/URFRitrk7wXZQAXGy1xVTztK+y7vDg==",
+                        "signer_ed25519_pubkey_b64": "oKDCJ9ihJUOTWQeJwYBg7+qgk3GWpre9twYYQZB5dac="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-6",
+                    "delegator": "did:key:agent-5",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-5",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "112ecf7cf523c3f6eba38ef0637a36bd3e51d28d78dab065d051a9ac77542241",
+                    "proof": {
+                        "ed25519_sig_b64": "79bhZxnGw3Jj4Dqduirlm0yeSMfMInwGKPYVZrwfMLtZ8jSFQAmhzaRU0s1jAtlpy+NSb/M+3X7mCXgfn4gSCw==",
+                        "signer_ed25519_pubkey_b64": "KeWDOpFaZCmk46eUhHXDOO9Dbrgr6JyS8FlwRAPbnVU="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-7",
+                    "delegator": "did:key:agent-6",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-6",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "91247d8568de35b70c18e8801bfd65265c962fac1b649441c8693a38ece36d7a",
+                    "proof": {
+                        "ed25519_sig_b64": "GsGbW20MNWD9uuAZaYpRhqwZbOninrWrHEwkb0jj+mOm490jucA7vYI/Dyn+s/9m4/qT73hjOClGNYaEoxpXCQ==",
+                        "signer_ed25519_pubkey_b64": "OKov5Drgt4iC+aED/Ky/e+iF7/rhEJzkaitHe3dO4kg="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-8",
+                    "delegator": "did:key:agent-7",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-7",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "17b8df6e03d78c5a827334f3ee568b34e068ba6071ef3c32ba1ae3434c1d5139",
+                    "proof": {
+                        "ed25519_sig_b64": "9mFs4bBdz8Djn59dSDc2Bv4D9Ichyaa+xz4rE9O0e4AtETh5QIpyA7pRxbW2lO94tTzjLy1YIuBdwSf2QTceCg==",
+                        "signer_ed25519_pubkey_b64": "yVce60qp3hFZhYvGo9SmJsT0hF6O69X1VLLsD1DGiGA="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-9",
+                    "delegator": "did:key:agent-8",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-8",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "f654bb46406081652316c8b8aa85d3ed9ed2e99ff664a72be36fc1761f1235d0",
+                    "proof": {
+                        "ed25519_sig_b64": "F4Xwbn5llz+lPqjD/1Ub3fRA4zOJsCzzPzqs4gDoRz5qgD6Sm0zKsyJmo3gN6AkQWlbFFm88dTewzKMbkxV9DQ==",
+                        "signer_ed25519_pubkey_b64": "vpp+N54Z9MxKx+1ofQ5kd1Zn/su/modpoEX+Luy1B+E="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-10",
+                    "delegator": "did:key:agent-9",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-9",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "f522677636b39bfb7920c9dd66dbb96c462e852e9fe226371d2fe55b95659d5e",
+                    "proof": {
+                        "ed25519_sig_b64": "GoUM/r+OROlWuG/Y6uyD4SsHOdCrg8H/SPjRnhn1zAaCJpBY1/+I8pTy+GiaVLJwxP+1K1EEsnpo8cQ9L/XEBg==",
+                        "signer_ed25519_pubkey_b64": "wvONNNr+QCVh2loKJ46KMlXg/JwuWMAgmWalif0HtjE="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-11",
+                    "delegator": "did:key:agent-10",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-d-10",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "4fe9910f3c691220cf8caf3b69eb8401744d3616bf131a6d8dbad9637897e487",
+                    "proof": {
+                        "ed25519_sig_b64": "xzW8O8WZC10KPcDAGnfK4qb5RoWlDquAqtdLgr4XIeYfj+0Sl7tuj4UTSBBmUccJQ9MTdgV8qLORFwdPTvUnBA==",
+                        "signer_ed25519_pubkey_b64": "5zTqbCtiV95yNV5HKqBaTEh+a0Y8Ap7TBt8vAbVja1g="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+            ],
+            "expected_error_code": "delegation_depth_exceeded",
+            "name": "depth_11_nandatown_167_rejected"
+        },
+        {
+            "chain": [
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 3,
+                    "delegate": "did:key:agent-1",
+                    "delegator": "did:key:root",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-0-spliced",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "proof": {
+                        "ed25519_sig_b64": "oBlXxYcWIIwUImKJH4KoCK6eubyTc0GTuwSkcBhE7+NFwGEGWjYQjXh+lM4LDbT00u/in+miUSb/UagKMsMJBg==",
+                        "signer_ed25519_pubkey_b64": "tTPYrZ/Pvd4LSBwbM03cPFNBL9YUVk5+Wv0CA2jTgsM="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read",
+                        "mesh:relay",
+                        "mesh:sign"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-2",
+                    "delegator": "did:key:agent-1",
+                    "expires_at": "2026-12-13T10:00:00.000Z",
+                    "grant_id": "ag-1",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "7227ba585e5dd993a8f1771be45fe124040e0fa4c9fd85b3b90d1c70c10792ed",
+                    "proof": {
+                        "ed25519_sig_b64": "gDABs+Ih169azqUm0tJtEGPAmugWXHtOIaEcV5eooLVpwBJf7bbxEDjAneSUa59cXch6wwfvNP6vMJLY70fxAw==",
+                        "signer_ed25519_pubkey_b64": "vHy8tWNjdfodgkNNRmck2SN39TuYBpXdSdJtDOEiBaU="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read",
+                        "mesh:relay"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+            ],
+            "expected_error_code": "parent_hash_mismatch",
+            "name": "par_hash_sha256_splice_rejected"
+        },
+        {
+            "chain": [
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 3,
+                    "delegate": "did:key:agent-1",
+                    "delegator": "did:key:root",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-0",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "proof": {
+                        "ed25519_sig_b64": "JCIxc76tL6aiamzdbgWHwV+QT+GiFb59C2wLIRTKk1Sowj+iXkX4gu+O93tV7Lxx5IXB83qdTFibIw1l3B5zDw==",
+                        "signer_ed25519_pubkey_b64": "tTPYrZ/Pvd4LSBwbM03cPFNBL9YUVk5+Wv0CA2jTgsM="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read",
+                        "mesh:relay",
+                        "mesh:sign"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-2",
+                    "delegator": "did:key:agent-1",
+                    "expires_at": "2026-12-13T10:00:00.000Z",
+                    "grant_id": "ag-1-widen",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "7227ba585e5dd993a8f1771be45fe124040e0fa4c9fd85b3b90d1c70c10792ed",
+                    "proof": {
+                        "ed25519_sig_b64": "KbBhOWSxtLeCsMa4xHPsa7S/IN5N0uD2zrRLBLOC+ie4MilkzoUKW5o+UK8R6lc4J64/O1nonqmk0brdI7h8DQ==",
+                        "signer_ed25519_pubkey_b64": "vHy8tWNjdfodgkNNRmck2SN39TuYBpXdSdJtDOEiBaU="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read",
+                        "mesh:admin"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+            ],
+            "expected_error_code": "scope_widening",
+            "name": "scope_widening_rejected"
+        },
+        {
+            "chain": [
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 3,
+                    "delegate": "did:key:agent-1",
+                    "delegator": "did:key:root",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-0",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "proof": {
+                        "ed25519_sig_b64": "JCIxc76tL6aiamzdbgWHwV+QT+GiFb59C2wLIRTKk1Sowj+iXkX4gu+O93tV7Lxx5IXB83qdTFibIw1l3B5zDw==",
+                        "signer_ed25519_pubkey_b64": "tTPYrZ/Pvd4LSBwbM03cPFNBL9YUVk5+Wv0CA2jTgsM="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read",
+                        "mesh:relay",
+                        "mesh:sign"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-2",
+                    "delegator": "did:key:agent-1",
+                    "expires_at": "2026-12-13T14:00:00.000Z",
+                    "grant_id": "ag-1-extend",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "7227ba585e5dd993a8f1771be45fe124040e0fa4c9fd85b3b90d1c70c10792ed",
+                    "proof": {
+                        "ed25519_sig_b64": "rHZKYqHGQy2ZtFz4eegP1HDd2TbxbWkdx6CP1FRfgTR7fsImMIOc0I5RMI3SFzpRK7os1rRC6HP9hp6BviCkDw==",
+                        "signer_ed25519_pubkey_b64": "vHy8tWNjdfodgkNNRmck2SN39TuYBpXdSdJtDOEiBaU="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+            ],
+            "expected_error_code": "expiry_extension",
+            "name": "expiry_extension_rejected"
+        },
+        {
+            "chain": [
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 3,
+                    "delegate": "did:key:agent-1",
+                    "delegator": "did:key:root",
+                    "expires_at": "2026-12-13T12:00:00.000Z",
+                    "grant_id": "ag-0",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "proof": {
+                        "ed25519_sig_b64": "JCIxc76tL6aiamzdbgWHwV+QT+GiFb59C2wLIRTKk1Sowj+iXkX4gu+O93tV7Lxx5IXB83qdTFibIw1l3B5zDw==",
+                        "signer_ed25519_pubkey_b64": "tTPYrZ/Pvd4LSBwbM03cPFNBL9YUVk5+Wv0CA2jTgsM="
+                    },
+                    "revocable": true,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read",
+                        "mesh:relay",
+                        "mesh:sign"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                    "audience": "did:web:mesh.omarchy.local",
+                    "coar_assurance_rung": 2,
+                    "delegate": "did:key:agent-2",
+                    "delegator": "did:key:agent-1",
+                    "expires_at": "2026-12-13T10:00:00.000Z",
+                    "grant_id": "ag-1-flip",
+                    "issued_at": "2026-12-13T06:00:00.000Z",
+                    "par_hash_sha256": "7227ba585e5dd993a8f1771be45fe124040e0fa4c9fd85b3b90d1c70c10792ed",
+                    "proof": {
+                        "ed25519_sig_b64": "9SNTXwtzSH8ufdV5fv8iyId4KYkgli+AhszxuXyavl3cEwR0gwiOVp0lc5s/dBqFm0icQip8PARhdtspCQ0fCw==",
+                        "signer_ed25519_pubkey_b64": "vHy8tWNjdfodgkNNRmck2SN39TuYBpXdSdJtDOEiBaU="
+                    },
+                    "revocable": false,
+                    "schema": "authority-grant/1",
+                    "scopes": [
+                        "mesh:read"
+                    ],
+                    "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+            ],
+            "expected_error_code": "revocable_flip",
+            "name": "revocable_flip_rejected"
+        }
+    ],
+    "expected_audience": "did:web:mesh.omarchy.local",
+    "expected_txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "license": "MIT",
+    "max_delegation_depth": 10,
+    "pinned_keys_ed25519_b64": {
+        "did:key:agent-1": "vHy8tWNjdfodgkNNRmck2SN39TuYBpXdSdJtDOEiBaU=",
+        "did:key:agent-10": "5zTqbCtiV95yNV5HKqBaTEh+a0Y8Ap7TBt8vAbVja1g=",
+        "did:key:agent-11": "JIrL26+eBQGW3nBL6i1odw5RkVDRA7WH2uLZytU92TA=",
+        "did:key:agent-2": "Zej5sLxurhJBafBXb5c2LSlajPX3cLReFDV85kfTPuw=",
+        "did:key:agent-3": "rPErSswcZgqDJq7TQDnvtyil5JZIgkD1CpMqt6ulF1E=",
+        "did:key:agent-4": "oKDCJ9ihJUOTWQeJwYBg7+qgk3GWpre9twYYQZB5dac=",
+        "did:key:agent-5": "KeWDOpFaZCmk46eUhHXDOO9Dbrgr6JyS8FlwRAPbnVU=",
+        "did:key:agent-6": "OKov5Drgt4iC+aED/Ky/e+iF7/rhEJzkaitHe3dO4kg=",
+        "did:key:agent-7": "yVce60qp3hFZhYvGo9SmJsT0hF6O69X1VLLsD1DGiGA=",
+        "did:key:agent-8": "vpp+N54Z9MxKx+1ofQ5kd1Zn/su/modpoEX+Luy1B+E=",
+        "did:key:agent-9": "wvONNNr+QCVh2loKJ46KMlXg/JwuWMAgmWalif0HtjE=",
+        "did:key:root": "tTPYrZ/Pvd4LSBwbM03cPFNBL9YUVk5+Wv0CA2jTgsM="
+    },
+    "schema": "omarchy.test-vectors.delegation-chain-adversarial/v1",
+    "valid_3_hop_chain": [
+        {
+            "audience": "did:web:mesh.omarchy.local",
+            "coar_assurance_rung": 3,
+            "delegate": "did:key:agent-1",
+            "delegator": "did:key:root",
+            "expires_at": "2026-12-13T12:00:00.000Z",
+            "grant_id": "ag-0",
+            "issued_at": "2026-12-13T06:00:00.000Z",
+            "proof": {
+                "ed25519_sig_b64": "JCIxc76tL6aiamzdbgWHwV+QT+GiFb59C2wLIRTKk1Sowj+iXkX4gu+O93tV7Lxx5IXB83qdTFibIw1l3B5zDw==",
+                "signer_ed25519_pubkey_b64": "tTPYrZ/Pvd4LSBwbM03cPFNBL9YUVk5+Wv0CA2jTgsM="
+            },
+            "revocable": true,
+            "schema": "authority-grant/1",
+            "scopes": [
+                "mesh:read",
+                "mesh:relay",
+                "mesh:sign"
+            ],
+            "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+            "audience": "did:web:mesh.omarchy.local",
+            "coar_assurance_rung": 2,
+            "delegate": "did:key:agent-2",
+            "delegator": "did:key:agent-1",
+            "expires_at": "2026-12-13T10:00:00.000Z",
+            "grant_id": "ag-1",
+            "issued_at": "2026-12-13T06:00:00.000Z",
+            "par_hash_sha256": "7227ba585e5dd993a8f1771be45fe124040e0fa4c9fd85b3b90d1c70c10792ed",
+            "proof": {
+                "ed25519_sig_b64": "gDABs+Ih169azqUm0tJtEGPAmugWXHtOIaEcV5eooLVpwBJf7bbxEDjAneSUa59cXch6wwfvNP6vMJLY70fxAw==",
+                "signer_ed25519_pubkey_b64": "vHy8tWNjdfodgkNNRmck2SN39TuYBpXdSdJtDOEiBaU="
+            },
+            "revocable": true,
+            "schema": "authority-grant/1",
+            "scopes": [
+                "mesh:read",
+                "mesh:relay"
+            ],
+            "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+            "audience": "did:web:mesh.omarchy.local",
+            "coar_assurance_rung": 2,
+            "delegate": "did:key:agent-3",
+            "delegator": "did:key:agent-2",
+            "expires_at": "2026-12-13T08:00:00.000Z",
+            "grant_id": "ag-2",
+            "issued_at": "2026-12-13T06:00:00.000Z",
+            "par_hash_sha256": "bc52f4218b0bb32f08af2fa8c52a10b6123d8641dd7003cc23b1f8259fdcb3aa",
+            "proof": {
+                "ed25519_sig_b64": "EYN+1PU+2Sdg7uv4ooRALPsVXTGvmdtga76hOnvgFBn0EAB7/Vb6wWUrKdUGVVm3yxKttyInAk/xTqEJgW8TBA==",
+                "signer_ed25519_pubkey_b64": "Zej5sLxurhJBafBXb5c2LSlajPX3cLReFDV85kfTPuw="
+            },
+            "revocable": true,
+            "schema": "authority-grant/1",
+            "scopes": [
+                "mesh:read"
+            ],
+            "txn_context_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+    ],
+    "verify_now_ms": 1797143400000
+}

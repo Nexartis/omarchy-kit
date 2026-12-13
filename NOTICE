@@ -1,0 +1,14 @@
+Nexartis OmarchyKit — Legal & Attribution Notice
+
+All source code, CMake build definitions, headers, tests, specifications, and
+cryptographic/protocol test vectors (`spec/vectors/*`) in this repository are
+licensed under the MIT License (see `LICENSE`):
+
+  Copyright (c) 2026 Nexartis, LLC / Tony Rose
+
+Platform & UI Lineage Attribution:
+
+  Starter platform and UI patterns for Omarchy Qt 6 desktop integration draw
+  from the Omarchy app templates (Omacut, Monologue, and sibling Omarchy apps),
+  Copyright (c) David Heinemeier Hansson, licensed under the MIT License
+  (https://omarchy.org).

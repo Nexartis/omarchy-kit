@@ -1,0 +1,128 @@
+{
+  "schema": "omarchy.test-vectors.privacy-status-rpc/v1",
+  "license": "MIT",
+  "transport": {
+    "env_var": "OMARCHY_MESH_SOCK",
+    "default_path_template": "${XDG_RUNTIME_DIR}/omarchy/mesh.sock",
+    "framing": "ndjson-rpc-2.0",
+    "dir_mode": "0700",
+    "socket_mode": "0600",
+    "max_frame_bytes": 1048576,
+    "auth": "SO_PEERCRED uid==geteuid() + SO_PEERPIDFD + /proc/<pid>/stat starttime + host init-userns 3-namespace (user/pid/mnt)"
+  },
+  "privacy_shield_lock_semantics": {
+    "lock_dir_template": "${XDG_RUNTIME_DIR}/omarchy/privacy-shield.d",
+    "lock_dir_mode": "0700",
+    "lock_file_pattern": "^[A-Za-z0-9._-]+\\.lock$",
+    "flock_mode": "LOCK_EX | LOCK_NB",
+    "kernel_release_on_exit": true,
+    "probe_rule": "open O_RDONLY|O_NOFOLLOW|O_CLOEXEC, test flock(LOCK_EX|LOCK_NB); EWOULDBLOCK => active shield lock; 0 => stale lock (unlock & unlink)",
+    "lock_payload_schema": {
+      "schema": "omarchy.privacy-shield-lock/v1",
+      "required_fields": [
+        "schema",
+        "shield_id",
+        "context_id",
+        "tier",
+        "pid",
+        "start_time_ticks",
+        "activated_at"
+      ],
+      "valid_tiers": [
+        "local_only",
+        "confidential",
+        "standard"
+      ]
+    },
+    "sample_lock_payload": {
+      "schema": "omarchy.privacy-shield-lock/v1",
+      "shield_id": "ctx-healthcare",
+      "context_id": "healthcare",
+      "tier": "local_only",
+      "pid": 4242,
+      "start_time_ticks": "1833911",
+      "activated_at": "2026-12-13T06:30:00Z"
+    }
+  },
+  "rpc_vectors": [
+    {
+      "name": "privacy_status_shield_active",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "privacy.status",
+        "params": {
+          "context_id": "healthcare"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "schema": "omarchy.privacy-status/v1",
+          "shield_active": true,
+          "effective_tier": "local_only",
+          "egress_blocked": true,
+          "context_id": "healthcare",
+          "lock_dir": "/run/user/1000/omarchy/privacy-shield.d",
+          "lock_dir_mode": "0700",
+          "active_locks": [
+            {
+              "shield_id": "ctx-healthcare",
+              "context_id": "healthcare",
+              "tier": "local_only",
+              "pid": 4242,
+              "start_time_ticks": "1833911",
+              "lock_file": "ctx-healthcare.lock",
+              "flock_held": true
+            }
+          ],
+          "peer_provenance_verified": true
+        }
+      }
+    },
+    {
+      "name": "privacy_status_shield_inactive",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "req-2",
+        "method": "privacy.status",
+        "params": {}
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "req-2",
+        "result": {
+          "schema": "omarchy.privacy-status/v1",
+          "shield_active": false,
+          "effective_tier": "standard",
+          "egress_blocked": false,
+          "context_id": "personal",
+          "lock_dir": "/run/user/1000/omarchy/privacy-shield.d",
+          "lock_dir_mode": "0700",
+          "active_locks": [],
+          "peer_provenance_verified": true
+        }
+      }
+    },
+    {
+      "name": "privacy_status_invalid_context_param",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "privacy.status",
+        "params": {
+          "context_id": "../escape"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "error": {
+          "code": -32602,
+          "message": "invalid context_id parameter"
+        }
+      }
+    }
+  ]
+}

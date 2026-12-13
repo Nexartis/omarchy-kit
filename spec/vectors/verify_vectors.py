@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Independent Python verifier for Nexartis OmarchyKit spec/vectors/*.json."""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import hashlib
+import hmac
+import json
+import math
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+try:
+    from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    HAS_CRYPTOGRAPHY = True
+except ImportError:
+    HAS_CRYPTOGRAPHY = False
+
+MAX_SAFE_INT = 9007199254740991  # 2^53 - 1
+XWING_LABEL = b"\\.//^\\"
+VECTORS_DIR = Path(__file__).resolve().parent
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes:
+    prk = hmac.new(salt if salt else b"\x00" * 32, ikm, hashlib.sha256).digest()
+    okm = bytearray()
+    t = b""
+    counter = 1
+    while len(okm) < length:
+        t = hmac.new(prk, t + info + bytes([counter]), hashlib.sha256).digest()
+        okm.extend(t)
+        counter += 1
+    return bytes(okm[:length])
+
+
+def format_ecma_number(val: int | float) -> str:
+    if isinstance(val, bool):
+        raise ValueError("bool is not a number")
+    if isinstance(val, int):
+        if abs(val) > MAX_SAFE_INT:
+            raise ValueError(f"unsafe integer exceeds 2^53 - 1: {val}")
+        return str(val)
+    if not math.isfinite(val):
+        raise ValueError("non-finite float")
+    if val == 0.0:
+        return "0"
+    sign = "-" if val < 0 else ""
+    d = abs(val)
+    # Use Python shortest round-trip repr formatted per ECMA-262 §7.1.12.1.
+    s_rep = repr(d)
+    if "e" in s_rep or "E" in s_rep:
+        mant, exp_str = s_rep.lower().split("e")
+        exp_val = int(exp_str)
+    else:
+        if "." in s_rep:
+            whole, frac = s_rep.split(".")
+            if whole != "0":
+                exp_val = len(whole) - 1
+                mant = whole[0] + "." + whole[1:] + frac
+            else:
+                stripped = frac.lstrip("0")
+                zeros = len(frac) - len(stripped)
+                exp_val = -(zeros + 1)
+                mant = stripped[0] + ("." + stripped[1:] if len(stripped) > 1 else "")
+        else:
+            exp_val = len(s_rep) - 1
+            mant = s_rep[0] + ("." + s_rep[1:] if len(s_rep) > 1 else "")
+    digits = mant.replace(".", "").rstrip("0") or "0"
+    k = len(digits)
+    n = exp_val + 1
+    if k <= n <= 21:
+        body = digits + ("0" * (n - k))
+    elif 0 < n <= 21:
+        body = digits[:n] + "." + digits[n:]
+    elif -6 < n <= 0:
+        body = "0." + ("0" * (-n)) + digits
+    else:
+        e = n - 1
+        body = digits[0] + (("." + digits[1:]) if k > 1 else "") + "e" + ("+" if e >= 0 else "-") + str(abs(e))
+    return sign + body
+
+
+def check_no_lone_surrogates_raw(raw_json: str) -> None:
+    i = 0
+    in_str = False
+    n = len(raw_json)
+    while i < n:
+        ch = raw_json[i]
+        if not in_str:
+            if ch == '"':
+                in_str = True
+            i += 1
+            continue
+        if ch == '"':
+            in_str = False
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n and raw_json[i + 1] == "u" and i + 6 <= n:
+                u1 = int(raw_json[i + 2 : i + 6], 16)
+                if 0xD800 <= u1 <= 0xDBFF:
+                    if i + 12 <= n and raw_json[i + 6 : i + 8] == "\\u":
+                        u2 = int(raw_json[i + 8 : i + 12], 16)
+                        if 0xDC00 <= u2 <= 0xDFFF:
+                            i += 12
+                            continue
+                    raise ValueError("lone high surrogate escape")
+                if 0xDC00 <= u1 <= 0xDFFF:
+                    raise ValueError("lone low surrogate escape")
+                i += 6
+                continue
+            i += 2
+            continue
+        i += 1
+
+
+def parse_strict_json(raw_json: str) -> Any:
+    check_no_lone_surrogates_raw(raw_json)
+
+    def no_dups_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate object key rejected: {k!r}")
+            out[k] = v
+        return out
+
+    def check_int(tok: str) -> int:
+        val = int(tok)
+        if abs(val) > MAX_SAFE_INT:
+            raise ValueError(f"unsafe integer exceeds 2^53 - 1: {tok}")
+        return val
+
+    return json.loads(raw_json, object_pairs_hook=no_dups_hook, parse_int=check_int)
+
+
+def format_jcs_string(s: str) -> str:
+    # Reject lone surrogates if constructed directly
+    s.encode("utf-8")
+    out = ['"']
+    for ch in s:
+        o = ord(ch)
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == "\b":
+            out.append("\\b")
+        elif ch == "\f":
+            out.append("\\f")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif o < 0x20:
+            out.append(f"\\u{o:04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def jcs_canonicalize(val: Any) -> bytes:
+    if val is None:
+        return b"null"
+    if isinstance(val, bool):
+        return b"true" if val else b"false"
+    if isinstance(val, (int, float)):
+        return format_ecma_number(val).encode("utf-8")
+    if isinstance(val, str):
+        return format_jcs_string(val).encode("utf-8")
+    if isinstance(val, list):
+        return b"[" + b",".join(jcs_canonicalize(item) for item in val) + b"]"
+    if isinstance(val, dict):
+        # RFC 8785 §3.2.3: sort by UTF-16 code units!
+        items = sorted(val.items(), key=lambda kv: kv[0].encode("utf-16-be"))
+        parts = []
+        for k, v in items:
+            parts.append(format_jcs_string(k).encode("utf-8") + b":" + jcs_canonicalize(v))
+        return b"{" + b",".join(parts) + b"}"
+    raise TypeError(f"unsupported JSON type: {type(val)}")
+
+
+def verify_xwing_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "xwing_kem.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "omarchy.test-vectors.xwing-kem/v1"
+    label = bytes.fromhex(doc["domain_label_hex"])
+    assert label == XWING_LABEL == b"\\.//^\\", "X-Wing domain label mismatch"
+
+    pk = bytes.fromhex(doc["pk_hex"])
+    ct = bytes.fromhex(doc["ct_hex"])
+    pk_x = bytes.fromhex(doc["pk_x_hex"])
+    ct_x = bytes.fromhex(doc["ct_x_hex"])
+    ss_m = bytes.fromhex(doc["ss_m_hex"])
+    ss_x = bytes.fromhex(doc["ss_x_hex"])
+    expected_ss = bytes.fromhex(doc["expected_ss_hex"])
+
+    assert len(pk) == 1216
+    assert len(ct) == 1120
+    assert pk[-32:] == pk_x
+    assert ct[-32:] == ct_x
+
+    recomputed = hashlib.sha3_256(ss_m + ss_x + ct_x + pk_x + XWING_LABEL).digest()
+    assert recomputed == expected_ss, "X-Wing SHA3-256 combiner mismatch"
+
+    cu = doc["combiner_unit_vector"]
+    cu_ss = hashlib.sha3_256(
+        bytes.fromhex(cu["ss_m_hex"])
+        + bytes.fromhex(cu["ss_x_hex"])
+        + bytes.fromhex(cu["ct_x_hex"])
+        + bytes.fromhex(cu["pk_x_hex"])
+        + XWING_LABEL
+    ).digest()
+    assert cu_ss == bytes.fromhex(cu["expected_ss_hex"])
+
+    if HAS_CRYPTOGRAPHY:
+        sk_seed = bytes.fromhex(doc["sk_seed_hex"])
+        eseed64 = bytes.fromhex(doc["eseed64_hex"])
+        expanded = hashlib.shake_256(sk_seed).digest(96)
+        sk_x = x25519.X25519PrivateKey.from_private_bytes(expanded[64:96])
+        assert sk_x.public_key().public_bytes_raw() == pk_x
+        ek_x = x25519.X25519PrivateKey.from_private_bytes(eseed64[32:64])
+        assert ek_x.public_key().public_bytes_raw() == ct_x
+        assert sk_x.exchange(x25519.X25519PublicKey.from_public_bytes(ct_x)) == ss_x
+        assert ek_x.exchange(x25519.X25519PublicKey.from_public_bytes(pk_x)) == ss_x
+
+
+def verify_jcs_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "jcs_rfc8785.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "omarchy.test-vectors.jcs-rfc8785/v1"
+
+    for case in doc["valid_cases"]:
+        parsed = parse_strict_json(case["raw_json"])
+        canon = jcs_canonicalize(parsed).decode("utf-8")
+        assert canon == case["expected_canonical"], (
+            f"JCS mismatch in {case['name']}: got {canon!r}, expected {case['expected_canonical']!r}"
+        )
+
+    for bad in doc["invalid_cases"]:
+        rejected = False
+        try:
+            parsed = parse_strict_json(bad["raw_json"])
+            _ = jcs_canonicalize(parsed)
+        except Exception:
+            rejected = True
+        assert rejected, f"JCS invalid case was NOT rejected: {bad['name']}"
+
+
+def verify_sealed_box_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "sealed_box_v1.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "omarchy.test-vectors.sealed-box-v1/v1"
+
+    env = doc["relay_envelope"]
+    allowed_outer_keys = {"schema", "v", "recipient_kid", "sealed_box", "wire_digest"}
+    assert set(env.keys()) == allowed_outer_keys
+    assert env["schema"] == "omarchy.relay-envelope/v1"
+    assert env["v"] == 1
+    assert not env["recipient_kid"].lower().startswith("did:")
+
+    box = env["sealed_box"]
+    assert box["schema"] == "omarchy.sealed-box/v1"
+    assert box["v"] == 1
+    assert box["suite"] == "X-Wing+HKDF-SHA256+AES-256-GCM"
+    assert box["recipient_kid"] == env["recipient_kid"]
+    assert sha256_hex(jcs_canonicalize(box)) == env["wire_digest"]
+
+    if HAS_CRYPTOGRAPHY:
+        alice_pub_raw = base64.b64decode(doc["sender_ed25519_pubkey_b64"])
+        alice_seed = bytes.fromhex(doc["sender_ed25519_seed_hex"])
+        assert ed25519.Ed25519PrivateKey.from_private_bytes(alice_seed).public_key().public_bytes_raw() == alice_pub_raw
+
+    # Check outer metadata leak case actually violates allowed_outer_keys
+    leak_cases = [c for c in doc["adversarial_cases"] if c["name"] == "outer_metadata_leak_rejected"]
+    assert len(leak_cases) == 1
+    assert set(leak_cases[0]["envelope"].keys()) - allowed_outer_keys != set()
+
+
+def parse_rfc3339_utc_ms(iso_str: str) -> int:
+    if iso_str.endswith("Z"):
+        iso_str = iso_str[:-1] + "+00:00"
+    dt = datetime.datetime.fromisoformat(iso_str)
+    assert dt.tzinfo is not None
+    return int(round(dt.timestamp() * 1000))
+
+
+def check_delegation_chain(
+    chain: list[dict[str, Any]],
+    pinned_keys: dict[str, str],
+    now_ms: int,
+    expected_audience: str,
+    expected_txn_hash: str,
+) -> tuple[bool, str]:
+    if not chain:
+        return False, "empty_chain"
+    if len(chain) > 10:
+        return False, "delegation_depth_exceeded"
+
+    for i, g in enumerate(chain):
+        assert g["schema"] == "authority-grant/1"
+        rung = g["coar_assurance_rung"]
+        if not isinstance(rung, int) or isinstance(rung, bool) or rung < 0 or rung > 4:
+            return False, "invalid_coar_assurance_rung"
+        if i == 0 and g.get("par_hash_sha256"):
+            return False, "root_has_parent_hash"
+        if i > 0:
+            par = chain[i - 1]
+            expected_par_hash = sha256_hex(jcs_canonicalize(par))
+            if g.get("par_hash_sha256") != expected_par_hash:
+                return False, "parent_hash_mismatch"
+            if g["delegator"] != par["delegate"]:
+                return False, "delegator_chain_mismatch"
+            if g["audience"] != par["audience"]:
+                return False, "audience_mismatch"
+            if not set(g["scopes"]).issubset(set(par["scopes"])) or not g["scopes"]:
+                return False, "scope_widening"
+            if parse_rfc3339_utc_ms(g["expires_at"]) > parse_rfc3339_utc_ms(par["expires_at"]):
+                return False, "expiry_extension"
+            if par["revocable"] and not g["revocable"]:
+                return False, "revocable_flip"
+            if par.get("txn_context_hash") and g.get("txn_context_hash") != par.get("txn_context_hash"):
+                return False, "txn_context_hash_mismatch"
+
+        exp_ms = parse_rfc3339_utc_ms(g["expires_at"])
+        iss_ms = parse_rfc3339_utc_ms(g["issued_at"])
+        if now_ms > exp_ms:
+            return False, "grant_expired"
+        if now_ms < iss_ms:
+            return False, "grant_not_yet_valid"
+
+        if HAS_CRYPTOGRAPHY:
+            body = {k: v for k, v in g.items() if k != "proof"}
+            pub_b64 = pinned_keys.get(g["delegator"], "")
+            if not pub_b64 or g["proof"]["signer_ed25519_pubkey_b64"] != pub_b64:
+                return False, "signer_pubkey_untrusted"
+            pub = ed25519.Ed25519PublicKey.from_public_bytes(base64.b64decode(pub_b64))
+            pub.verify(base64.b64decode(g["proof"]["ed25519_sig_b64"]), jcs_canonicalize(body))
+
+    if chain[-1]["audience"] != expected_audience:
+        return False, "expected_audience_mismatch"
+    if expected_txn_hash and chain[-1].get("txn_context_hash") != expected_txn_hash:
+        return False, "expected_txn_context_hash_mismatch"
+    return True, ""
+
+
+def verify_delegation_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "delegation_chain_adversarial.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "omarchy.test-vectors.delegation-chain-adversarial/v1"
+    assert doc["max_delegation_depth"] == 10
+
+    pinned = doc["pinned_keys_ed25519_b64"]
+    now_ms = doc["verify_now_ms"]
+    aud = doc["expected_audience"]
+    txn = doc["expected_txn_context_hash"]
+
+    ok, err = check_delegation_chain(doc["valid_3_hop_chain"], pinned, now_ms, aud, txn)
+    assert ok, f"valid_3_hop_chain failed: {err}"
+
+    for adv in doc["adversarial_cases"]:
+        ok_adv, code = check_delegation_chain(adv["chain"], pinned, now_ms, aud, txn)
+        assert not ok_adv, f"adversarial case unexpectedly passed: {adv['name']}"
+        assert code == adv["expected_error_code"], (
+            f"adversarial case {adv['name']} failed with {code}, expected {adv['expected_error_code']}"
+        )
+
+
+def verify_privacy_status_rpc_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "privacy_status_rpc.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "omarchy.test-vectors.privacy-status-rpc/v1"
+    tr = doc["transport"]
+    assert tr["env_var"] == "OMARCHY_MESH_SOCK"
+    assert tr["dir_mode"] == "0700"
+    assert tr["socket_mode"] == "0600"
+
+    lock_sem = doc["privacy_shield_lock_semantics"]
+    assert lock_sem["flock_mode"] == "LOCK_EX | LOCK_NB"
+    assert lock_sem["lock_dir_mode"] == "0700"
+    sample = lock_sem["sample_lock_payload"]
+    for req_field in lock_sem["lock_payload_schema"]["required_fields"]:
+        assert req_field in sample, f"missing lock field {req_field}"
+    assert sample["tier"] in lock_sem["lock_payload_schema"]["valid_tiers"]
+    assert re.match(lock_sem["lock_file_pattern"], f"{sample['shield_id']}.lock")
+
+    rpcs = doc["rpc_vectors"]
+    assert len(rpcs) >= 2
+    for item in rpcs:
+        req = item["request"]
+        resp = item["response"]
+        assert req["jsonrpc"] == "2.0"
+        assert req["method"] == "privacy.status"
+        assert resp["jsonrpc"] == "2.0"
+        assert resp["id"] == req["id"]
+        assert ("result" in resp) ^ ("error" in resp)
+
+
+def main() -> int:
+    verify_xwing_vectors()
+    verify_jcs_vectors()
+    verify_sealed_box_vectors()
+    verify_delegation_vectors()
+    verify_privacy_status_rpc_vectors()
+    print(
+        f"PASS: all 5 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

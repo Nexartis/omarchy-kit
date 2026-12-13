@@ -1,0 +1,74 @@
+{
+  "schema": "omarchy.test-vectors.jcs-rfc8785/v1",
+  "license": "MIT",
+  "spec": "RFC 8785 JSON Canonicalization Scheme (JCS) with strict duplicate-key and >2^53 integer rejection",
+  "valid_cases": [
+    {
+      "name": "rfc8785_utf16_key_sort_and_control_escapes",
+      "raw_json": "{\"\\ufb33\":\"Hebrew Letter Dalet With Dagesh\",\"\\ud83d\\ude00\":\"Emoji: Grinning Face\",\"\\u20ac\":\"Euro Sign\",\"1\":\"One\",\"\\r\":\"Carriage Return\",\"\\u0080\":\"Control\",\"\\u00f6\":\"Latin Small Letter O With Diaeresis\"}",
+      "expected_canonical": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\u0080\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}"
+    },
+    {
+      "name": "utf16_surrogate_before_bmp_high",
+      "raw_json": "{\"\\ufffd\":\"replacement\",\"\\ud83d\\ude00\":\"emoji\",\"z\":\"ascii\"}",
+      "expected_canonical": "{\"z\":\"ascii\",\"😀\":\"emoji\",\"\ufffd\":\"replacement\"}"
+    },
+    {
+      "name": "rfc8785_numbers_and_safe_int_bounds",
+      "raw_json": "{\"neg_zero\": -0, \"int_float\": 1.0, \"e20\": 1e20, \"e21\": 1e21, \"e_neg6\": 1e-6, \"e_neg7\": 1e-7, \"max_safe\": 9007199254740991, \"min_safe\": -9007199254740991, \"slash\": \"a\\/b\"}",
+      "expected_canonical": "{\"e20\":100000000000000000000,\"e21\":1e+21,\"e_neg6\":0.000001,\"e_neg7\":1e-7,\"int_float\":1,\"max_safe\":9007199254740991,\"min_safe\":-9007199254740991,\"neg_zero\":0,\"slash\":\"a/b\"}"
+    },
+    {
+      "name": "nested_arrays_and_primitives",
+      "raw_json": "{\"b\":[true,false,null,{\"d\":2,\"c\":1}],\"a\":\"line\\n\\t\\u0001\\u001f\"}",
+      "expected_canonical": "{\"a\":\"line\\n\\t\\u0001\\u001f\",\"b\":[true,false,null,{\"c\":1,\"d\":2}]}"
+    }
+  ],
+  "invalid_cases": [
+    {
+      "name": "duplicate_key_top_level",
+      "raw_json": "{\"a\":1,\"a\":2}",
+      "expected_error_contains": "duplicate"
+    },
+    {
+      "name": "duplicate_key_unicode_escape_alias",
+      "raw_json": "{\"a\":1,\"\\u0061\":2}",
+      "expected_error_contains": "duplicate"
+    },
+    {
+      "name": "duplicate_key_nested_object",
+      "raw_json": "{\"outer\":{\"k\":1,\"k\":2}}",
+      "expected_error_contains": "duplicate"
+    },
+    {
+      "name": "unsafe_integer_2_pow_53",
+      "raw_json": "{\"id\":9007199254740992}",
+      "expected_error_contains": "unsafe integer"
+    },
+    {
+      "name": "unsafe_integer_2_pow_53_plus_1",
+      "raw_json": "{\"id\":9007199254740993}",
+      "expected_error_contains": "unsafe integer"
+    },
+    {
+      "name": "unsafe_negative_integer",
+      "raw_json": "{\"id\":-9007199254740992}",
+      "expected_error_contains": "unsafe integer"
+    },
+    {
+      "name": "lone_high_surrogate",
+      "raw_json": "{\"s\":\"\\ud800\"}",
+      "expected_error_contains": "surrogate"
+    },
+    {
+      "name": "lone_low_surrogate",
+      "raw_json": "{\"s\":\"\\udc00\"}",
+      "expected_error_contains": "surrogate"
+    },
+    {
+      "name": "trailing_garbage",
+      "raw_json": "{\"a\":1} trailing",
+      "expected_error_contains": "trailing"
+    }
+  ]
+}
