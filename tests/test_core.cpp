@@ -492,7 +492,15 @@ private slots:
             QVERIFY(nnpProv.verified);
             QCOMPARE(nnpProv.authChannel, PeerAuthChannel::KernelUnixPeer);
             QVERIFY(nnpProv.noNewPrivs);
-            QCOMPARE(nnpProv.seccompMode, 0);
+            const PeerProvenance selfProv = PeerProvenance::inspectPid(
+                static_cast<int64_t>(::getpid()),
+                static_cast<uint32_t>(::geteuid()),
+                -1,
+                0,
+                false,
+                {}
+            );
+            QCOMPARE(nnpProv.seccompMode, selfProv.seccompMode);
             QVERIFY(!nnpProv.isSandboxProcess);
         }
 
@@ -854,10 +862,26 @@ private slots:
         QCOMPARE(childSid, childPid);
 
         // Non-blocking SIGTERM -> SIGKILL escalation kills both leader (which ignores SIGTERM) AND grandchild!
+        auto isDeadOrZombie = [](pid_t pid) -> bool {
+            if (::kill(pid, 0) != 0) {
+                return errno == ESRCH;
+            }
+            QFile statFile(QStringLiteral("/proc/%1/stat").arg(static_cast<qint64>(pid)));
+            if (!statFile.open(QIODevice::ReadOnly)) {
+                return true;
+            }
+            const QByteArray raw = statFile.readAll();
+            const qsizetype rparen = raw.lastIndexOf(')');
+            if (rparen < 0 || rparen + 2 >= raw.size()) {
+                return false;
+            }
+            const char state = raw.at(rparen + 2);
+            return state == 'Z' || state == 'X';
+        };
         QVERIFY(guard.terminateGroupGracefully(&proc, 120));
         QTRY_COMPARE_WITH_TIMEOUT(proc.state(), QProcess::NotRunning, 3000);
         QTRY_VERIFY_WITH_TIMEOUT(
-            ::kill(static_cast<pid_t>(grandchildPid), 0) != 0 && errno == ESRCH,
+            isDeadOrZombie(static_cast<pid_t>(grandchildPid)),
             3000
         );
 
