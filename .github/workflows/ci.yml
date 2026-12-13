@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: MIT
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build, vectors, QML lint, and test (Arch Linux Qt 6)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build, SQLCipher, and Qt 6 dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git base-devel cmake ninja pkgconf dbus openssl sqlcipher \
+            qt6-base qt6-declarative python python-cryptography
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up unprivileged test user
+        run: |
+          useradd -m tester
+          chown -R tester .
+
+      - name: Configure and build (Release, SQLCipher required)
+        run: |
+          su tester -c 'cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF && cmake --build build -j"$(nproc)"'
+
+      - name: Run CTest suite
+        run: |
+          su tester -c 'dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
+
+      - name: Verify cryptographic test vectors
+        run: |
+          su tester -c 'python3 spec/vectors/verify_vectors.py'
+
+      - name: Lint Omarchy.UI QML module
+        run: |
+          su tester -c 'cmake --build build --target omarchy_kit_ui_qml_qmllint'
+
+      - name: Verify ABI, headless daemon hygiene, and install layout
+        run: |
+          ldd ./build/omarchy-meshd | grep -q 'libsqlcipher\.so'
+          if ldd ./build/omarchy-meshd | grep -q 'libsqlite3\.so'; then
+            echo "ERROR: libsqlite3.so must not be linked alongside libsqlcipher.so"
+            exit 1
+          fi
+          if ldd ./build/omarchy-meshd | grep -q 'libQt6Gui\.so'; then
+            echo "ERROR: omarchy-meshd must not link Qt6Gui"
+            exit 1
+          fi
+          DESTDIR=/tmp/omarchy-kit-stage cmake --install build --prefix /usr
+          test -x /tmp/omarchy-kit-stage/usr/bin/omarchy-meshd
+          test -f /tmp/omarchy-kit-stage/usr/lib/systemd/user/omarchy-meshd.service
+          test -f /tmp/omarchy-kit-stage/usr/lib/systemd/user/omarchy-meshd.socket
+          test -f /tmp/omarchy-kit-stage/usr/lib/cmake/OmarchyKit/OmarchyKitConfig.cmake
