@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.24)
 project(OmarchyKit VERSION 0.1.0 LANGUAGES CXX)
 
@@ -15,17 +16,49 @@ endif()
 option(OMARCHYKIT_BUILD_TESTS "Build OmarchyKit unit test suites" ${PROJECT_IS_TOP_LEVEL})
 option(OMARCHYKIT_BUILD_DBUS "Build OmarchyKit::Dbus target" ON)
 option(OMARCHYKIT_BUILD_CRYPTO "Build OmarchyKit::Crypto target" ON)
+option(OMARCHYKIT_BUILD_AGENT_MESH "Build OmarchyKit::AgentMesh target" ON)
+option(OMARCHYKIT_BUILD_MESHD "Build omarchy-meshd headless mesh broker" ON)
+option(OMARCHYKIT_BUILD_PLATFORM_GUI "Build OmarchyKit::PlatformGui target" ON)
+option(OMARCHYKIT_BUILD_UI "Build OmarchyKit::UI QML module target" ON)
+option(OMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK "Allow vanilla SQLite3 for standard contexts when SQLCipher is not installed" ON)
 option(OMARCHYKIT_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network)
-if(OMARCHYKIT_BUILD_DBUS)
+if(OMARCHYKIT_BUILD_DBUS OR OMARCHYKIT_BUILD_AGENT_MESH OR OMARCHYKIT_BUILD_PLATFORM_GUI)
+    set(OMARCHYKIT_BUILD_DBUS ON)
     find_package(Qt6 6.8 REQUIRED COMPONENTS DBus)
 endif()
-if(OMARCHYKIT_BUILD_CRYPTO)
+if(OMARCHYKIT_BUILD_CRYPTO OR OMARCHYKIT_BUILD_AGENT_MESH)
+    set(OMARCHYKIT_BUILD_CRYPTO ON)
     find_package(OpenSSL 3.5 REQUIRED)
+endif()
+
+set(OMARCHYKIT_HAS_SQLCIPHER 0)
+if(OMARCHYKIT_BUILD_AGENT_MESH)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(SQLCIPHER IMPORTED_TARGET sqlcipher)
+        if(TARGET PkgConfig::SQLCIPHER)
+            set(OMARCHYKIT_HAS_SQLCIPHER 1)
+        endif()
+    endif()
+    if(NOT OMARCHYKIT_HAS_SQLCIPHER)
+        if(OMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK)
+            find_package(SQLite3 REQUIRED)
+        else()
+            message(FATAL_ERROR "sqlcipher not found and OMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK is OFF")
+        endif()
+    endif()
+endif()
+
+if(OMARCHYKIT_BUILD_UI)
+    set(OMARCHYKIT_BUILD_PLATFORM_GUI ON)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Gui Qml Quick QuickControls2)
+elseif(OMARCHYKIT_BUILD_PLATFORM_GUI)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Gui Quick)
 endif()
 
 set(OMARCHYKIT_WARN_FLAGS -Wall -Wextra -Wpedantic -Wnon-virtual-dtor)
@@ -163,6 +196,195 @@ if(OMARCHYKIT_BUILD_CRYPTO)
 endif()
 
 # ----------------------------------------------------------------------------
+# OmarchyKit::AgentMesh (Core + Dbus + Crypto + SQLCipher/SQLite3; ZERO Qt6::Gui)
+# ----------------------------------------------------------------------------
+if(OMARCHYKIT_BUILD_AGENT_MESH)
+    add_library(omarchy_kit_agent_mesh STATIC
+        include/omarchy_kit/agent_mesh.hpp
+        include/omarchy_kit/agent_mesh/acp_client.hpp
+        include/omarchy_kit/agent_mesh/acp_server.hpp
+        include/omarchy_kit/agent_mesh/action_gate.hpp
+        include/omarchy_kit/agent_mesh/agents_dir_projection.hpp
+        include/omarchy_kit/agent_mesh/consent_store.hpp
+        include/omarchy_kit/agent_mesh/headless_cli_client.hpp
+        include/omarchy_kit/agent_mesh/mcp_server.hpp
+        include/omarchy_kit/agent_mesh/mesh_client.hpp
+        include/omarchy_kit/agent_mesh/mesh_daemon.hpp
+        include/omarchy_kit/agent_mesh/omarchy_host_probe.hpp
+        include/omarchy_kit/agent_mesh/peer_admission_policy.hpp
+        include/omarchy_kit/agent_mesh/privacy_shield_lock.hpp
+        include/omarchy_kit/agent_mesh/runtime_grant_store.hpp
+        include/omarchy_kit/agent_mesh/sqlite_store.hpp
+        src/agent_mesh/acp_client.cpp
+        src/agent_mesh/acp_server.cpp
+        src/agent_mesh/action_gate.cpp
+        src/agent_mesh/agents_dir_projection.cpp
+        src/agent_mesh/consent_store.cpp
+        src/agent_mesh/headless_cli_client.cpp
+        src/agent_mesh/mcp_server.cpp
+        src/agent_mesh/mesh_client.cpp
+        src/agent_mesh/mesh_daemon.cpp
+        src/agent_mesh/omarchy_host_probe.cpp
+        src/agent_mesh/peer_admission_policy.cpp
+        src/agent_mesh/privacy_shield_lock.cpp
+        src/agent_mesh/runtime_grant_store.cpp
+        src/agent_mesh/sqlite_store.cpp
+    )
+    add_library(OmarchyKit::AgentMesh ALIAS omarchy_kit_agent_mesh)
+    set_target_properties(omarchy_kit_agent_mesh PROPERTIES EXPORT_NAME AgentMesh)
+    target_include_directories(omarchy_kit_agent_mesh
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    )
+    target_compile_definitions(omarchy_kit_agent_mesh
+        PUBLIC
+            OMARCHYKIT_HAS_SQLCIPHER=${OMARCHYKIT_HAS_SQLCIPHER}
+    )
+    target_link_libraries(omarchy_kit_agent_mesh
+        PUBLIC
+            OmarchyKit::Core
+            OmarchyKit::Dbus
+            OmarchyKit::Crypto
+    )
+    if(OMARCHYKIT_HAS_SQLCIPHER)
+        target_link_libraries(omarchy_kit_agent_mesh PRIVATE PkgConfig::SQLCIPHER)
+    else()
+        target_link_libraries(omarchy_kit_agent_mesh PRIVATE SQLite3::SQLite3)
+    endif()
+    omarchy_kit_apply_hardening(omarchy_kit_agent_mesh)
+    list(APPEND OMARCHYKIT_EXPORT_TARGETS omarchy_kit_agent_mesh)
+endif()
+
+# ----------------------------------------------------------------------------
+# omarchy-meshd (Headless Local Mesh Broker Executable; ZERO Qt6::Gui)
+# ----------------------------------------------------------------------------
+if(OMARCHYKIT_BUILD_MESHD)
+    if(NOT OMARCHYKIT_BUILD_AGENT_MESH)
+        message(FATAL_ERROR "OMARCHYKIT_BUILD_MESHD requires OMARCHYKIT_BUILD_AGENT_MESH=ON")
+    endif()
+    add_executable(omarchy-meshd src/meshd/main.cpp)
+    target_link_libraries(omarchy-meshd PRIVATE OmarchyKit::AgentMesh)
+    omarchy_kit_apply_hardening(omarchy-meshd)
+    install(TARGETS omarchy-meshd RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
+# ----------------------------------------------------------------------------
+# OmarchyKit::PlatformGui (Core + Dbus + Qt6::Gui + Qt6::Quick)
+# ----------------------------------------------------------------------------
+if(OMARCHYKIT_BUILD_PLATFORM_GUI)
+    add_library(omarchy_kit_platform_gui STATIC
+        include/omarchy_kit/platform_gui.hpp
+        include/omarchy_kit/platform_gui/desktop_window_controller.hpp
+        include/omarchy_kit/platform_gui/idle_inhibitor.hpp
+        include/omarchy_kit/platform_gui/mpris_service.hpp
+        include/omarchy_kit/platform_gui/theme.hpp
+        include/omarchy_kit/platform_gui/translator.hpp
+        src/platform_gui/desktop_window_controller.cpp
+        src/platform_gui/idle_inhibitor.cpp
+        src/platform_gui/mpris_service.cpp
+        src/platform_gui/theme.cpp
+        src/platform_gui/translator.cpp
+    )
+    add_library(OmarchyKit::PlatformGui ALIAS omarchy_kit_platform_gui)
+    set_target_properties(omarchy_kit_platform_gui PROPERTIES EXPORT_NAME PlatformGui)
+    target_include_directories(omarchy_kit_platform_gui
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    )
+    target_link_libraries(omarchy_kit_platform_gui
+        PUBLIC
+            OmarchyKit::Core
+            OmarchyKit::Dbus
+            Qt6::Gui
+            Qt6::Quick
+    )
+    omarchy_kit_apply_hardening(omarchy_kit_platform_gui)
+    list(APPEND OMARCHYKIT_EXPORT_TARGETS omarchy_kit_platform_gui)
+endif()
+
+# ----------------------------------------------------------------------------
+# OmarchyKit::UI (STATIC QML Module URI Omarchy.UI VERSION 1.0)
+# ----------------------------------------------------------------------------
+if(OMARCHYKIT_BUILD_UI)
+    set(OMARCHYKIT_UI_QML_FILES
+        src/ui/qml/Tokens.qml
+        src/ui/qml/Sanitize.js
+        src/ui/qml/CornerFlowController.qml
+        src/ui/qml/GlassPanel.qml
+        src/ui/qml/Keycap.qml
+        src/ui/qml/PillBadge.qml
+        src/ui/qml/ActionButton.qml
+        src/ui/qml/IconButton.qml
+        src/ui/qml/DragHandle.qml
+        src/ui/qml/TouchpadWheelAccumulator.qml
+        src/ui/qml/ExceptionGateSheet.qml
+        src/ui/qml/InlineElicitation.qml
+    )
+    set_source_files_properties(src/ui/qml/Tokens.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+    foreach(_qml_file IN LISTS OMARCHYKIT_UI_QML_FILES)
+        get_filename_component(_qml_name "${_qml_file}" NAME)
+        set_source_files_properties("${_qml_file}" PROPERTIES QT_RESOURCE_ALIAS "${_qml_name}")
+    endforeach()
+
+    set(omarchykit_ui_targets "")
+    qt_add_qml_module(omarchy_kit_ui_qml
+        STATIC
+        URI Omarchy.UI
+        VERSION 1.0
+        RESOURCE_PREFIX /qt/qml
+        OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/qml/Omarchy/UI"
+        OUTPUT_TARGETS omarchykit_ui_targets
+        SOURCES
+            include/omarchy_kit/ui.hpp
+            include/omarchy_kit/ui/fractal_backdrop.hpp
+            include/omarchy_kit/ui/waving_flag.hpp
+            src/ui/fractal_backdrop.cpp
+            src/ui/waving_flag.cpp
+        QML_FILES
+            ${OMARCHYKIT_UI_QML_FILES}
+    )
+    target_include_directories(omarchy_kit_ui_qml
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include/omarchy_kit/ui
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    )
+    target_link_libraries(omarchy_kit_ui_qml
+        PUBLIC
+            OmarchyKit::PlatformGui
+            Qt6::Qml
+            Qt6::Quick
+            Qt6::QuickControls2
+    )
+    omarchy_kit_apply_hardening(omarchy_kit_ui_qml)
+
+    add_library(omarchy_kit_ui INTERFACE)
+    add_library(OmarchyKit::UI ALIAS omarchy_kit_ui)
+    set_target_properties(omarchy_kit_ui PROPERTIES EXPORT_NAME UI)
+    target_include_directories(omarchy_kit_ui
+        INTERFACE
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    )
+    target_link_libraries(omarchy_kit_ui
+        INTERFACE
+            omarchy_kit_ui_qml
+            omarchy_kit_ui_qmlplugin
+    )
+
+    list(APPEND OMARCHYKIT_EXPORT_TARGETS
+        omarchy_kit_ui_qml
+        omarchy_kit_ui_qmlplugin
+        ${omarchykit_ui_targets}
+        omarchy_kit_ui
+    )
+    list(REMOVE_DUPLICATES OMARCHYKIT_EXPORT_TARGETS)
+endif()
+
+# ----------------------------------------------------------------------------
 # Install & CMake Package Config
 # ----------------------------------------------------------------------------
 install(TARGETS ${OMARCHYKIT_EXPORT_TARGETS}
@@ -170,6 +392,7 @@ install(TARGETS ${OMARCHYKIT_EXPORT_TARGETS}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    OBJECTS DESTINATION ${CMAKE_INSTALL_LIBDIR}/omarchy-kit/objects
 )
 install(DIRECTORY include/omarchy_kit
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
@@ -233,5 +456,32 @@ if(OMARCHYKIT_BUILD_TESTS)
         omarchy_kit_add_test_exe(omarchy_kit_crypto_tests tests/test_crypto.cpp)
         target_link_libraries(omarchy_kit_crypto_tests PRIVATE OmarchyKit::Crypto Qt6::Test)
         add_test(NAME omarchy_kit_crypto_tests COMMAND omarchy_kit_crypto_tests)
+    endif()
+
+    if(OMARCHYKIT_BUILD_AGENT_MESH)
+        omarchy_kit_add_test_exe(omarchy_kit_agent_mesh_tests tests/test_agent_mesh.cpp)
+        target_link_libraries(omarchy_kit_agent_mesh_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
+        add_test(NAME omarchy_kit_agent_mesh_tests COMMAND omarchy_kit_agent_mesh_tests)
+    endif()
+
+    if(OMARCHYKIT_BUILD_MESHD)
+        omarchy_kit_add_test_exe(omarchy_kit_meshd_tests tests/test_meshd.cpp)
+        target_compile_definitions(omarchy_kit_meshd_tests
+            PRIVATE
+                OMARCHYKIT_MESHD_BIN="$<TARGET_FILE:omarchy-meshd>"
+        )
+        target_link_libraries(omarchy_kit_meshd_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
+        add_test(NAME omarchy_kit_meshd_tests COMMAND omarchy_kit_meshd_tests)
+    endif()
+
+    if(OMARCHYKIT_BUILD_PLATFORM_GUI)
+        omarchy_kit_add_test_exe(omarchy_kit_platform_gui_tests tests/test_platform_gui.cpp)
+        target_link_libraries(omarchy_kit_platform_gui_tests PRIVATE OmarchyKit::PlatformGui Qt6::Test)
+        if(OMARCHYKIT_BUILD_UI)
+            target_link_libraries(omarchy_kit_platform_gui_tests PRIVATE OmarchyKit::UI)
+            target_compile_definitions(omarchy_kit_platform_gui_tests PRIVATE OMARCHYKIT_HAS_UI=1)
+        endif()
+        add_test(NAME omarchy_kit_platform_gui_tests COMMAND omarchy_kit_platform_gui_tests)
+        set_tests_properties(omarchy_kit_platform_gui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_IM_MODULE=none")
     endif()
 endif()

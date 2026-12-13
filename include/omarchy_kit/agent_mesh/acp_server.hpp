@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+
+#include <functional>
+
+class QIODevice;
+
+namespace OmarchyKit::AgentMesh {
+
+struct AcpSessionState {
+    QString sessionId;
+    QString cwd;
+    QString mode = QStringLiteral("default");
+    QString modelId = QStringLiteral("default");
+    QHash<QString, QString> configOptions;
+    QJsonArray mcpServers;
+    int protocolVersion = 2;
+};
+
+struct AcpServerInfo {
+    QString name = QStringLiteral("omarchy-acp-agent");
+    QString version = QStringLiteral("0.1.0");
+    QString title = QStringLiteral("Omarchy ACP Agent");
+    QStringList supportedModes{QStringLiteral("default"), QStringLiteral("plan"), QStringLiteral("auto")};
+    QStringList availableModels{QStringLiteral("default")};
+};
+
+// Bidirectional JSON-RPC 2.0 ACP v1/v2 Server.
+// Supports `initialize`, `session/new`, `session/prompt`, `session/set_mode`,
+// `session/set_config_option`, `session/set_model`, `session/cancel`, plus
+// server->client `session/update` notifications and `session/request_permission`.
+class AcpServer : public QObject {
+    Q_OBJECT
+
+public:
+    using ChunkEmitter = std::function<void(const QString &textChunk)>;
+    using PermissionRequester = std::function<void(
+        const QJsonObject &toolCall,
+        const QJsonArray &options,
+        std::function<void(bool granted, const QString &optionId)> callback
+    )>;
+    using PromptHandler = std::function<void(
+        const AcpSessionState &session,
+        const QJsonArray &promptBlocks,
+        const ChunkEmitter &emitChunk,
+        const PermissionRequester &requestPermission,
+        std::function<void(bool ok, const QString &stopReasonOrError)> finish
+    )>;
+    using OutboundSender = std::function<void(const QJsonObject &msg)>;
+
+    explicit AcpServer(const AcpServerInfo &info = {}, QObject *parent = nullptr);
+    ~AcpServer() override;
+
+    void setPromptHandler(PromptHandler handler);
+    void setOutboundSender(OutboundSender sender);
+    void attachIoDevices(QIODevice *inputDevice, QIODevice *outputDevice);
+
+    std::optional<AcpSessionState> session(const QString &sessionId) const;
+    int negotiatedProtocolVersion() const { return negotiatedProtocolVersion_; }
+
+    // Feed a raw JSON-RPC 2.0 line or parsed object.
+    void feedLine(const QByteArray &jsonLine);
+    void handleMessage(const QJsonObject &msg);
+
+    // Server -> Client helpers
+    void sendSessionUpdate(const QString &sessionId, const QString &kind, const QJsonObject &fields);
+    void requestPermission(
+        const QString &sessionId,
+        const QJsonObject &toolCall,
+        const QJsonArray &options,
+        std::function<void(bool granted, const QString &optionId)> callback
+    );
+
+signals:
+    void outboundJson(const QJsonObject &msg);
+    void sessionCreated(const QString &sessionId);
+    void sessionModeChanged(const QString &sessionId, const QString &modeId);
+    void sessionConfigChanged(const QString &sessionId, const QString &configId, const QString &value);
+
+private:
+    void sendJson(const QJsonObject &obj);
+    void sendResult(const QJsonValue &id, const QJsonValue &result);
+    void sendError(const QJsonValue &id, int code, const QString &message);
+    void handleInitialize(const QJsonValue &id, const QJsonObject &params);
+    void handleSessionNew(const QJsonValue &id, const QJsonObject &params);
+    void handleSessionPrompt(const QJsonValue &id, const QJsonObject &params);
+    void handleSessionSetMode(const QJsonValue &id, const QJsonObject &params);
+    void handleSessionSetConfigOption(const QJsonValue &id, const QJsonObject &params);
+    void handleSessionSetModel(const QJsonValue &id, const QJsonObject &params);
+    void handleSessionCancel(const QJsonValue &id, const QJsonObject &params);
+
+    AcpServerInfo info_;
+    PromptHandler promptHandler_;
+    OutboundSender outboundSender_;
+    QIODevice *inputDevice_ = nullptr;
+    QIODevice *outputDevice_ = nullptr;
+    QByteArray readBuf_;
+    int negotiatedProtocolVersion_ = 2;
+    int nextOutboundId_ = 1;
+    QHash<QString, AcpSessionState> sessions_;
+    QHash<int, std::function<void(bool ok, const QJsonValue &result)>> pendingClientCalls_;
+};
+
+} // namespace OmarchyKit::AgentMesh

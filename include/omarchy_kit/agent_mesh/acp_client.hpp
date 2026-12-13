@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "omarchy_kit/core/app_identity.hpp"
+
+#include <QHash>
+#include <QJsonObject>
+#include <QObject>
+#include <QProcess>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+
+#include <functional>
+
+namespace OmarchyKit::AgentMesh {
+
+// Bidirectional JSON-RPC 2.0 ACP v1/v2 client with strict toolPrefix + kDeniedTools
+// permission allowlist (ported cleanly from omarchy-rocks).
+class AcpClient : public QObject {
+    Q_OBJECT
+
+public:
+    using OutboundSender = std::function<void(const QJsonObject &msg)>;
+
+    explicit AcpClient(
+        const Core::AppIdentity &identity = {},
+        const QString &toolPrefix = {},
+        const QStringList &legacyServerNames = {},
+        QObject *parent = nullptr
+    );
+    ~AcpClient() override;
+
+    bool isConnected() const { return connected_; }
+    int protocolVersion() const { return protocolVersion_; }
+    QString sessionId() const { return sessionId_; }
+    QString activeHarness() const { return activeHarness_; }
+    QString agentName() const { return agentName_; }
+    QString agentVersion() const { return agentVersion_; }
+    QString tierName() const { return tierName_; }
+    QString modelId() const { return modelId_; }
+    QString activeMode() const { return modeId_; }
+    QVariantList availableModels() const { return availableModels_; }
+
+    // Connect over an external process (`<harness> acp`).
+    void connectAsync(
+        const QString &harness,
+        const QString &workspaceDir,
+        const QString &selfExePath,
+        const QString &liveOrigin,
+        const QString &bearerToken,
+        bool mcpAlreadyRegistered,
+        const QString &preferredModel = {},
+        bool mockMode = false
+    );
+
+    // Connect over an in-memory/custom JSON-RPC transport (for AcpServer or Unix sockets).
+    void connectTransport(
+        OutboundSender sender,
+        const QString &workspaceDir = QStringLiteral("."),
+        int preferredProtocolVersion = 2
+    );
+
+    void feedMessage(const QJsonObject &msg);
+
+    void setModel(const QString &modelId);
+    void setMode(const QString &modeId);
+    void setConfigOption(const QString &configId, const QString &value);
+    void disconnectClient();
+    void sendPrompt(const QString &systemContext, const QString &userMessage);
+
+    // Strict security boundary helper: denies kDeniedTools (run_command, bash, shell, exec,
+    // terminal, write_file, edit_file, delete_file, patch_file), restricts direct/namespaced
+    // tools & call_mcp_tool wrappers to toolPrefix + allowed server names, and anchors read_file
+    // exclusively to canonical MCP schema roots.
+    static bool isPermittedToolCall(
+        const QJsonObject &toolCall,
+        const QString &toolPrefix,
+        const QString &mcpServerName,
+        const QStringList &legacyServerNames = {}
+    );
+
+    static const QStringList &deniedToolNames();
+
+signals:
+    void connectedChanged();
+    void chunkReceived(const QString &delta);
+    void toolCallStarted(const QString &toolTitle);
+    void promptCompleted(const QString &fullText);
+    void promptFailed(const QString &error);
+    void modeChanged(const QString &modeId);
+    void configOptionChanged(const QString &configId, const QString &value);
+
+private:
+    using RpcCallback = std::function<void(bool ok, const QJsonValue &result, const QString &error)>;
+
+    void sendRpc(const QString &method, const QJsonObject &params, RpcCallback cb, int timeoutMs = 20000);
+    void writeJsonObject(const QJsonObject &obj);
+    void handleStdout();
+    void handleMessage(const QJsonObject &msg);
+    void handleSessionUpdate(const QJsonObject &params);
+    void handlePermissionRequest(const QJsonValue &id, const QJsonObject &params);
+    void performInitialize(
+        const QString &workspaceDir,
+        const QString &selfExePath,
+        const QString &liveOrigin,
+        const QString &bearerToken,
+        bool mcpAlreadyRegistered,
+        const QString &preferredModel,
+        int preferredProtocolVersion
+    );
+
+    Core::AppIdentity identity_;
+    QString toolPrefix_;
+    QStringList legacyServerNames_;
+    QProcess *proc_ = nullptr;
+    OutboundSender customSender_;
+    QByteArray readBuf_;
+    int nextId_ = 1;
+    QHash<int, RpcCallback> pending_;
+    bool connected_ = false;
+    bool mockMode_ = false;
+    int protocolVersion_ = 2;
+    QString sessionId_;
+    QString activeHarness_;
+    QString agentName_;
+    QString agentVersion_;
+    QString tierName_;
+    QString modelId_;
+    QString modeId_ = QStringLiteral("default");
+    QVariantList availableModels_;
+    QString accumulatedText_;
+};
+
+} // namespace OmarchyKit::AgentMesh

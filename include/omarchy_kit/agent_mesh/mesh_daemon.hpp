@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "omarchy_kit/agent_mesh/action_gate.hpp"
+#include "omarchy_kit/agent_mesh/agents_dir_projection.hpp"
+#include "omarchy_kit/agent_mesh/peer_admission_policy.hpp"
+#include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
+#include "omarchy_kit/agent_mesh/runtime_grant_store.hpp"
+#include "omarchy_kit/agent_mesh/sqlite_store.hpp"
+#include "omarchy_kit/core/health_v2.hpp"
+#include "omarchy_kit/core/unix_json_rpc_transport.hpp"
+#include "omarchy_kit/crypto/device_identity.hpp"
+
+#include <QObject>
+#include <QString>
+#include <QStringList>
+
+#include <map>
+#include <memory>
+
+namespace OmarchyKit::AgentMesh {
+
+struct MeshDaemonOptions {
+    QString socketPath; // Empty = $OMARCHY_MESH_SOCK or /run/user/$UID/omarchy/mesh.sock
+    QString dbPath;     // Empty = $XDG_STATE_HOME/omarchy-meshd/mesh.db
+    QString lockDir;    // Empty = /run/user/$UID/omarchy/privacy-shield.d
+    QString agentsDir;  // Empty = $XDG_CONFIG_HOME/omarchy/agents.d
+    QString identityDir;
+    QString activeContextId = QStringLiteral("personal");
+    Core::PrivacyTier activePrivacyTier = Core::PrivacyTier::Standard;
+    bool existenceHidden = false;
+    QString encryptionKeyHex;
+    QStringList extraTrustedUiBinaries;
+    bool requireTrustedUiForShieldDisable = false;
+};
+
+// Local-only headless mesh broker backing `omarchy-meshd`.
+// Supports systemd PosixListenFds activation (`mesh`) or standalone 0600 AF_UNIX socket,
+// PeerProvenance verification, PrivacyShieldLock toggling, privacy.status (matching
+// spec/vectors/privacy_status_rpc.json 1:1), mesh.send/poll/threads, grants.*,
+// ActionGate challenges, and HealthV2.
+class MeshDaemon : public QObject {
+    Q_OBJECT
+
+public:
+    explicit MeshDaemon(QObject *parent = nullptr);
+    ~MeshDaemon() override;
+
+    bool start(const MeshDaemonOptions &options, QString *errorOut = nullptr);
+    void stop();
+
+    bool isRunning() const;
+    QString socketPath() const;
+    QString lockDir() const { return options_.lockDir; }
+
+    SqliteStore &store() { return store_; }
+    RuntimeGrantStore &grants() { return *grantStore_; }
+    PeerAdmissionPolicyStore &admissionPolicies() { return *admissionStore_; }
+    ActionGate &actionGate() { return *actionGate_; }
+
+    Core::HealthV2Report healthReport() const;
+    QJsonObject dispatchRpc(
+        const QString &method,
+        const QJsonValue &params,
+        const QJsonValue &id,
+        const Core::PeerProvenance &peer
+    );
+
+private:
+    QJsonObject handlePrivacyStatus(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handlePrivacyShieldEnable(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handlePrivacyShieldDisable(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleMeshSend(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleMeshPoll(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleMeshAck(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleMeshThreads(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleGrantsMint(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleGrantsVerify(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleGrantsRevoke(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleGrantsList(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleGateChallenge(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleGateResolve(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleAgentsCard(const QJsonValue &id);
+
+    MeshDaemonOptions options_;
+    QString bootId_;
+    SqliteStore store_;
+    std::unique_ptr<Crypto::DeviceIdentity> deviceIdentity_;
+    std::unique_ptr<Crypto::ReceiptSigner> signer_;
+    std::unique_ptr<RuntimeGrantStore> grantStore_;
+    std::unique_ptr<PeerAdmissionPolicyStore> admissionStore_;
+    std::unique_ptr<ActionGate> actionGate_;
+    std::unique_ptr<Core::UnixJsonRpcServer> rpcServer_;
+    std::map<QString, std::unique_ptr<PrivacyShieldLock>> heldLocks_;
+    bool running_ = false;
+};
+
+} // namespace OmarchyKit::AgentMesh

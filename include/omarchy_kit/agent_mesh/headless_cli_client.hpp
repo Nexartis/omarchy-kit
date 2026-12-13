@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "omarchy_kit/core/app_identity.hpp"
+
+#include <QObject>
+#include <QProcess>
+#include <QString>
+#include <QStringList>
+#include <QTimer>
+
+namespace OmarchyKit::AgentMesh {
+
+class HeadlessCliClient : public QObject {
+    Q_OBJECT
+
+public:
+    struct CommandSpec {
+        QString program;
+        QStringList args;
+        bool valid = false;
+    };
+
+    explicit HeadlessCliClient(
+        const Core::AppIdentity &identity = {},
+        const QString &mcpServerName = {},
+        const QString &toolPrefix = {},
+        QObject *parent = nullptr
+    );
+    ~HeadlessCliClient() override;
+
+    bool isBusy() const { return proc_ != nullptr; }
+    void cancel();
+    void runPrompt(
+        const QString &harnessId,
+        const QString &modelId,
+        const QString &workspaceDir,
+        const QString &selfExePath,
+        const QString &liveOrigin,
+        const QString &bearerToken,
+        const QString &systemContext,
+        const QString &userMessage
+    );
+
+    static CommandSpec buildCommandSpec(
+        const QString &harnessId,
+        const QString &modelId,
+        const QString &mcpConfigPath,
+        const QString &systemContext,
+        const QString &userMessage,
+        const Core::AppIdentity &identity = {},
+        const QString &mcpServerName = {},
+        const QString &toolPrefix = {}
+    );
+
+signals:
+    void completed(const QString &fullText);
+    void failed(const QString &error);
+
+private:
+    QString writeTempMcpConfig(
+        const QString &workspaceDir,
+        const QString &selfExePath,
+        const QString &liveOrigin,
+        const QString &bearerToken
+    ) const;
+
+    Core::AppIdentity identity_;
+    QString mcpServerName_;
+    QString toolPrefix_;
+    QProcess *proc_ = nullptr;
+    QTimer timeout_;
+};
+
+} // namespace OmarchyKit::AgentMesh
