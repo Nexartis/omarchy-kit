@@ -294,7 +294,7 @@ QString MeshDaemon::socketPath() const {
 Core::HealthV2Report MeshDaemon::healthReport() const {
     Core::HealthV2Report rep;
     rep.service = QStringLiteral("omarchy-meshd");
-    rep.version = QStringLiteral("0.2.0");
+    rep.version = QStringLiteral("0.2.1");
     rep.bootId = bootId_;
     rep.epoch = 1;
     rep.activeContextId = options_.activeContextId;
@@ -346,7 +346,8 @@ QJsonObject MeshDaemon::dispatchRpc(
     const bool isThreadCreate = (method == QLatin1String("mesh.threads"))
         && (p.value(QStringLiteral("action")).toString(QStringLiteral("list")).trimmed().toLower() == QLatin1String("create"));
     const bool isPrivilegedStateOrInboxMethod =
-        (method == QLatin1String("privacy.shield.disable"))
+        (method == QLatin1String("privacy.shield.enable"))
+        || (method == QLatin1String("privacy.shield.disable"))
         || (method == QLatin1String("grants.mint"))
         || (method == QLatin1String("grants.revoke"))
         || (method == QLatin1String("mesh.send"))
@@ -418,7 +419,12 @@ QJsonObject MeshDaemon::dispatchRpc(
         return handleAgentsCard(id);
     }
     if (method == QLatin1String("health") || method == QLatin1String("health.v2")) {
-        return Core::makeJsonRpcResult(id, healthReport().toJson());
+        QJsonObject reportJson = healthReport().toJson();
+        if (!peer.isTrustedUiScope) {
+            reportJson.remove(QStringLiteral("active_context_id"));
+            reportJson.insert(QStringLiteral("redacted"), true);
+        }
+        return Core::makeJsonRpcResult(id, reportJson);
     }
 
     return Core::makeJsonRpcError(id, Core::kJsonRpcMethodNotFound, QStringLiteral("Method not found: ") + method);
@@ -509,6 +515,13 @@ QJsonObject MeshDaemon::handlePrivacyShieldEnable(
     const QJsonObject &params,
     const Core::PeerProvenance &peer
 ) {
+    if (peer.isSandboxProcess || peer.isBrowserOrigin) {
+        return Core::makeJsonRpcError(
+            id,
+            Core::kJsonRpcAccessDenied,
+            QStringLiteral("sandboxed or browser peer denied access to privacy.shield.enable")
+        );
+    }
     QString shieldId = params.value(QStringLiteral("shield_id")).toString().trimmed();
     if (shieldId.isEmpty()) {
         shieldId = QStringLiteral("omarchy-meshd");
@@ -578,7 +591,11 @@ QJsonObject MeshDaemon::handlePrivacyShieldEnable(
         detail,
         signer_.get()
     );
-    return Core::makeJsonRpcResult(id, QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("lock"), info.toJson()}});
+    QJsonObject lockJson = info.toJson();
+    if (!peer.isTrustedUiScope) {
+        lockJson.remove(QStringLiteral("context_id"));
+    }
+    return Core::makeJsonRpcResult(id, QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("lock"), lockJson}});
 }
 
 QJsonObject MeshDaemon::handlePrivacyShieldDisable(

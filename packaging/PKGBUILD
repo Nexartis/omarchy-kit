@@ -2,7 +2,7 @@
 # Maintainer: Tony Rose <174962249+tony-nexartis@users.noreply.github.com>
 
 pkgname=omarchy-kit
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc='MIT-licensed C++20 / Qt 6 SDK, Omarchy.UI QML module, and headless local mesh broker for Omarchy Linux'
 arch=('x86_64' 'aarch64')

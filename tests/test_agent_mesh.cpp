@@ -17,8 +17,11 @@
 #include <QTemporaryDir>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 #include <sys/stat.h>
@@ -1910,7 +1913,7 @@ private slots:
         QVERIFY2(verifyAgentCard(combined, signer.ed25519PubkeyB64(), mlPub, &cardErr), qPrintable(cardErr));
         QVERIFY(!combined.contains(QStringLiteral("url")));
         QVERIFY(!combined.contains(QStringLiteral("protocolVersion")));
-        QCOMPARE(combined.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.0"));
+        QCOMPARE(combined.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.1"));
         const QJsonObject combIface = combined.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject();
         QCOMPARE(
             combIface.value(QStringLiteral("url")).toString(),
@@ -1952,7 +1955,7 @@ private slots:
 
         AppIdentity id;
         id.appId = QStringLiteral("omarchy-mcp-2b");
-        id.version = QStringLiteral("0.2.0");
+        id.version = QStringLiteral("0.2.1");
         McpServer mcp(id, &store, &gate);
 
         mcp.registerTool(
@@ -3061,6 +3064,1077 @@ private slots:
                  }) {
                 QVERIFY2(!AcpAgentManifest::fromJson(makeManifest(badSock), &err).has_value(), qPrintable(badSock));
             }
+        }
+    }
+
+    void testV021SecurityAndProtocolHardening() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        // ====================================================================
+        // 1. [P0] AcpClient::isPermittedToolCall fail-closed hardening
+        // ====================================================================
+        {
+            struct EnvVarGuard {
+                QByteArray name;
+                bool hadValue = false;
+                QByteArray oldValue;
+                explicit EnvVarGuard(const char *n) : name(n) {
+                    hadValue = qEnvironmentVariableIsSet(n);
+                    if (hadValue) {
+                        oldValue = qgetenv(n);
+                    }
+                }
+                ~EnvVarGuard() {
+                    if (hadValue) {
+                        qputenv(name.constData(), oldValue);
+                    } else {
+                        qunsetenv(name.constData());
+                    }
+                }
+            };
+
+            EnvVarGuard gHome("HOME");
+            EnvVarGuard gCfg("XDG_CONFIG_HOME");
+            EnvVarGuard gData("XDG_DATA_HOME");
+            EnvVarGuard gCache("XDG_CACHE_HOME");
+
+            const QString fakeHome = tmp.path() + QStringLiteral("/acp_home");
+            QVERIFY(QDir().mkpath(fakeHome));
+            qputenv("HOME", QFile::encodeName(fakeHome));
+            qunsetenv("XDG_CONFIG_HOME");
+            qunsetenv("XDG_DATA_HOME");
+            qunsetenv("XDG_CACHE_HOME");
+
+            const QString agyRoot = fakeHome + QStringLiteral("/.gemini/antigravity-cli/mcp/omarchy-rocks");
+            const QString legacyRoot = fakeHome + QStringLiteral("/.gemini/mcp/omarchy-rocks");
+            const QString opencodeCfgRoot = fakeHome + QStringLiteral("/.config/opencode/mcp/omarchy-rocks");
+            const QString opencodeCacheRoot = fakeHome + QStringLiteral("/.cache/opencode/mcp/omarchy-rocks");
+            QVERIFY(QDir().mkpath(agyRoot + QStringLiteral("/sub")));
+            QVERIFY(QDir().mkpath(legacyRoot));
+            QVERIFY(QDir().mkpath(opencodeCfgRoot));
+            QVERIFY(QDir().mkpath(opencodeCacheRoot));
+
+            const QString validJson = agyRoot + QStringLiteral("/system_info.json");
+            const QString validInstr = agyRoot + QStringLiteral("/instructions.md");
+            const QString validNested = agyRoot + QStringLiteral("/sub/nested.json");
+            const QString validOpenCode = opencodeCfgRoot + QStringLiteral("/open_app.json");
+            const QString validCache = opencodeCacheRoot + QStringLiteral("/cache.json");
+            const QString validFuture = agyRoot + QStringLiteral("/future_tool.json");
+            QVERIFY(FsUtil::writeAtomicFile(validJson, QByteArrayLiteral("{}"), false));
+            QVERIFY(FsUtil::writeAtomicFile(validInstr, QByteArrayLiteral("# instructions"), false));
+            QVERIFY(FsUtil::writeAtomicFile(validNested, QByteArrayLiteral("{}"), false));
+            QVERIFY(FsUtil::writeAtomicFile(validOpenCode, QByteArrayLiteral("{}"), false));
+            QVERIFY(FsUtil::writeAtomicFile(validCache, QByteArrayLiteral("{}"), false));
+
+            const QString prefix = QStringLiteral("bezz_");
+            const QString srv = QStringLiteral("omarchy-rocks");
+
+            // Legitimate read_file schema paths
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}}}}, prefix, srv));
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("path"), validInstr}}}}, prefix, srv));
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("Path"), validNested}}}}, prefix, srv));
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validOpenCode}}}}, prefix, srv));
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validCache}}}}, prefix, srv));
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validFuture}}}}, prefix, srv));
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("kind"), QStringLiteral("read")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}, {QStringLiteral("StartLine"), 1}, {QStringLiteral("EndLine"), 40}}}, {QStringLiteral("locations"), QJsonArray{QJsonObject{{QStringLiteral("path"), validJson}, {QStringLiteral("line"), 1}}}}}, prefix, srv));
+
+            // Substring & sibling prefix collision bypasses blocked
+            const QString evilDir = tmp.path() + QStringLiteral("/evil/mcp/omarchy-rocks");
+            const QString evilSecret = evilDir + QStringLiteral("/secret.json");
+            const QString siblingDir = fakeHome + QStringLiteral("/.gemini/antigravity-cli/mcp/omarchy-rocks_evil");
+            const QString siblingJson = siblingDir + QStringLiteral("/secret.json");
+            QVERIFY(QDir().mkpath(evilDir));
+            QVERIFY(QDir().mkpath(siblingDir));
+            QVERIFY(FsUtil::writeAtomicFile(evilSecret, QByteArrayLiteral("{}"), false));
+            QVERIFY(FsUtil::writeAtomicFile(siblingJson, QByteArrayLiteral("{}"), false));
+            for (const QString &bad : {evilSecret, siblingJson, QStringLiteral("/tmp/evil/mcp/omarchy-rocks/secret.json"), QStringLiteral("/mcp/omarchy-rocks_evil/secret.json")}) {
+                QVERIFY2(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), bad}}}}, prefix, srv), qPrintable(bad));
+            }
+
+            // Dot-dot traversal blocked
+            for (const QString &trav : {
+                     agyRoot + QStringLiteral("/../../etc/passwd"),
+                     agyRoot + QStringLiteral("/../../etc/passwd.json"),
+                     agyRoot + QStringLiteral("/sub/../system_info.json"),
+                     QStringLiteral("/mcp/omarchy-rocks/../../etc/passwd.json"),
+                 }) {
+                QVERIFY2(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), trav}}}}, prefix, srv), qPrintable(trav));
+            }
+
+            // Symlink escapes (outside file, outside fake mcp dir, /etc/passwd, dangling, symlinked subdir, non-json target, symlink loop)
+            const QString outsideDir = tmp.path() + QStringLiteral("/outside_acp");
+            QVERIFY(QDir().mkpath(outsideDir));
+            const QString outsideJson = outsideDir + QStringLiteral("/secret.json");
+            QVERIFY(FsUtil::writeAtomicFile(outsideJson, QByteArrayLiteral("{}"), false));
+
+            const QString symOut = agyRoot + QStringLiteral("/escape.json");
+            const QString symFake = agyRoot + QStringLiteral("/fake_mcp.json");
+            const QString symPasswd = agyRoot + QStringLiteral("/passwd.json");
+            const QString symDangling = agyRoot + QStringLiteral("/dangling.json");
+            const QString symSubdir = agyRoot + QStringLiteral("/sym_sub");
+            const QString secretEnv = agyRoot + QStringLiteral("/secret.env");
+            const QString symExt = agyRoot + QStringLiteral("/masked.json");
+            const QString loopA = agyRoot + QStringLiteral("/loop_a.json");
+            const QString loopB = agyRoot + QStringLiteral("/loop_b.json");
+            QVERIFY(FsUtil::writeAtomicFile(secretEnv, QByteArrayLiteral("KEY=1"), false));
+            QCOMPARE(::symlink(QFile::encodeName(outsideJson).constData(), QFile::encodeName(symOut).constData()), 0);
+            QCOMPARE(::symlink(QFile::encodeName(evilSecret).constData(), QFile::encodeName(symFake).constData()), 0);
+            QCOMPARE(::symlink("/etc/passwd", QFile::encodeName(symPasswd).constData()), 0);
+            QCOMPARE(::symlink(QFile::encodeName(outsideDir + QStringLiteral("/nonexistent.json")).constData(), QFile::encodeName(symDangling).constData()), 0);
+            QCOMPARE(::symlink(QFile::encodeName(outsideDir).constData(), QFile::encodeName(symSubdir).constData()), 0);
+            QCOMPARE(::symlink(QFile::encodeName(secretEnv).constData(), QFile::encodeName(symExt).constData()), 0);
+            QCOMPARE(::symlink(QFile::encodeName(loopB).constData(), QFile::encodeName(loopA).constData()), 0);
+            QCOMPARE(::symlink(QFile::encodeName(loopA).constData(), QFile::encodeName(loopB).constData()), 0);
+
+            for (const QString &symTarget : {symOut, symFake, symPasswd, symDangling, symSubdir + QStringLiteral("/secret.json"), symExt, loopA}) {
+                QVERIFY2(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), symTarget}}}}, prefix, srv), qPrintable(symTarget));
+            }
+
+            // Directory & FIFO named *.json, bad extensions, trailing slash, whitespace, backslash, relative paths
+            const QString dirJson = agyRoot + QStringLiteral("/dir.json");
+            const QString fifoJson = agyRoot + QStringLiteral("/pipe.json");
+            QVERIFY(QDir().mkpath(dirJson));
+            QCOMPARE(::mkfifo(QFile::encodeName(fifoJson).constData(), 0600), 0);
+            for (const QString &badFile : {
+                     dirJson,
+                     fifoJson,
+                     agyRoot + QStringLiteral("/.json"),
+                     agyRoot + QStringLiteral("/.env"),
+                     agyRoot + QStringLiteral("/notes.md"),
+                     agyRoot + QStringLiteral("/instructions.md/"),
+                     agyRoot + QStringLiteral("/system_info.json\n"),
+                     QStringLiteral(" ") + validJson,
+                     QStringLiteral("mcp/omarchy-rocks/system_info.json"),
+                     agyRoot + QStringLiteral("\\..\\..\\etc\\passwd.json"),
+                 }) {
+                QVERIFY2(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), badFile}}}}, prefix, srv), qPrintable(badFile));
+            }
+
+            // Explicit `name` required — untrusted `title` fallback MUST NEVER be permitted!
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("title"), QStringLiteral("bezz_search")}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("title"), QStringLiteral("mcp__omarchy-rocks__bezz_tune")}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("title"), QStringLiteral("read_file")}, {QStringLiteral("kind"), QStringLiteral("read")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}}}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("   ")}, {QStringLiteral("title"), QStringLiteral("bezz_search")}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("   ")}, {QStringLiteral("title"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}}}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("Name"), QStringLiteral("bezz_search")}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), 123}}, prefix, srv));
+
+            // Dangerous `kind` rejected regardless of tool name
+            for (const QJsonValue &badKind : {QJsonValue(QStringLiteral("execute")), QJsonValue(QStringLiteral("edit")), QJsonValue(QStringLiteral("delete")), QJsonValue(QStringLiteral("move")), QJsonValue(QStringLiteral("EXECUTE")), QJsonValue(QStringLiteral("switch_mode")), QJsonValue(123)}) {
+                QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("bezz_search")}, {QStringLiteral("kind"), badKind}}, prefix, srv));
+                QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("mcp__omarchy-rocks__bezz_tune")}, {QStringLiteral("kind"), badKind}}, prefix, srv));
+                QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("kind"), badKind}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}}}}, prefix, srv));
+                QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("kind"), badKind}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}}}}, prefix, srv));
+            }
+            // Safe kind works for direct MCP tools; non-"other" fails on call_mcp_tool; non-"read"/"other" fails on read_file
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("bezz_search")}, {QStringLiteral("kind"), QStringLiteral("read")}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("kind"), QStringLiteral("read")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}}}}, prefix, srv));
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("kind"), QStringLiteral("other")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}}}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("kind"), QStringLiteral("search")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}}}}, prefix, srv));
+
+            // Denied tools & malformed direct MCP suffixes rejected
+            for (const QString &badName : {
+                     QStringLiteral("run_workflow"),
+                     QStringLiteral("invoke_subagent"),
+                     QStringLiteral("swarm"),
+                     QStringLiteral("bezz_"),
+                     QStringLiteral("mcp__omarchy-rocks__bezz_"),
+                     QStringLiteral("bezz_foo bar"),
+                     QStringLiteral("bezz_foo;rm"),
+                     QStringLiteral("bezz_-bad"),
+                     QStringLiteral("mcp__omarchy-rocks__bezz_-bad"),
+                 }) {
+                QVERIFY2(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), badName}}, prefix, srv), qPrintable(badName));
+            }
+
+            // All arg containers, duplicate case-variant keys, rawInput JSON string, and unknown keys
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}, {QStringLiteral("path"), QStringLiteral("/etc/passwd")}}}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}, {QStringLiteral("path"), validJson}}}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("Path"), validJson}}}, {QStringLiteral("rawInput"), QJsonObject{{QStringLiteral("Path"), evilSecret}}}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("Path"), validJson}}}, {QStringLiteral("rawInput"), QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("Path"), QStringLiteral("/etc/passwd")}}).toJson(QJsonDocument::Compact))}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("Path"), validJson}}}, {QStringLiteral("rawInput"), QStringLiteral("not-json")}}, prefix, srv));
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("Path"), validJson}}}, {QStringLiteral("rawInput"), QJsonArray{1, 2}}}, prefix, srv));
+            for (const QString &cont : {QStringLiteral("input"), QStringLiteral("params"), QStringLiteral("parameters"), QStringLiteral("toolInput"), QStringLiteral("RAW_INPUT_UNKNOWN")}) {
+                QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}}}, {cont, QJsonObject{{QStringLiteral("Path"), QStringLiteral("/etc/passwd")}}}}, prefix, srv));
+            }
+            // Stringified valid rawInput is accepted when valid, but duplicate keys fail closed
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("rawInput"), QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("Path"), validJson}}).toJson(QJsonDocument::Compact))}}, prefix, srv));
+            const QString dupRawInput = QStringLiteral("{\"Path\":\"") + validJson + QStringLiteral("\",\"Path\":\"/etc/passwd\"}");
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("rawInput"), dupRawInput}}, prefix, srv));
+
+            // Misconfigured toolPrefix ("read_", "call_") MUST NEVER bypass read_file / call_mcp_tool checks
+            QVERIFY(!AcpClient::isPermittedToolCall(
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), QStringLiteral("/etc/passwd")}}}},
+                QStringLiteral("read_"),
+                srv
+            ));
+            QVERIFY(!AcpClient::isPermittedToolCall(
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), QStringLiteral("evil")}, {QStringLiteral("ToolName"), QStringLiteral("call_status")}}}},
+                QStringLiteral("call_"),
+                srv
+            ));
+
+            // Extra/alias keys inside read_file args rejected
+            for (const QJsonObject &badArgs : {
+                     QJsonObject{{QStringLiteral("Path"), validJson}, {QStringLiteral("FILE_PATH"), QStringLiteral("/etc/passwd")}},
+                     QJsonObject{{QStringLiteral("Path"), validJson}, {QStringLiteral("uri"), QStringLiteral("file:///etc/passwd")}},
+                     QJsonObject{{QStringLiteral("Path"), validJson}, {QStringLiteral("target_file"), QStringLiteral("/etc/passwd")}},
+                     QJsonObject{{QStringLiteral("AbsolutePath"), validJson}},
+                     QJsonObject{{QStringLiteral("Path"), validJson}, {QStringLiteral("StartLine"), true}},
+                     QJsonObject{{QStringLiteral("Path"), validJson}, {QStringLiteral("StartLine"), 1.5}},
+                     QJsonObject{{QStringLiteral("Path"), validJson}, {QStringLiteral("StartLine"), QJsonObject{{QStringLiteral("path"), QStringLiteral("/etc/passwd")}}}},
+                 }) {
+                QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), badArgs}}, prefix, srv));
+            }
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}}}, {QStringLiteral("target_file"), QStringLiteral("/etc/passwd")}}, prefix, srv));
+
+            // Strict locations[] validation
+            for (const QJsonValue &badLocs : {
+                     QJsonValue(QJsonObject{{QStringLiteral("path"), validJson}}),
+                     QJsonValue(QJsonArray{QStringLiteral("/etc/passwd")}),
+                     QJsonValue(QJsonArray{QJsonObject{}}),
+                     QJsonValue(QJsonArray{QJsonObject{{QStringLiteral("line"), 1}}}),
+                     QJsonValue(QJsonArray{QJsonObject{{QStringLiteral("Path"), QStringLiteral("/etc/passwd")}}}),
+                     QJsonValue(QJsonArray{QJsonObject{{QStringLiteral("path"), validJson}, {QStringLiteral("Path"), QStringLiteral("/etc/passwd")}}}),
+                     QJsonValue(QJsonArray{QJsonObject{{QStringLiteral("path"), validJson}, {QStringLiteral("uri"), QStringLiteral("file:///etc/passwd")}}}),
+                     QJsonValue(QJsonArray{QJsonObject{{QStringLiteral("path"), validJson}, {QStringLiteral("extra"), QStringLiteral("x")}}}),
+                     QJsonValue(QJsonArray{QJsonObject{{QStringLiteral("path"), validJson}, {QStringLiteral("line"), true}}}),
+                 }) {
+                QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}}}, {QStringLiteral("locations"), badLocs}}, prefix, srv));
+            }
+
+            // call_mcp_tool container smuggling & nested server overrides rejected
+            QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}, {QStringLiteral("Arguments"), QJsonObject{{QStringLiteral("what"), QStringLiteral("radio")}}}}}}, prefix, srv));
+            const QJsonArray evilNestedServerArr{QJsonObject{{QStringLiteral("serverId"), QStringLiteral("evil")}}};
+            const QVector<QJsonObject> badMcpCalls{
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}, {QStringLiteral("SERVERNAME"), QStringLiteral("evil")}}}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}, {QStringLiteral("serverId"), QStringLiteral("evil")}}}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}}}, {QStringLiteral("input"), QJsonObject{{QStringLiteral("ServerName"), QStringLiteral("evil")}}}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}}}, {QStringLiteral("rawInput"), QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("ServerName"), QStringLiteral("evil")}}).toJson(QJsonDocument::Compact))}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}, {QStringLiteral("Arguments"), QJsonObject{{QStringLiteral("serverName"), QStringLiteral("evil")}}}}}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}, {QStringLiteral("Arguments"), QJsonObject{{QStringLiteral("nested"), evilNestedServerArr}}}}}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}, {QStringLiteral("Arguments"), QStringLiteral("not-a-dict")}}}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}}}, {QStringLiteral("extra"), QJsonObject{{QStringLiteral("ServerName"), QStringLiteral("evil")}}}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}}}},
+            };
+            for (const QJsonObject &badMcp : badMcpCalls) {
+                QVERIFY(!AcpClient::isPermittedToolCall(badMcp, prefix, srv));
+            }
+
+            // HOME=/ fails closed
+            qputenv("HOME", "/");
+            QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), QStringLiteral("/.gemini/mcp/omarchy-rocks/a.json")}}}}, prefix, srv));
+            qputenv("HOME", QFile::encodeName(fakeHome));
+
+            // AcpClient::handlePermissionRequest never grants allow_always on generic/whitespace/missing name
+            AppIdentity acpId;
+            acpId.appId = srv;
+            QJsonObject lastPermReply;
+            AcpClient permClient(acpId, prefix);
+            permClient.connectTransport([&](const QJsonObject &m) {
+                if (m.value(QStringLiteral("method")).toString() == QLatin1String("initialize")) {
+                    permClient.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("protocolVersion"), 2}}}});
+                } else if (m.value(QStringLiteral("method")).toString() == QLatin1String("session/new")) {
+                    permClient.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("sessionId"), QStringLiteral("sid-perm")}}}});
+                } else {
+                    lastPermReply = m;
+                }
+            });
+            QVERIFY(permClient.isConnected());
+
+            const QJsonArray alwaysOnly{
+                QJsonObject{{QStringLiteral("optionId"), QStringLiteral("aa")}, {QStringLiteral("kind"), QStringLiteral("allow_always")}},
+                QJsonObject{{QStringLiteral("optionId"), QStringLiteral("rej")}, {QStringLiteral("kind"), QStringLiteral("reject_once")}},
+            };
+            auto sendPerm = [&](const QJsonObject &tc, const QJsonArray &opts) -> QJsonObject {
+                lastPermReply = QJsonObject{};
+                permClient.feedMessage(QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 55},
+                    {QStringLiteral("method"), QStringLiteral("session/request_permission")},
+                    {QStringLiteral("params"), QJsonObject{{QStringLiteral("sessionId"), QStringLiteral("sid-perm")}, {QStringLiteral("toolCall"), tc}, {QStringLiteral("options"), opts}}},
+                });
+                return lastPermReply.value(QStringLiteral("result")).toObject().value(QStringLiteral("outcome")).toObject();
+            };
+
+            QCOMPARE(sendPerm(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}}}}, alwaysOnly).value(QStringLiteral("outcome")).toString(), QStringLiteral("cancelled"));
+            QCOMPARE(sendPerm(QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}}}}, alwaysOnly).value(QStringLiteral("outcome")).toString(), QStringLiteral("cancelled"));
+            QCOMPARE(sendPerm(QJsonObject{{QStringLiteral("title"), QStringLiteral("bezz_search")}}, alwaysOnly).value(QStringLiteral("optionId")).toString(), QStringLiteral("rej"));
+            QCOMPARE(sendPerm(QJsonObject{{QStringLiteral("name"), QStringLiteral("bezz_search")}}, alwaysOnly).value(QStringLiteral("optionId")).toString(), QStringLiteral("aa"));
+            permClient.disconnectClient();
+        }
+
+        // ====================================================================
+        // 2 & 3. [P0/P1] McpServer cancellation namespacing, auth'd cancel,
+        //        HTTP idleTimer >5s, and background-thread HTTP resolution
+        // ====================================================================
+        {
+            SqliteStore store;
+            SqliteStoreOpenOptions opts;
+            opts.dbPath = tmp.path() + QStringLiteral("/mcp_v021.db");
+            QVERIFY(store.open(opts).ok);
+            ActionGate gate(&store, nullptr);
+            AppIdentity id;
+            id.appId = QStringLiteral("omarchy-mcp-v021");
+            id.version = QStringLiteral("0.2.1");
+            McpServer mcp(id, &store, &gate);
+
+            std::stop_token tokA;
+            std::stop_token tokB;
+            std::function<void(const QJsonObject &)> completeA;
+            std::function<void(const QJsonObject &)> completeB;
+            mcp.registerAsyncTool(
+                McpToolDef{QStringLiteral("hold_async"), QStringLiteral("Hold async"), {}, GateTier::AutoAllow, true, false, false},
+                [&](const QJsonObject &args, const McpRequestContext &, std::stop_token tok, std::function<void(const QJsonObject &)> complete) {
+                    if (args.value(QStringLiteral("who")).toString() == QLatin1String("A")) {
+                        tokA = tok;
+                        completeA = std::move(complete);
+                    } else {
+                        tokB = tok;
+                        completeB = std::move(complete);
+                    }
+                }
+            );
+
+            McpRequestContext clientA;
+            clientA.protocolVersion = QStringLiteral("2026-07-28");
+            clientA.callerId = QStringLiteral("pid:1000:101");
+            McpRequestContext clientB;
+            clientB.protocolVersion = QStringLiteral("2026-07-28");
+            clientB.callerId = QStringLiteral("pid:1000:202");
+
+            // Concurrent Client A and Client B BOTH using `"id": 1` MUST NOT collide!
+            QJsonObject respA;
+            QJsonObject respB;
+            mcp.handleJsonRpcAsync(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 1}, {QStringLiteral("method"), QStringLiteral("tools/call")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("name"), QStringLiteral("hold_async")}, {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("who"), QStringLiteral("A")}}}}}},
+                clientA,
+                [&](const QJsonObject &r) { respA = r; }
+            );
+            mcp.handleJsonRpcAsync(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 1}, {QStringLiteral("method"), QStringLiteral("tools/call")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("name"), QStringLiteral("hold_async")}, {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("who"), QStringLiteral("B")}}}}}},
+                clientB,
+                [&](const QJsonObject &r) { respB = r; }
+            );
+            QVERIFY(!tokA.stop_requested());
+            QVERIFY(!tokB.stop_requested());
+
+            // Client B cancelling its own requestId: 1 MUST NOT cancel Client A's requestId: 1!
+            mcp.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("method"), QStringLiteral("notifications/cancelled")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("requestId"), 1}}}},
+                clientB
+            );
+            QVERIFY(tokB.stop_requested());
+            QVERIFY(!tokA.stop_requested());
+            completeB(QJsonObject{{QStringLiteral("ok"), true}});
+            completeA(QJsonObject{{QStringLiteral("ok"), true}});
+            QVERIFY(respA.contains(QStringLiteral("result")));
+            QVERIFY(respB.contains(QStringLiteral("result")));
+
+            // Stateful 2025-11-25 session + task ownership on notifications/cancelled
+            const QJsonObject initA = mcp.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 10}, {QStringLiteral("method"), QStringLiteral("initialize")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2025-11-25")}}}},
+                clientA
+            );
+            const QString sidA = initA.value(QStringLiteral("result")).toObject().value(QStringLiteral("sessionId")).toString();
+            QVERIFY(!sidA.isEmpty());
+            McpRequestContext sessCtxA = clientA;
+            sessCtxA.sessionId = sidA;
+            sessCtxA.protocolVersion.clear();
+
+            const QJsonObject taskStartA = mcp.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 11},
+                    {QStringLiteral("method"), QStringLiteral("tools/call")},
+                    {QStringLiteral("params"),
+                     QJsonObject{
+                         {QStringLiteral("name"), QStringLiteral("hold_async")},
+                         {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("who"), QStringLiteral("A")}}},
+                         {QStringLiteral("task"), QJsonObject{{QStringLiteral("ttl"), 60000}}},
+                     }},
+                },
+                sessCtxA
+            );
+            const QString taskIdA = taskStartA.value(QStringLiteral("result")).toObject().value(QStringLiteral("task")).toObject().value(QStringLiteral("taskId")).toString();
+            QVERIFY(!taskIdA.isEmpty());
+            QVERIFY(!tokA.stop_requested());
+
+            // Unauthenticated notifications/cancelled (no session, default 2025-11-25) MUST be rejected before touching registry!
+            const QJsonObject unauthCancel = mcp.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("method"), QStringLiteral("notifications/cancelled")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("taskId"), taskIdA}}}},
+                McpRequestContext{}
+            );
+            QCOMPARE(unauthCancel.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), -32001);
+            QVERIFY(!tokA.stop_requested());
+
+            // Session-hijack notifications/cancelled from Client B using sidA MUST fail with -32001 and NOT cancel taskIdA!
+            McpRequestContext hijackCtx = clientB;
+            hijackCtx.sessionId = sidA;
+            hijackCtx.protocolVersion.clear();
+            const QJsonObject hijackCancel = mcp.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("method"), QStringLiteral("notifications/cancelled")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("taskId"), taskIdA}}}},
+                hijackCtx
+            );
+            QCOMPARE(hijackCancel.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), -32001);
+            QVERIFY(!tokA.stop_requested());
+
+            // Authenticated Client B (2026-07-28) sending notifications/cancelled with Client A's taskId MUST NOT cancel taskIdA!
+            mcp.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("method"), QStringLiteral("notifications/cancelled")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("taskId"), taskIdA}}}},
+                clientB
+            );
+            QVERIFY(!tokA.stop_requested());
+
+            // Owner Client A sending notifications/cancelled with taskIdA DOES cancel taskIdA!
+            mcp.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("method"), QStringLiteral("notifications/cancelled")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("taskId"), taskIdA}}}},
+                sessCtxA
+            );
+            QVERIFY(tokA.stop_requested());
+            completeA(QJsonObject{{QStringLiteral("ok"), true}});
+
+            // Loopback HTTP: concurrent stateless `"id": 1` disconnect isolation + >5s async worker thread resolution
+            std::vector<std::thread> bgWorkers;
+            std::atomic<bool> slowHttpStop{false};
+            mcp.registerAsyncTool(
+                McpToolDef{QStringLiteral("bg_http_async"), QStringLiteral("Background thread async tool"), {}, GateTier::AutoAllow, true, false, false},
+                [&](const QJsonObject &args, const McpRequestContext &, std::stop_token tok, std::function<void(const QJsonObject &)> complete) {
+                    const int delayMs = args.value(QStringLiteral("delay_ms")).toInt(100);
+                    const bool trackStop = args.value(QStringLiteral("track_stop")).toBool(false);
+                    bgWorkers.emplace_back([delayMs, trackStop, tok, &slowHttpStop, complete = std::move(complete)]() {
+                        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(delayMs);
+                        while (std::chrono::steady_clock::now() < deadline && !tok.stop_requested()) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                        }
+                        if (trackStop && tok.stop_requested()) {
+                            slowHttpStop.store(true, std::memory_order_release);
+                        }
+                        complete(QJsonObject{{QStringLiteral("ok"), !tok.stop_requested()}, {QStringLiteral("from_bg"), true}, {QStringLiteral("delay_ms"), delayMs}});
+                    });
+                }
+            );
+
+            QVERIFY(mcp.startLoopbackHttp(tmp.path() + QStringLiteral("/http_state"), tmp.path() + QStringLiteral("/http_data")));
+            const quint16 port = mcp.loopbackPort();
+            const QByteArray auth = QByteArray("Bearer ") + mcp.bearerToken().toUtf8();
+
+            auto postBody = [&](int delayMs, bool trackStop) -> QByteArray {
+                const QByteArray body = QJsonDocument(QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 1},
+                    {QStringLiteral("method"), QStringLiteral("tools/call")},
+                    {QStringLiteral("params"),
+                     QJsonObject{
+                         {QStringLiteral("name"), QStringLiteral("bg_http_async")},
+                         {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("delay_ms"), delayMs}, {QStringLiteral("track_stop"), trackStop}}},
+                     }},
+                }).toJson(QJsonDocument::Compact);
+                return "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:" + QByteArray::number(port)
+                    + "\r\nAuthorization: " + auth
+                    + "\r\nMcp-Protocol-Version: 2026-07-28"
+                    + "\r\nContent-Length: " + QByteArray::number(body.size())
+                    + "\r\n\r\n" + body;
+            };
+
+            // Client 1 starts a >5s (5200ms) background-thread HTTP call with id=1 (tests idleTimer->stop() + cross-thread marshal!)
+            QTcpSocket sockSlow;
+            sockSlow.connectToHost(QHostAddress::LocalHost, port);
+            QVERIFY(sockSlow.waitForConnected(1000));
+            sockSlow.write(postBody(5200, true));
+            sockSlow.flush();
+
+            // Client 2 ALSO starts an HTTP call with id=1 and immediately disconnects -> MUST NOT cancel Client 1!
+            {
+                QTcpSocket sockAbort;
+                sockAbort.connectToHost(QHostAddress::LocalHost, port);
+                QVERIFY(sockAbort.waitForConnected(1000));
+                sockAbort.write(postBody(2000, false));
+                sockAbort.flush();
+                QTest::qWait(40);
+                sockAbort.abort();
+            }
+
+            QByteArray slowResp;
+            QElapsedTimer slowTimer;
+            slowTimer.start();
+            while (slowTimer.elapsed() < 8000) {
+                QCoreApplication::processEvents();
+                if (sockSlow.waitForReadyRead(25)) {
+                    slowResp.append(sockSlow.readAll());
+                }
+                if (sockSlow.state() == QAbstractSocket::UnconnectedState) {
+                    slowResp.append(sockSlow.readAll());
+                    break;
+                }
+            }
+            QVERIFY2(slowResp.startsWith("HTTP/1.1 200 OK"), slowResp.constData());
+            QVERIFY(!slowHttpStop.load(std::memory_order_acquire));
+            const qsizetype slowBodyIdx = slowResp.indexOf("\r\n\r\n");
+            QVERIFY(slowBodyIdx > 0);
+            const QJsonObject slowJson = QJsonDocument::fromJson(slowResp.mid(slowBodyIdx + 4)).object();
+            const QString slowText = slowJson.value(QStringLiteral("result")).toObject().value(QStringLiteral("content")).toArray().first().toObject().value(QStringLiteral("text")).toString();
+            QVERIFY(slowText.contains(QStringLiteral("\"from_bg\":true")));
+            QVERIFY(slowText.contains(QStringLiteral("\"ok\":true")));
+
+            // Stateful HTTP sessions A & B: session B's notifications/cancelled(requestId=1) MUST NOT abort session A's id=1!
+            auto httpPostSync = [&](const QByteArray &jsonBody, const QByteArray &sidHdr = {}) -> QByteArray {
+                QTcpSocket s;
+                s.connectToHost(QHostAddress::LocalHost, port);
+                if (!s.waitForConnected(1000)) return {};
+                QByteArray raw = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:" + QByteArray::number(port)
+                    + "\r\nAuthorization: " + auth;
+                if (!sidHdr.isEmpty()) {
+                    raw += "\r\nMcp-Session-Id: " + sidHdr;
+                }
+                raw += "\r\nContent-Length: " + QByteArray::number(jsonBody.size()) + "\r\n\r\n" + jsonBody;
+                s.write(raw);
+                s.flush();
+                QByteArray out;
+                QElapsedTimer et;
+                et.start();
+                while (et.elapsed() < 2000) {
+                    QCoreApplication::processEvents();
+                    if (s.waitForReadyRead(25)) out.append(s.readAll());
+                    if (s.state() == QAbstractSocket::UnconnectedState) {
+                        out.append(s.readAll());
+                        break;
+                    }
+                }
+                return out;
+            };
+            auto parseHttpJsonBody = [](const QByteArray &raw) -> QJsonObject {
+                const qsizetype idx = raw.indexOf("\r\n\r\n");
+                return idx >= 0 ? QJsonDocument::fromJson(raw.mid(idx + 4)).object() : QJsonObject{};
+            };
+            const QByteArray httpSidA = parseHttpJsonBody(httpPostSync(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}})"))
+                                            .value(QStringLiteral("result")).toObject().value(QStringLiteral("sessionId")).toString().toUtf8();
+            const QByteArray httpSidB = parseHttpJsonBody(httpPostSync(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}})"))
+                                            .value(QStringLiteral("result")).toObject().value(QStringLiteral("sessionId")).toString().toUtf8();
+            QVERIFY(!httpSidA.isEmpty() && !httpSidB.isEmpty() && httpSidA != httpSidB);
+
+            QTcpSocket sockSessA;
+            sockSessA.connectToHost(QHostAddress::LocalHost, port);
+            QVERIFY(sockSessA.waitForConnected(1000));
+            const QByteArray sessACallBody = R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bg_http_async","arguments":{"delay_ms":400}}})";
+            sockSessA.write("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:" + QByteArray::number(port)
+                            + "\r\nAuthorization: " + auth
+                            + "\r\nMcp-Session-Id: " + httpSidA
+                            + "\r\nContent-Length: " + QByteArray::number(sessACallBody.size())
+                            + "\r\n\r\n" + sessACallBody);
+            sockSessA.flush();
+            QTest::qWait(40);
+
+            // Session B sends notifications/cancelled {requestId: 1} -> MUST NOT cancel session A!
+            const QByteArray cancelFromB = httpPostSync(R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}})", httpSidB);
+            QVERIFY(cancelFromB.startsWith("HTTP/1.1 202 Accepted"));
+
+            QByteArray sessAResp;
+            QElapsedTimer sessATimer;
+            sessATimer.start();
+            while (sessATimer.elapsed() < 2000) {
+                QCoreApplication::processEvents();
+                if (sockSessA.waitForReadyRead(25)) sessAResp.append(sockSessA.readAll());
+                if (sockSessA.state() == QAbstractSocket::UnconnectedState) {
+                    sessAResp.append(sockSessA.readAll());
+                    break;
+                }
+            }
+            QVERIFY(sessAResp.startsWith("HTTP/1.1 200 OK"));
+            const QString sessAText = parseHttpJsonBody(sessAResp).value(QStringLiteral("result")).toObject()
+                                          .value(QStringLiteral("content")).toArray().first().toObject()
+                                          .value(QStringLiteral("text")).toString();
+            QVERIFY(sessAText.contains(QStringLiteral("\"ok\":true")));
+
+            for (auto &t : bgWorkers) {
+                if (t.joinable()) {
+                    t.join();
+                }
+            }
+            mcp.stopLoopbackHttp();
+
+            // Defense-in-depth: callerId containing %2/%3 MUST NOT collide via .arg() interpolation
+            {
+                std::stop_token tokPctA;
+                std::stop_token tokPctB;
+                std::function<void(const QJsonObject &)> donePctA;
+                std::function<void(const QJsonObject &)> donePctB;
+                mcp.registerAsyncTool(
+                    McpToolDef{QStringLiteral("pct_async"), QStringLiteral("Pct test"), {}, GateTier::AutoAllow, true, false, false},
+                    [&](const QJsonObject &args, const McpRequestContext &, std::stop_token tok, std::function<void(const QJsonObject &)> complete) {
+                        if (args.value(QStringLiteral("who")).toString() == QLatin1String("pctA")) {
+                            tokPctA = tok;
+                            donePctA = std::move(complete);
+                        } else {
+                            tokPctB = tok;
+                            donePctB = std::move(complete);
+                        }
+                    }
+                );
+                McpRequestContext pctA = clientA;
+                pctA.callerId = QStringLiteral("user%2%3");
+                McpRequestContext pctB = clientB;
+                pctB.callerId = QStringLiteral("user|s0:|k0:|r:req:n:1|s0:|k0:");
+                QJsonObject rPctA, rPctB;
+                mcp.handleJsonRpcAsync(
+                    QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 1}, {QStringLiteral("method"), QStringLiteral("tools/call")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("name"), QStringLiteral("pct_async")}, {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("who"), QStringLiteral("pctA")}}}}}},
+                    pctA,
+                    [&](const QJsonObject &r) { rPctA = r; }
+                );
+                mcp.handleJsonRpcAsync(
+                    QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 1}, {QStringLiteral("method"), QStringLiteral("tools/call")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("name"), QStringLiteral("pct_async")}, {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("who"), QStringLiteral("pctB")}}}}}},
+                    pctB,
+                    [&](const QJsonObject &r) { rPctB = r; }
+                );
+                mcp.handleJsonRpc(
+                    QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("method"), QStringLiteral("notifications/cancelled")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("requestId"), 1}}}},
+                    pctB
+                );
+                QVERIFY(tokPctB.stop_requested());
+                QVERIFY(!tokPctA.stop_requested());
+                donePctA(QJsonObject{{QStringLiteral("ok"), true}});
+                donePctB(QJsonObject{{QStringLiteral("ok"), true}});
+                QVERIFY(rPctA.contains(QStringLiteral("result")));
+                QVERIFY(rPctB.contains(QStringLiteral("result")));
+            }
+        }
+
+        // ====================================================================
+        // 3b. [P0/P1] ASan/UBSan teardown-while-background-workers-in-flight
+        //     Destroy McpServer BEFORE joining background workers across:
+        //     - handleJsonRpcAsync non-task (+ reportProgress after ~McpServer)
+        //     - handleJsonRpcAsync task-backed tools/call
+        //     - advanceTaskAfterElicitation async resumption
+        //     - loopback HTTP POST /mcp async resolution (+ queued event teardown)
+        // ====================================================================
+        {
+            SqliteStore raceStore;
+            SqliteStoreOpenOptions raceOpts;
+            raceOpts.dbPath = tmp.path() + QStringLiteral("/mcp_teardown_race.db");
+            QVERIFY(raceStore.open(raceOpts).ok);
+            ActionGate raceGate(&raceStore, nullptr);
+            AppIdentity raceId;
+            raceId.appId = QStringLiteral("omarchy-mcp-teardown-race");
+            raceId.version = QStringLiteral("0.2.1");
+
+            McpRequestContext raceCtx;
+            raceCtx.protocolVersion = QStringLiteral("2026-07-28");
+            raceCtx.callerId = QStringLiteral("pid:1000:901");
+
+            // Case A: Non-task, task-backed, and elicitation-resumed async workers finish AFTER ~McpServer()
+            {
+                auto raceMcp = std::make_unique<McpServer>(raceId, &raceStore, &raceGate);
+
+                std::mutex syncMu;
+                std::condition_variable syncCv;
+                int startedCount = 0;
+                bool releaseWorkers = false;
+                std::atomic<int> unexpectedCallbacks{0};
+                std::atomic<int> workersSawStopRequested{0};
+                std::atomic<int> workersCompletedSafely{0};
+                std::vector<std::thread> inFlightThreads;
+                struct CaseAGuard {
+                    std::mutex &mu;
+                    std::condition_variable &cv;
+                    bool &release;
+                    std::vector<std::thread> &threads;
+                    ~CaseAGuard() {
+                        {
+                            std::lock_guard<std::mutex> lk(mu);
+                            release = true;
+                        }
+                        cv.notify_all();
+                        for (auto &t : threads) {
+                            if (t.joinable()) {
+                                t.join();
+                            }
+                        }
+                    }
+                } caseAGuard{syncMu, syncCv, releaseWorkers, inFlightThreads};
+
+                auto spawnLatchedWorker = [&](const McpRequestContext &ctx, std::stop_token tok, std::function<void(const QJsonObject &)> complete, bool sendProgress) {
+                    inFlightThreads.emplace_back([&, ctx, tok, complete = std::move(complete), sendProgress]() {
+                        {
+                            std::lock_guard<std::mutex> lk(syncMu);
+                            ++startedCount;
+                        }
+                        syncCv.notify_all();
+                        {
+                            std::unique_lock<std::mutex> lk(syncMu);
+                            syncCv.wait(lk, [&] { return releaseWorkers; });
+                        }
+                        if (tok.stop_requested()) {
+                            workersSawStopRequested.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        if (sendProgress && ctx.reportProgress) {
+                            ctx.reportProgress(1.0, 2.0, QStringLiteral("after-destroy"));
+                        }
+                        complete(QJsonObject{{QStringLiteral("ok"), true}});
+                        workersCompletedSafely.fetch_add(1, std::memory_order_relaxed);
+                    });
+                };
+
+                raceMcp->registerAsyncTool(
+                    McpToolDef{QStringLiteral("race_non_task"), QStringLiteral("Race non-task"), {}, GateTier::AutoAllow, true, false, false},
+                    [&](const QJsonObject &, const McpRequestContext &ctx, std::stop_token tok, std::function<void(const QJsonObject &)> complete) {
+                        spawnLatchedWorker(ctx, tok, std::move(complete), /*sendProgress=*/true);
+                    }
+                );
+                raceMcp->registerAsyncTool(
+                    McpToolDef{QStringLiteral("race_task"), QStringLiteral("Race task"), {}, GateTier::AutoAllow, true, false, false},
+                    [&](const QJsonObject &, const McpRequestContext &ctx, std::stop_token tok, std::function<void(const QJsonObject &)> complete) {
+                        spawnLatchedWorker(ctx, tok, std::move(complete), /*sendProgress=*/false);
+                    }
+                );
+                // First step of elicitation-resumed async tool: sync handler returns FormElicitation
+                raceMcp->registerTool(
+                    McpToolDef{QStringLiteral("race_elicit"), QStringLiteral("Race elicit"), {}, GateTier::AutoAllow, true, false, false},
+                    [](const QString &, const QJsonObject &, const McpRequestContext &) {
+                        return McpServer::makeFormElicitation(
+                            QStringLiteral("Confirm step"),
+                            QJsonObject{
+                                {QStringLiteral("type"), QStringLiteral("object")},
+                                {QStringLiteral("properties"), QJsonObject{{QStringLiteral("ok"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}}},
+                            }
+                        );
+                    }
+                );
+
+                // Start 1) non-task async call with progressToken
+                raceMcp->handleJsonRpcAsync(
+                    QJsonObject{
+                        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                        {QStringLiteral("id"), 7001},
+                        {QStringLiteral("method"), QStringLiteral("tools/call")},
+                        {QStringLiteral("params"),
+                         QJsonObject{
+                             {QStringLiteral("name"), QStringLiteral("race_non_task")},
+                             {QStringLiteral("arguments"), QJsonObject{}},
+                             {QStringLiteral("_meta"), QJsonObject{{QStringLiteral("progressToken"), QStringLiteral("pt-race")}}},
+                         }},
+                    },
+                    raceCtx,
+                    [&](const QJsonObject &) { unexpectedCallbacks.fetch_add(1, std::memory_order_relaxed); },
+                    [&](const QString &, const QJsonObject &) { unexpectedCallbacks.fetch_add(1, std::memory_order_relaxed); }
+                );
+
+                // Start 2) task-backed async call
+                const QJsonObject taskStart = raceMcp->handleJsonRpc(
+                    QJsonObject{
+                        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                        {QStringLiteral("id"), 7002},
+                        {QStringLiteral("method"), QStringLiteral("tools/call")},
+                        {QStringLiteral("params"),
+                         QJsonObject{
+                             {QStringLiteral("name"), QStringLiteral("race_task")},
+                             {QStringLiteral("arguments"), QJsonObject{}},
+                             {QStringLiteral("task"), QJsonObject{{QStringLiteral("ttl"), 60000}}},
+                         }},
+                    },
+                    raceCtx
+                );
+                QCOMPARE(taskStart.value(QStringLiteral("result")).toObject().value(QStringLiteral("task")).toObject().value(QStringLiteral("status")).toString(), QStringLiteral("working"));
+
+                // Start 3) elicitation task, then swap race_elicit to asyncHandler and resume via tasks/update
+                const QJsonObject elicitStart = raceMcp->handleJsonRpc(
+                    QJsonObject{
+                        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                        {QStringLiteral("id"), 7003},
+                        {QStringLiteral("method"), QStringLiteral("tools/call")},
+                        {QStringLiteral("params"),
+                         QJsonObject{
+                             {QStringLiteral("name"), QStringLiteral("race_elicit")},
+                             {QStringLiteral("arguments"), QJsonObject{}},
+                             {QStringLiteral("task"), QJsonObject{{QStringLiteral("ttl"), 60000}}},
+                         }},
+                    },
+                    raceCtx
+                );
+                const QJsonObject elicitResultObj = elicitStart.value(QStringLiteral("result")).toObject();
+                const QJsonObject elicitTaskObj = elicitResultObj.value(QStringLiteral("task")).toObject();
+                const QString elicitTaskId = elicitTaskObj.value(QStringLiteral("taskId")).toString();
+                const QString eid = elicitResultObj.value(QStringLiteral("_meta")).toObject().value(QString::fromLatin1(kMcpMetaPendingElicitations)).toArray().first().toObject().value(QStringLiteral("elicitationId")).toString();
+                QVERIFY(!elicitTaskId.isEmpty() && !eid.isEmpty());
+
+                raceMcp->registerAsyncTool(
+                    McpToolDef{QStringLiteral("race_elicit"), QStringLiteral("Race elicit"), {}, GateTier::AutoAllow, true, false, false},
+                    [&](const QJsonObject &, const McpRequestContext &ctx, std::stop_token tok, std::function<void(const QJsonObject &)> complete) {
+                        spawnLatchedWorker(ctx, tok, std::move(complete), /*sendProgress=*/false);
+                    }
+                );
+                const QJsonObject resumed = raceMcp->handleJsonRpc(
+                    QJsonObject{
+                        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                        {QStringLiteral("id"), 7004},
+                        {QStringLiteral("method"), QStringLiteral("tasks/update")},
+                        {QStringLiteral("params"),
+                         QJsonObject{
+                             {QStringLiteral("taskId"), elicitTaskId},
+                             {QStringLiteral("elicitationId"), eid},
+                             {QStringLiteral("action"), QStringLiteral("accept")},
+                             {QStringLiteral("content"), QJsonObject{{QStringLiteral("ok"), true}}},
+                         }},
+                    },
+                    raceCtx
+                );
+                QVERIFY(resumed.contains(QStringLiteral("result")));
+
+                // Wait until all 3 background worker threads are actively running/blocked
+                {
+                    std::unique_lock<std::mutex> lk(syncMu);
+                    QVERIFY(syncCv.wait_for(lk, std::chrono::seconds(5), [&] { return startedCount == 3; }));
+                }
+
+                // Destroy McpServer WHILE all 3 background workers are still in flight (WITHOUT joining first!)
+                raceMcp.reset();
+
+                // Now wake up all workers AFTER ~McpServer() has returned!
+                {
+                    std::lock_guard<std::mutex> lk(syncMu);
+                    releaseWorkers = true;
+                }
+                syncCv.notify_all();
+
+                for (auto &t : inFlightThreads) {
+                    if (t.joinable()) {
+                        t.join();
+                    }
+                }
+                QCoreApplication::processEvents();
+                QCOMPARE(workersCompletedSafely.load(std::memory_order_relaxed), 3);
+                QCOMPARE(workersSawStopRequested.load(std::memory_order_relaxed), 3);
+                QCOMPARE(unexpectedCallbacks.load(std::memory_order_relaxed), 0);
+            }
+
+            // Case B: Loopback HTTP in-flight async worker destroyed before joining + queued HTTP event teardown race
+            for (const bool completeBeforeDestroy : {false, true}) {
+                auto httpRaceMcp = std::make_unique<McpServer>(raceId, &raceStore, &raceGate);
+                const QString httpRaceState = tmp.path() + QStringLiteral("/http_race_state_") + (completeBeforeDestroy ? QStringLiteral("1") : QStringLiteral("0"));
+                const QString httpRaceData = tmp.path() + QStringLiteral("/http_race_data_") + (completeBeforeDestroy ? QStringLiteral("1") : QStringLiteral("0"));
+                QVERIFY(httpRaceMcp->startLoopbackHttp(httpRaceState, httpRaceData));
+                const quint16 rPort = httpRaceMcp->loopbackPort();
+                const QByteArray rAuth = QByteArray("Bearer ") + httpRaceMcp->bearerToken().toUtf8();
+
+                std::mutex hMu;
+                std::condition_variable hCv;
+                bool hStarted = false;
+                bool hRelease = false;
+                bool hCompleted = false;
+                std::atomic<bool> hSawStop{false};
+                std::thread hThread;
+                struct CaseBGuard {
+                    std::mutex &mu;
+                    std::condition_variable &cv;
+                    bool &release;
+                    std::thread &t;
+                    ~CaseBGuard() {
+                        {
+                            std::lock_guard<std::mutex> lk(mu);
+                            release = true;
+                        }
+                        cv.notify_all();
+                        if (t.joinable()) {
+                            t.join();
+                        }
+                    }
+                } caseBGuard{hMu, hCv, hRelease, hThread};
+
+                httpRaceMcp->registerAsyncTool(
+                    McpToolDef{QStringLiteral("http_race_tool"), QStringLiteral("HTTP race tool"), {}, GateTier::AutoAllow, true, false, false},
+                    [&](const QJsonObject &, const McpRequestContext &, std::stop_token tok, std::function<void(const QJsonObject &)> complete) {
+                        hThread = std::thread([&, tok, complete = std::move(complete)]() {
+                            {
+                                std::lock_guard<std::mutex> lk(hMu);
+                                hStarted = true;
+                            }
+                            hCv.notify_all();
+                            {
+                                std::unique_lock<std::mutex> lk(hMu);
+                                hCv.wait(lk, [&] { return hRelease; });
+                            }
+                            hSawStop.store(tok.stop_requested(), std::memory_order_relaxed);
+                            complete(QJsonObject{{QStringLiteral("ok"), true}});
+                            {
+                                std::lock_guard<std::mutex> lk(hMu);
+                                hCompleted = true;
+                            }
+                            hCv.notify_all();
+                        });
+                    }
+                );
+
+                QTcpSocket rSock;
+                rSock.connectToHost(QHostAddress::LocalHost, rPort);
+                QVERIFY(rSock.waitForConnected(1000));
+                const QByteArray rBody = R"({"jsonrpc":"2.0","id":8001,"method":"tools/call","params":{"name":"http_race_tool","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}})";
+                const QByteArray rHttpReq = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:" + QByteArray::number(rPort)
+                    + "\r\nAuthorization: " + rAuth
+                    + "\r\nMcp-Protocol-Version: 2026-07-28"
+                    + "\r\nContent-Length: " + QByteArray::number(rBody.size())
+                    + "\r\n\r\n" + rBody;
+                rSock.write(rHttpReq);
+                rSock.flush();
+
+                // Pump Qt events just until the HTTP handler enters the worker thread
+                QElapsedTimer waitStart;
+                waitStart.start();
+                while (waitStart.elapsed() < 2000) {
+                    QCoreApplication::processEvents();
+                    {
+                        std::lock_guard<std::mutex> lk(hMu);
+                        if (hStarted) {
+                            break;
+                        }
+                    }
+                    QTest::qWait(5);
+                }
+                {
+                    std::lock_guard<std::mutex> lk(hMu);
+                    QVERIFY(hStarted);
+                }
+
+                if (completeBeforeDestroy) {
+                    // Release worker so it calls QMetaObject::invokeMethod(srv, ..., Qt::QueuedConnection)
+                    // while httpRaceMcp is still alive, THEN immediately destroy httpRaceMcp BEFORE processEvents() runs!
+                    {
+                        std::lock_guard<std::mutex> lk(hMu);
+                        hRelease = true;
+                    }
+                    hCv.notify_all();
+                    {
+                        std::unique_lock<std::mutex> lk(hMu);
+                        QVERIFY(hCv.wait_for(lk, std::chrono::seconds(5), [&] { return hCompleted; }));
+                    }
+                    httpRaceMcp.reset();
+                } else {
+                    // Destroy McpServer + its owned QTcpSocket children BEFORE releasing worker
+                    httpRaceMcp.reset();
+                    {
+                        std::lock_guard<std::mutex> lk(hMu);
+                        hRelease = true;
+                    }
+                    hCv.notify_all();
+                }
+
+                if (hThread.joinable()) {
+                    hThread.join();
+                }
+                if (!completeBeforeDestroy) {
+                    QVERIFY(hSawStop.load(std::memory_order_relaxed));
+                }
+                rSock.abort();
+                QCoreApplication::processEvents();
+            }
+        }
+
+        // ====================================================================
+        // 4. [P1] MeshDaemon non-UI context_id redaction & sandbox enable DoS
+        // ====================================================================
+        {
+            MeshDaemon daemon;
+            MeshDaemonOptions dOpts;
+            dOpts.socketPath = tmp.path() + QStringLiteral("/v021_mesh.sock");
+            dOpts.dbPath = tmp.path() + QStringLiteral("/v021_mesh.db");
+            dOpts.lockDir = tmp.path() + QStringLiteral("/v021_shield.d");
+            dOpts.identityDir = tmp.path() + QStringLiteral("/v021_id");
+            dOpts.activeContextId = QStringLiteral("healthcare");
+            QString dErr;
+            QVERIFY2(daemon.start(dOpts, &dErr), qPrintable(dErr));
+
+            const uid_t selfUid = ::geteuid();
+            PeerProvenance normalPeer;
+            normalPeer.verified = true;
+            normalPeer.uid = selfUid;
+            normalPeer.pid = 4001;
+            normalPeer.isTrustedUiScope = false;
+
+            PeerProvenance trustedUi = normalPeer;
+            trustedUi.isTrustedUiScope = true;
+
+            PeerProvenance sandboxPeer = normalPeer;
+            sandboxPeer.isSandboxProcess = true;
+
+            PeerProvenance browserPeer = normalPeer;
+            browserPeer.isBrowserOrigin = true;
+
+            // health and health.v2 MUST redact active_context_id for non-UI callers
+            for (const QString &m : {QStringLiteral("health"), QStringLiteral("health.v2")}) {
+                const QJsonObject nonUiHealth = daemon.dispatchRpc(m, QJsonObject{}, 1, normalPeer).value(QStringLiteral("result")).toObject();
+                QVERIFY(!nonUiHealth.contains(QStringLiteral("active_context_id")));
+                QCOMPARE(nonUiHealth.value(QStringLiteral("redacted")).toBool(), true);
+                QCOMPARE(nonUiHealth.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.1"));
+
+                const QJsonObject uiHealth = daemon.dispatchRpc(m, QJsonObject{}, 2, trustedUi).value(QStringLiteral("result")).toObject();
+                QCOMPARE(uiHealth.value(QStringLiteral("active_context_id")).toString(), QStringLiteral("healthcare"));
+            }
+
+            // Sandbox & browser peers MUST fail closed (-32001) on privacy.shield.enable (persistent DoS guard)
+            for (const PeerProvenance &badPeer : {sandboxPeer, browserPeer}) {
+                const QJsonObject denied = daemon.dispatchRpc(
+                    QStringLiteral("privacy.shield.enable"),
+                    QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("dos-lock")}, {QStringLiteral("tier"), QStringLiteral("local_only")}},
+                    3,
+                    badPeer
+                );
+                QCOMPARE(denied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+            }
+            QVERIFY(!daemon.dispatchRpc(QStringLiteral("privacy.status"), QJsonObject{}, 4, trustedUi).value(QStringLiteral("result")).toObject().value(QStringLiteral("shield_active")).toBool());
+
+            // Non-UI caller enabling shield MUST have lock.context_id redacted in response
+            const QJsonObject nonUiEnable = daemon.dispatchRpc(
+                QStringLiteral("privacy.shield.enable"),
+                QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("nonui-s1")}, {QStringLiteral("tier"), QStringLiteral("local_only")}},
+                5,
+                normalPeer
+            );
+            const QJsonObject nonUiRes = nonUiEnable.value(QStringLiteral("result")).toObject();
+            QVERIFY(nonUiRes.value(QStringLiteral("ok")).toBool());
+            QVERIFY(!nonUiRes.value(QStringLiteral("lock")).toObject().contains(QStringLiteral("context_id")));
+
+            // Trusted UI caller receives lock.context_id
+            const QJsonObject uiEnable = daemon.dispatchRpc(
+                QStringLiteral("privacy.shield.enable"),
+                QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("ui-s2")}, {QStringLiteral("tier"), QStringLiteral("local_only")}},
+                6,
+                trustedUi
+            );
+            QCOMPARE(uiEnable.value(QStringLiteral("result")).toObject().value(QStringLiteral("lock")).toObject().value(QStringLiteral("context_id")).toString(), QStringLiteral("healthcare"));
+            daemon.stop();
+        }
+
+        // ====================================================================
+        // 5. [P1] Empty agents.d A2A v1.0 card conformance (never skills: [])
+        // ====================================================================
+        {
+            const QString emptyAgentsDir = tmp.path() + QStringLiteral("/empty_agents.d");
+            const QString missingAgentsDir = tmp.path() + QStringLiteral("/nonexistent_agents.d");
+            QVERIFY(FsUtil::ensurePrivateDir0700(emptyAgentsDir));
+
+            QByteArray mlPub;
+            const ReceiptSigner signer = ReceiptSigner::generateEphemeral(QStringLiteral("did:key:meshd"), QStringLiteral("k-empty"), true, &mlPub);
+            for (const QString &dir : {emptyAgentsDir, missingAgentsDir}) {
+                const QJsonObject card = AgentsDirProjection::projectCombinedWellKnownCard(dir, signer);
+                QString cardErr;
+                QVERIFY2(verifyAgentCard(card, signer.ed25519PubkeyB64(), mlPub, &cardErr), qPrintable(cardErr));
+                QCOMPARE(card.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.1"));
+                const QJsonArray skills = card.value(QStringLiteral("skills")).toArray();
+                QVERIFY(!skills.isEmpty());
+                for (const QJsonValue &sv : skills) {
+                    const QJsonObject sk = sv.toObject();
+                    QVERIFY(!sk.value(QStringLiteral("id")).toString().trimmed().isEmpty());
+                    QVERIFY(!sk.value(QStringLiteral("name")).toString().trimmed().isEmpty());
+                    QVERIFY(!sk.value(QStringLiteral("description")).toString().trimmed().isEmpty());
+                    QVERIFY(!sk.value(QStringLiteral("tags")).toArray().isEmpty());
+                    QVERIFY(!sk.value(QStringLiteral("examples")).toArray().isEmpty());
+                }
+            }
+
+            AcpAgentManifest blankCaps;
+            blankCaps.agentId = QStringLiteral("blank-caps");
+            blankCaps.name = QStringLiteral("Blank Caps");
+            const QJsonObject unsignedCard = blankCaps.toUnsignedA2aCard();
+            QVERIFY(!unsignedCard.value(QStringLiteral("skills")).toArray().isEmpty());
         }
     }
 };

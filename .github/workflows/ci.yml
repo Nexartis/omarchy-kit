@@ -72,3 +72,32 @@ jobs:
             exit 1
           fi
           /tmp/minimal-daemon-build/minimal-daemon --help >/dev/null
+
+  asan-ubsan:
+    name: ASan + UBSan + LSan (Arch Linux Qt 6)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build, SQLCipher, and Qt 6 dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git base-devel cmake ninja pkgconf dbus openssl sqlcipher \
+            qt6-base qt6-declarative
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up unprivileged test user
+        run: |
+          useradd -m tester
+          chown -R tester .
+
+      - name: Configure and build (RelWithDebInfo, ASan + UBSan)
+        run: |
+          su tester -c 'cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOMARCHYKIT_SANITIZERS=ON -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF && cmake --build build-asan -j"$(nproc)"'
+
+      - name: Run CTest suite under ASan + UBSan + LSan
+        run: |
+          su tester -c 'dbus-run-session -- env QT_QPA_PLATFORM=offscreen ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ctest --test-dir build-asan --output-on-failure --no-tests=error -V'

@@ -16,6 +16,7 @@
 #include <QString>
 #include <QTcpServer>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -109,6 +110,7 @@ struct McpRequestContext {
     QString transportDefaultProtocolVersion; // Transport-level default (e.g. AF_UNIX/stdio) when header/meta omitted
     std::shared_ptr<TaintLatch> taintLatch;  // Optional context taint latch escalating non-readonly tools to ExceptionGate
     std::function<void(double progress, double total, const QString &message)> reportProgress; // Progress callback when _meta.progressToken is set
+    QString connectionId; // Optional transport-assigned connection identifier (never caller-spoofed)
 };
 
 struct McpToolOutcome {
@@ -170,7 +172,7 @@ public:
     void registerAsyncTool(const McpToolDef &def, AsyncToolHandler handler);
     void registerResource(const McpResourceSpec &spec, ResourceReader reader);
 
-    Core::CancellationRegistry &cancellationRegistry() { return cancellationRegistry_; }
+    Core::CancellationRegistry &cancellationRegistry() { return *cancellationRegistry_; }
 
     // Direct protocol dispatch (usable by UnixJsonRpcServer, HTTP loopback, stdio, or tests).
     QJsonObject handleJsonRpc(const QJsonObject &request, const McpRequestContext &ctx = {});
@@ -277,7 +279,8 @@ private:
     QJsonObject handleTasksCancel(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx);
     QJsonObject handleTasksList(const QJsonValue &id, const McpRequestContext &ctx);
     QJsonObject handleElicitationRespond(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx, const QString &version);
-    void handleCancelledNotification(const QJsonObject &params);
+    void handleCancelledNotification(const QJsonObject &params, const McpRequestContext &ctx);
+    bool validateSessionContext(McpRequestContext &ctx, QString *errorCodeOut = nullptr) const;
 
     QString createTaskRow(
         const McpRequestContext &ctx,
@@ -334,10 +337,24 @@ private:
         const QString &approvedChallengeId = {}
     );
 
+    struct HttpLifecycle {
+        std::mutex mutex;
+        McpServer *server = nullptr;
+    };
+
+    static void finishAsyncTaskWithLifecycle(
+        const std::shared_ptr<HttpLifecycle> &lifecycle,
+        const std::shared_ptr<Core::CancellationRegistry> &registry,
+        const QString &taskId,
+        const QString &taskCancelKey,
+        const QString &version,
+        const QJsonObject &rawResult
+    );
+
     Core::AppIdentity identity_;
     SqliteStore *store_ = nullptr;
     ActionGate *actionGate_ = nullptr;
-    Core::CancellationRegistry cancellationRegistry_;
+    std::shared_ptr<Core::CancellationRegistry> cancellationRegistry_;
     mutable std::mutex mutex_;
     QVector<RegisteredTool> tools_;
     QHash<QString, int> toolIndexByName_;
@@ -349,9 +366,11 @@ private:
     QSet<QString> consumedElicitations_;
     QHash<QString, McpTaskRecord> memoryTasks_; // Used when store_ == nullptr
 
+    std::shared_ptr<HttpLifecycle> httpLifecycle_;
     QTcpServer httpServer_;
     QString token_;
     QString stateDir_;
+    std::atomic<quint64> nextHttpConnId_{1};
 };
 
 } // namespace OmarchyKit::AgentMesh

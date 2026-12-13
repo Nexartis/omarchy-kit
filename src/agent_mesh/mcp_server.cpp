@@ -12,11 +12,13 @@
 #include <QFile>
 #include <QHostAddress>
 #include <QJsonDocument>
+#include <QMetaObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
 #include <QTcpSocket>
+#include <QThread>
 #include <QTimeZone>
 #include <QTimer>
 #include <QUrl>
@@ -123,6 +125,20 @@ QString normalizeCallerId(const McpRequestContext &ctx) {
         return QStringLiteral("pid:%1:%2").arg(ctx.provenance.uid).arg(ctx.provenance.pid);
     }
     return QStringLiteral("local");
+}
+
+QString scopedRequestCancelKey(const McpRequestContext &ctx, const QJsonValue &id) {
+    const QString reqKey = canonicalRequestCancelKey(id);
+    if (reqKey.isEmpty()) {
+        return {};
+    }
+    const QString caller = normalizeCallerId(ctx);
+    const QString sid = ctx.sessionId.trimmed();
+    const QString conn = ctx.connectionId.trimmed();
+    return QStringLiteral("c") + QString::number(caller.size()) + QLatin1Char(':') + caller
+        + QStringLiteral("|s") + QString::number(sid.size()) + QLatin1Char(':') + sid
+        + QStringLiteral("|k") + QString::number(conn.size()) + QLatin1Char(':') + conn
+        + QStringLiteral("|r:") + reqKey;
 }
 
 QString extractApprovedChallengeId(const QJsonObject &params) {
@@ -237,7 +253,11 @@ McpServer::McpServer(
     : QObject(parent),
       identity_(identity),
       store_(store),
-      actionGate_(actionGate) {
+      actionGate_(actionGate),
+      cancellationRegistry_(std::make_shared<Core::CancellationRegistry>()),
+      httpLifecycle_(std::make_shared<HttpLifecycle>()),
+      httpServer_(this) {
+    httpLifecycle_->server = this;
     connect(&httpServer_, &QTcpServer::newConnection, this, [this] {
         while (QTcpSocket *sock = httpServer_.nextPendingConnection()) {
             handleHttpConnection(sock);
@@ -246,6 +266,13 @@ McpServer::McpServer(
 }
 
 McpServer::~McpServer() {
+    if (httpLifecycle_) {
+        std::lock_guard<std::mutex> lock(httpLifecycle_->mutex);
+        httpLifecycle_->server = nullptr;
+    }
+    if (cancellationRegistry_) {
+        cancellationRegistry_->cancelAll();
+    }
     stopLoopbackHttp();
 }
 
@@ -477,18 +504,83 @@ QString McpServer::detectProtocolVersion(const QJsonObject &request, const McpRe
     return QString::fromLatin1(kMcpVersion2025);
 }
 
-void McpServer::handleCancelledNotification(const QJsonObject &params) {
+bool McpServer::validateSessionContext(McpRequestContext &ctx, QString *errorCodeOut) const {
+    const QString trimmedSid = ctx.sessionId.trimmed();
+    if (trimmedSid.isEmpty()) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = sessions_.constFind(trimmedSid);
+    if (it == sessions_.constEnd()) {
+        if (errorCodeOut) {
+            *errorCodeOut = QStringLiteral("unknown_mcp_session");
+        }
+        return false;
+    }
+    if (ctx.callerId.trimmed().isEmpty()) {
+        ctx.callerId = it->callerId;
+    } else if (!it->callerId.isEmpty() && normalizeCallerId(ctx) != it->callerId) {
+        if (errorCodeOut) {
+            *errorCodeOut = QStringLiteral("mcp_session_caller_mismatch");
+        }
+        return false;
+    }
+    return true;
+}
+
+void McpServer::handleCancelledNotification(const QJsonObject &params, const McpRequestContext &ctx) {
     const QJsonValue reqId = params.contains(QStringLiteral("requestId"))
         ? params.value(QStringLiteral("requestId"))
         : params.value(QStringLiteral("id"));
-    const QString reqKey = canonicalRequestCancelKey(reqId);
+    const QString reqKey = scopedRequestCancelKey(ctx, reqId);
     if (!reqKey.isEmpty()) {
-        (void)cancellationRegistry_.cancel(reqKey);
+        (void)cancellationRegistry_->cancel(reqKey);
     }
     const QString taskId = params.value(QStringLiteral("taskId")).toString().trimmed();
     if (!taskId.isEmpty()) {
-        (void)cancellationRegistry_.cancel(QStringLiteral("task:") + taskId);
+        const QString caller = normalizeCallerId(ctx);
+        if (getTaskForCaller(taskId, caller).has_value()) {
+            (void)cancellationRegistry_->cancel(QStringLiteral("task:") + taskId);
+        }
     }
+}
+
+void McpServer::finishAsyncTaskWithLifecycle(
+    const std::shared_ptr<HttpLifecycle> &lifecycle,
+    const std::shared_ptr<Core::CancellationRegistry> &registry,
+    const QString &taskId,
+    const QString &taskCancelKey,
+    const QString &version,
+    const QJsonObject &rawResult
+) {
+    if (registry) {
+        registry->unregister(taskCancelKey);
+    }
+    if (!lifecycle) {
+        return;
+    }
+    bool isErr = false;
+    const QJsonObject finalRes = formatAsyncToolResult(rawResult, version, &isErr);
+    std::lock_guard<std::mutex> lock(lifecycle->mutex);
+    McpServer *srv = lifecycle->server;
+    if (!srv) {
+        return;
+    }
+    if (QThread::currentThread() == srv->thread()) {
+        (void)srv->completeTask(taskId, finalRes, isErr);
+        return;
+    }
+    QMetaObject::invokeMethod(
+        srv,
+        [lifecycle, taskId, finalRes, isErr]() {
+            std::lock_guard<std::mutex> qLock(lifecycle->mutex);
+            if (!lifecycle->server) {
+                return;
+            }
+            (void)lifecycle->server->completeTask(taskId, finalRes, isErr);
+        },
+        Qt::QueuedConnection
+    );
 }
 
 QJsonObject McpServer::handleJsonRpc(const QJsonObject &request, const McpRequestContext &ctx) {
@@ -533,12 +625,6 @@ void McpServer::handleJsonRpcAsync(
         return;
     }
 
-    if (method == QLatin1String("notifications/cancelled")) {
-        handleCancelledNotification(params);
-        finish({});
-        return;
-    }
-
     if (method == QLatin1String("initialize")) {
         finish(handleInitialize(id, params, ctx));
         return;
@@ -550,24 +636,21 @@ void McpServer::handleJsonRpcAsync(
 
     McpRequestContext validatedCtx = ctx;
     const QString trimmedSid = ctx.sessionId.trimmed();
-    if (!trimmedSid.isEmpty()) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = sessions_.constFind(trimmedSid);
-        if (it == sessions_.constEnd()) {
-            finish(Core::makeJsonRpcError(id, -32001, QStringLiteral("unknown_mcp_session")));
-            return;
-        }
-        if (validatedCtx.callerId.trimmed().isEmpty()) {
-            validatedCtx.callerId = it->callerId;
-        } else if (!it->callerId.isEmpty() && normalizeCallerId(validatedCtx) != it->callerId) {
-            finish(Core::makeJsonRpcError(id, -32001, QStringLiteral("mcp_session_caller_mismatch")));
-            return;
-        }
+    QString sessionErr;
+    if (!validateSessionContext(validatedCtx, &sessionErr)) {
+        finish(Core::makeJsonRpcError(id, -32001, sessionErr));
+        return;
     }
 
     const QString version = detectProtocolVersion(request, validatedCtx);
     if (version == QLatin1String(kMcpVersion2025) && trimmedSid.isEmpty()) {
         finish(Core::makeJsonRpcError(id, -32001, QStringLiteral("mcp_session_required")));
+        return;
+    }
+
+    if (method == QLatin1String("notifications/cancelled")) {
+        handleCancelledNotification(params, validatedCtx);
+        finish({});
         return;
     }
 
@@ -1397,7 +1480,7 @@ void McpServer::advanceTaskAfterElicitation(
             QJsonObject{},
             /*updateElicitation=*/true
         );
-        (void)cancellationRegistry_.cancel(QStringLiteral("task:") + tid);
+        (void)cancellationRegistry_->cancel(QStringLiteral("task:") + tid);
         return;
     }
 
@@ -1501,20 +1584,19 @@ void McpServer::advanceTaskAfterElicitation(
         }
     } else if (tool.asyncHandler) {
         const QString taskCancelKey = QStringLiteral("task:") + tid;
-        const std::stop_token tok = cancellationRegistry_.registerToken(taskCancelKey);
+        const std::stop_token tok = cancellationRegistry_->registerToken(taskCancelKey);
         auto completed = std::make_shared<std::atomic<bool>>(false);
+        auto lifecycle = httpLifecycle_;
+        auto registry = cancellationRegistry_;
         tool.asyncHandler(
             args,
             resumeCtx,
             tok,
-            [this, tid, taskCancelKey, version, completed](const QJsonObject &rawResult) {
+            [lifecycle, registry, tid, taskCancelKey, version, completed](const QJsonObject &rawResult) {
                 if (completed->exchange(true)) {
                     return;
                 }
-                cancellationRegistry_.unregister(taskCancelKey);
-                bool isErr = false;
-                const QJsonObject finalRes = formatAsyncToolResult(rawResult, version, &isErr);
-                (void)completeTask(tid, finalRes, isErr);
+                finishAsyncTaskWithLifecycle(lifecycle, registry, tid, taskCancelKey, version, rawResult);
             }
         );
     }
@@ -1573,7 +1655,11 @@ void McpServer::handleToolsCallAsync(
 
     const QJsonValue progressToken = meta.value(QStringLiteral("progressToken"));
     if (notify && !progressToken.isUndefined() && !progressToken.isNull()) {
-        enrichedCtx.reportProgress = [notify, progressToken](double progress, double total, const QString &message) {
+        auto lifecycle = httpLifecycle_;
+        enrichedCtx.reportProgress = [lifecycle, notify, progressToken](double progress, double total, const QString &message) {
+            if (!lifecycle) {
+                return;
+            }
             QJsonObject progressParams{
                 {QStringLiteral("progressToken"), progressToken},
                 {QStringLiteral("progress"), progress},
@@ -1584,7 +1670,29 @@ void McpServer::handleToolsCallAsync(
             if (!message.isEmpty()) {
                 progressParams.insert(QStringLiteral("message"), message);
             }
-            notify(QStringLiteral("notifications/progress"), progressParams);
+            std::unique_lock<std::mutex> lock(lifecycle->mutex);
+            McpServer *srv = lifecycle->server;
+            if (!srv) {
+                return;
+            }
+            if (QThread::currentThread() == srv->thread()) {
+                lock.unlock();
+                notify(QStringLiteral("notifications/progress"), progressParams);
+                return;
+            }
+            QMetaObject::invokeMethod(
+                srv,
+                [lifecycle, notify, progressParams]() {
+                    {
+                        std::lock_guard<std::mutex> qLock(lifecycle->mutex);
+                        if (!lifecycle->server) {
+                            return;
+                        }
+                    }
+                    notify(QStringLiteral("notifications/progress"), progressParams);
+                },
+                Qt::QueuedConnection
+            );
         };
     }
 
@@ -1675,7 +1783,7 @@ void McpServer::handleToolsCallAsync(
                 return;
             }
             const QString taskCancelKey = QStringLiteral("task:") + taskId;
-            const std::stop_token tok = cancellationRegistry_.registerToken(taskCancelKey);
+            const std::stop_token tok = cancellationRegistry_->registerToken(taskCancelKey);
             const auto rec = getTaskForCaller(taskId, enrichedCtx.callerId);
             QJsonObject res{
                 {QStringLiteral("task"), rec.has_value() ? rec->toTaskStatusJson() : QJsonObject{{QStringLiteral("taskId"), taskId}, {QStringLiteral("status"), QStringLiteral("working")}}},
@@ -1686,43 +1794,69 @@ void McpServer::handleToolsCallAsync(
             finish(Core::makeJsonRpcResult(id, res));
 
             auto completed = std::make_shared<std::atomic<bool>>(false);
+            auto lifecycle = httpLifecycle_;
+            auto registry = cancellationRegistry_;
             tool.asyncHandler(
                 args,
                 enrichedCtx,
                 tok,
-                [this, taskId, taskCancelKey, version, completed](const QJsonObject &rawResult) {
+                [lifecycle, registry, taskId, taskCancelKey, version, completed](const QJsonObject &rawResult) {
                     if (completed->exchange(true)) {
                         return;
                     }
-                    cancellationRegistry_.unregister(taskCancelKey);
-                    bool isErr = false;
-                    const QJsonObject finalRes = formatAsyncToolResult(rawResult, version, &isErr);
-                    (void)completeTask(taskId, finalRes, isErr);
+                    finishAsyncTaskWithLifecycle(lifecycle, registry, taskId, taskCancelKey, version, rawResult);
                 }
             );
             return;
         }
 
-        const QString reqKey = canonicalRequestCancelKey(id);
+        const QString reqKey = scopedRequestCancelKey(enrichedCtx, id);
         const QString cancelKey = reqKey.isEmpty()
             ? (QStringLiteral("req:anon:") + QString::fromLatin1(Crypto::randomBytes(8).toHex()))
             : reqKey;
-        const std::stop_token tok = cancellationRegistry_.registerToken(cancelKey);
+        const std::stop_token tok = cancellationRegistry_->registerToken(cancelKey);
         auto completed = std::make_shared<std::atomic<bool>>(false);
+        auto lifecycle = httpLifecycle_;
+        auto registry = cancellationRegistry_;
         tool.asyncHandler(
             args,
             enrichedCtx,
             tok,
-            [this, id, cancelKey, version, respond = std::move(respond), completed](const QJsonObject &rawResult) {
+            [lifecycle, registry, id, cancelKey, version, respond = std::move(respond), completed](const QJsonObject &rawResult) mutable {
                 if (completed->exchange(true)) {
                     return;
                 }
-                cancellationRegistry_.unregister(cancelKey);
-                if (!respond) {
+                if (registry) {
+                    registry->unregister(cancelKey);
+                }
+                if (!respond || !lifecycle) {
                     return;
                 }
                 const QJsonObject formatted = formatAsyncToolResult(rawResult, version);
-                respond(Core::makeJsonRpcResult(id, formatted));
+                const QJsonObject rpcResp = Core::makeJsonRpcResult(id, formatted);
+                std::unique_lock<std::mutex> lock(lifecycle->mutex);
+                McpServer *srv = lifecycle->server;
+                if (!srv) {
+                    return;
+                }
+                if (QThread::currentThread() == srv->thread()) {
+                    lock.unlock();
+                    respond(rpcResp);
+                    return;
+                }
+                QMetaObject::invokeMethod(
+                    srv,
+                    [lifecycle, respond = std::move(respond), rpcResp]() {
+                        {
+                            std::lock_guard<std::mutex> qLock(lifecycle->mutex);
+                            if (!lifecycle->server) {
+                                return;
+                            }
+                        }
+                        respond(rpcResp);
+                    },
+                    Qt::QueuedConnection
+                );
             }
         );
         return;
@@ -1987,7 +2121,7 @@ QJsonObject McpServer::handleTasksCancel(const QJsonValue &id, const QJsonObject
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("task_already_terminal"));
     }
 
-    (void)cancellationRegistry_.cancel(QStringLiteral("task:") + tid);
+    (void)cancellationRegistry_->cancel(QStringLiteral("task:") + tid);
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (store_ && store_->isOpen()) {
@@ -2190,6 +2324,7 @@ void McpServer::handleHttpConnection(QTcpSocket *socket) {
         if (headerEnd < 0) {
             if (buf->size() > kMaxHttpHeaderBytes) {
                 disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+                idleTimer->stop();
                 sendHttpJson(socket, 431, "Request Header Fields Too Large", R"({"error":"headers_too_large"})");
                 socket->disconnectFromHost();
             }
@@ -2203,12 +2338,14 @@ void McpServer::handleHttpConnection(QTcpSocket *socket) {
             const QByteArray low = line.toLower();
             if (low.startsWith("transfer-encoding:")) {
                 disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+                idleTimer->stop();
                 sendHttpJson(socket, 400, "Bad Request", R"({"error":"transfer_encoding_unsupported"})");
                 return;
             }
             if (low.startsWith("content-length:")) {
                 if (seenContentLength) {
                     disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+                    idleTimer->stop();
                     sendHttpJson(socket, 400, "Bad Request", R"({"error":"duplicate_content_length"})");
                     return;
                 }
@@ -2217,6 +2354,7 @@ void McpServer::handleHttpConnection(QTcpSocket *socket) {
                 const qint64 parsed = line.mid(15).trimmed().toLongLong(&okLen);
                 if (!okLen || parsed < 0 || parsed > kMaxHttpBodyBytes) {
                     disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+                    idleTimer->stop();
                     sendHttpJson(socket, 413, "Payload Too Large", R"({"error":"payload_too_large"})");
                     return;
                 }
@@ -2227,6 +2365,7 @@ void McpServer::handleHttpConnection(QTcpSocket *socket) {
             return;
         }
         disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+        idleTimer->stop();
         const QByteArray rawReq = buf->left(headerEnd + 4 + contentLength);
         buf->clear();
         processHttpRequest(socket, rawReq);
@@ -2326,39 +2465,77 @@ void McpServer::processHttpRequest(QTcpSocket *socket, const QByteArray &rawRequ
     const QJsonObject req = doc.object();
     McpRequestContext ctx;
     ctx.protocolVersion = QString::fromUtf8(protoHeader);
-    ctx.sessionId = QString::fromUtf8(sessionHeader);
+    ctx.sessionId = QString::fromUtf8(sessionHeader).trimmed();
     ctx.callerId = ctx.sessionId.isEmpty() ? QStringLiteral("http-bearer") : (QStringLiteral("session:") + ctx.sessionId);
+    if (ctx.sessionId.isEmpty()) {
+        ctx.connectionId = QStringLiteral("http:%1").arg(nextHttpConnId_.fetch_add(1, std::memory_order_relaxed));
+    }
 
     const bool hasId = req.contains(QStringLiteral("id"));
+    const QString reqMethod = req.value(QStringLiteral("method")).toString().trimmed();
+    McpRequestContext validatedHttpCtx = ctx;
+    const bool sessionValidForCancel =
+        (reqMethod != QLatin1String("initialize") && reqMethod != QLatin1String("server/discover"))
+        && validateSessionContext(validatedHttpCtx);
+    const QString reqCancelKey = sessionValidForCancel
+        ? scopedRequestCancelKey(validatedHttpCtx, req.value(QStringLiteral("id")))
+        : QString();
+
     QPointer<QTcpSocket> sockPtr(socket);
-    const QString reqCancelKey = canonicalRequestCancelKey(req.value(QStringLiteral("id")));
+    std::shared_ptr<HttpLifecycle> lifecycle = httpLifecycle_;
+    std::shared_ptr<Core::CancellationRegistry> registry = cancellationRegistry_;
     if (!reqCancelKey.isEmpty()) {
-        connect(socket, &QTcpSocket::disconnected, this, [this, reqCancelKey] {
-            (void)cancellationRegistry_.cancel(reqCancelKey);
+        connect(socket, &QTcpSocket::disconnected, this, [registry, reqCancelKey] {
+            if (registry) {
+                (void)registry->cancel(reqCancelKey);
+            }
         });
     }
 
     handleJsonRpcAsync(
         req,
         ctx,
-        [this, sockPtr, hasId, sessionHeader, protoHeader](const QJsonObject &resp) {
-            if (!sockPtr) {
+        [lifecycle, sockPtr, hasId, sessionHeader, protoHeader](const QJsonObject &resp) {
+            if (!lifecycle) {
                 return;
             }
-            if (!hasId || resp.isEmpty()) {
-                sendHttpJson(sockPtr, 202, "Accepted", "");
+            auto deliverOnServerThread = [sockPtr, hasId, sessionHeader, protoHeader](McpServer *srv, const QJsonObject &rpcResp) {
+                if (!srv || !sockPtr) {
+                    return;
+                }
+                if (!hasId || rpcResp.isEmpty()) {
+                    srv->sendHttpJson(sockPtr.data(), 202, "Accepted", "");
+                    return;
+                }
+                const QJsonObject resObj = rpcResp.value(QStringLiteral("result")).toObject();
+                const QByteArray outSess = resObj.value(QStringLiteral("sessionId")).toString().toUtf8();
+                const QByteArray outProto = resObj.value(QStringLiteral("protocolVersion")).toString().toUtf8();
+                srv->sendHttpJson(
+                    sockPtr.data(),
+                    200,
+                    "OK",
+                    QJsonDocument(rpcResp).toJson(QJsonDocument::Compact),
+                    outSess.isEmpty() ? sessionHeader : outSess,
+                    outProto.isEmpty() ? protoHeader : outProto
+                );
+            };
+
+            std::lock_guard<std::mutex> lock(lifecycle->mutex);
+            McpServer *srv = lifecycle->server;
+            if (!srv) {
                 return;
             }
-            const QJsonObject resObj = resp.value(QStringLiteral("result")).toObject();
-            const QByteArray outSess = resObj.value(QStringLiteral("sessionId")).toString().toUtf8();
-            const QByteArray outProto = resObj.value(QStringLiteral("protocolVersion")).toString().toUtf8();
-            sendHttpJson(
-                sockPtr,
-                200,
-                "OK",
-                QJsonDocument(resp).toJson(QJsonDocument::Compact),
-                outSess.isEmpty() ? sessionHeader : outSess,
-                outProto.isEmpty() ? protoHeader : outProto
+            if (QThread::currentThread() == srv->thread()) {
+                deliverOnServerThread(srv, resp);
+                return;
+            }
+            QMetaObject::invokeMethod(
+                srv,
+                [lifecycle, deliverOnServerThread, resp]() {
+                    std::lock_guard<std::mutex> qLock(lifecycle->mutex);
+                    deliverOnServerThread(lifecycle->server, resp);
+                },
+                Qt::QueuedConnection
             );
         }
     );
@@ -2373,6 +2550,13 @@ void McpServer::sendHttpJson(
     const QByteArray &protocolVersionHeader,
     const QByteArray &extraHeaders
 ) {
+    if (!socket) {
+        return;
+    }
+    if (QThread::currentThread() != thread() || QThread::currentThread() != socket->thread()) {
+        Q_ASSERT_X(false, "McpServer::sendHttpJson", "sendHttpJson must execute on McpServer/socket thread");
+        return;
+    }
     QByteArray resp;
     resp += "HTTP/1.1 " + QByteArray::number(statusCode) + " " + statusText + "\r\n";
     resp += "Content-Type: application/json; charset=utf-8\r\n";

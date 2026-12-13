@@ -225,13 +225,20 @@ QJsonObject AcpAgentManifest::toUnsignedA2aCard(const QString &baseUrl) const {
         }
     } else if (!capabilities.isEmpty()) {
         for (const QString &cap : capabilities) {
+            const QString sid = cap;
             const QJsonObject raw{
-                {QStringLiteral("id"), cap},
+                {QStringLiteral("id"), sid},
                 {QStringLiteral("name"), cap},
                 {QStringLiteral("description"), QStringLiteral("Capability: ") + cap},
             };
             a2aSkills.append(normalizeA2aSkill(raw, *this, cap, cap, QStringLiteral("Capability: ") + cap));
         }
+    }
+    if (a2aSkills.isEmpty()) {
+        const QString fallbackId = agentId.trimmed().isEmpty()
+            ? QStringLiteral("default")
+            : (agentId.trimmed() + QStringLiteral(":default"));
+        a2aSkills.append(normalizeA2aSkill(QJsonObject{}, *this, fallbackId, name, description));
     }
 
     QJsonObject card{
@@ -567,11 +574,29 @@ QJsonObject AgentsDirProjection::projectCombinedWellKnownCard(
         }
     }
 
+    if (skills.isEmpty()) {
+        skills.append(QJsonObject{
+            {QStringLiteral("id"), QStringLiteral("mesh:discover")},
+            {QStringLiteral("name"), QStringLiteral("Mesh Discovery & Health")},
+            {QStringLiteral("description"),
+             QStringLiteral("Query local Omarchy mesh status, privacy shield state, and registered agent capabilities.")},
+            {QStringLiteral("tags"),
+             QJsonArray{
+                 QStringLiteral("omarchy"),
+                 QStringLiteral("mesh"),
+                 QStringLiteral("discovery"),
+                 QStringLiteral("health"),
+             }},
+            {QStringLiteral("examples"),
+             QJsonArray{QStringLiteral("Query local mesh health and privacy status via omarchy-meshd")}},
+        });
+    }
+
     QJsonObject card{
         {QStringLiteral("schema"), QStringLiteral("a2a.agent-card/v1")},
         {QStringLiteral("name"), serviceName},
         {QStringLiteral("description"), QStringLiteral("Omarchy Local Mesh Agent Directory Projection")},
-        {QStringLiteral("version"), QStringLiteral("0.2.0")},
+        {QStringLiteral("version"), QStringLiteral("0.2.1")},
         {QStringLiteral("supportedInterfaces"), buildSupportedInterfaces(effectiveUrl)},
         {QStringLiteral("defaultInputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},
         {QStringLiteral("defaultOutputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},

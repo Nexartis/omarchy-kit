@@ -132,6 +132,24 @@ bool CancellationRegistry::cancel(const QString &id) {
     return true;
 }
 
+void CancellationRegistry::cancelAll() {
+    std::vector<std::stop_source> toStop;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        toStop.reserve(entries_.size());
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (!it.value().cancelled) {
+                it.value().cancelled = true;
+                toStop.push_back(it.value().source);
+            }
+        }
+    }
+
+    for (std::stop_source &src : toStop) {
+        src.request_stop();
+    }
+}
+
 void CancellationRegistry::unregister(const QString &id) {
     const QString cleanId = id.trimmed();
     if (cleanId.isEmpty()) {

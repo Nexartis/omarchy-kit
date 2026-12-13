@@ -2291,7 +2291,7 @@
           <div class="step-content">
             <h3 class="step-title">Install Prerequisites &amp; Clone</h3>
             <p class="step-desc">System build dependencies on Arch / Omarchy Linux and repository checkout.</p>
-            <div class="code-box step-code">$ sudo pacman -S --needed git base-devel cmake ninja pkgconf dbus openssl sqlcipher qt6-base qt6-declarative<br>$ git clone https://github.com/Nexartis/omarchy-kit.git &amp;&amp; cd omarchy-kit</div>
+            <div class="code-box step-code">$ sudo pacman -S --needed git base-devel cmake ninja pkgconf dbus openssl sqlcipher qt6-base qt6-declarative qt6-wayland python python-cryptography<br>$ git clone https://github.com/Nexartis/omarchy-kit.git &amp;&amp; cd omarchy-kit</div>
           </div>
         </div>
 
@@ -2311,7 +2311,7 @@
           <div class="step-content">
             <h3 class="step-title">Start the Mesh</h3>
             <p class="step-desc">Enable socket-activated omarchy-meshd and inspect broker status.</p>
-            <div class="code-box step-code">$ systemctl --user daemon-reload &amp;&amp; systemctl --user enable --now omarchy-meshd.socket<br>$ omarchy-meshd status</div>
+            <div class="code-box step-code">$ export PATH="$HOME/.local/bin:$PATH"<br>$ systemctl --user daemon-reload &amp;&amp; systemctl --user enable --now omarchy-meshd.socket<br>$ omarchy-meshd status</div>
           </div>
         </div>
       </div>
@@ -2326,7 +2326,7 @@
           <div><span class="term-prompt">$</span> cd omarchy-kit</div>
           <div><span class="term-prompt">$</span> cmake --build build -j &amp;&amp; ctest --test-dir build --output-on-failure</div>
           <div>&nbsp;</div>
-          <div><span class="term-prompt">✓</span> OmarchyKit v0.2.0 Ready.</div>
+          <div><span class="term-prompt">✓</span> OmarchyKit v0.2.1 Ready.</div>
         </div>
       </div>
 

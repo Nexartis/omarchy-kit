@@ -4,6 +4,20 @@ All notable changes to Nexartis OmarchyKit are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-13
+
+### Security
+- **ACP Tool Call Hardening (`AcpClient::isPermittedToolCall`):** Ported all fail-closed invariants: require explicit non-empty string `name` (never fall back to untrusted `title` or case aliases); unconditionally reject dangerous ACP `kind` values (`execute`, `edit`, `delete`, `move`, `switch_mode`, non-strings) across direct MCP tools, `call_mcp_tool`, and `read_file`; validate all argument containers (`arguments`, `args`, `rawInput` as object or JSON string, `input`, `params`, `parameters`, `toolInput`), case-variant duplicate keys, `locations[]` array entries, and nested server-routing overrides in `call_mcp_tool`; require existing `read_file` targets to be canonical regular files (`QFileInfo::isFile()` + `S_ISREG`), rejecting directories, FIFOs, and device nodes named `*.json`; add `run_workflow`, `invoke_subagent`, and `swarm` to `deniedToolNames()`.
+- **MCP Cancellation Namespacing & Authentication (`McpServer`):** Namespaced request cancellation keys by normalized `(callerId, sessionId, connectionId, requestId)` so concurrent clients sharing `"id": 1` cannot abort each other; moved `notifications/cancelled` dispatch after session/caller authentication (`validateSessionContext` + `mcp_session_required`); enforced caller ownership (`getTaskForCaller`) before cancelling `task:<taskId>` via `notifications/cancelled`.
+- **MeshDaemon Non-UI Redaction & Sandbox DoS Prevention (`MeshDaemon`):** Redacted `active_context_id` in `health` / `health.v2` and `lock.context_id` in `privacy.shield.enable` responses for non-UI callers (`!peer.isTrustedUiScope`), and blocked sandboxed/browser peers (`isSandboxProcess || isBrowserOrigin`) from invoking `privacy.shield.enable` (`-32001`) to prevent persistent lock-out DoS.
+
+### Fixed
+- **MCP HTTP Idle Timer & Cross-Thread Response Delivery (`McpServer`):** Stopped `idleTimer` once HTTP request parsing hands off to `processHttpRequest` so async tools exceeding 5 seconds are not disconnected prematurely; marshaled `sendHttpJson` onto the socket thread via `QMetaObject::invokeMethod(..., Qt::QueuedConnection)` with lifecycle synchronization when async tool handlers complete on background threads.
+- **Empty `agents.d` A2A v1.0 Card Conformance (`AgentsDirProjection`):** Injected a default `mesh:discover` skill (with non-empty `tags[]` and `examples[]`) when `agents.d` yields zero valid manifests or empty skills so `projectCombinedWellKnownCard()` always produces a valid A2A v1.0 Agent Card.
+
+### Changed & Community
+- **Packaging, CI & Community Templates:** Bumped version to `0.2.1` across CMake, `omarchy-meshd`, `packaging/PKGBUILD`, `examples/minimal-daemon`, and docs (`find_package(OmarchyKit 0.2 ...)`, `SECURITY.md` `0.2.x`); added `qt6-wayland`, `python`, `python-cryptography`, and `PATH="$HOME/.local/bin:$PATH"` to `site/index.html` Arch quickstart; added ASan+UBSan+LSan CI job in `.github/workflows/ci.yml`, tagged release workflow in `.github/workflows/release.yml`, issue/PR templates, `CODEOWNERS`, `examples/minimal-daemon/README.md`, and expanded `REUSE.toml` coverage to `.github/**`.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

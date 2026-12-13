@@ -159,7 +159,7 @@ int runOperatorCommand(
 int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("omarchy-meshd"));
-    app.setApplicationVersion(QStringLiteral("0.2.0"));
+    app.setApplicationVersion(QStringLiteral("0.2.1"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral(

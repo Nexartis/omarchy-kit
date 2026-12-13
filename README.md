@@ -1,4 +1,4 @@
-# Nexartis OmarchyKit (`OmarchyKit` v0.2.0)
+# Nexartis OmarchyKit (`OmarchyKit` v0.2.1)
 
 Pure MIT-licensed C++20 / Qt 6 (`6.8+`) / OpenSSL (`3.5+`) foundational SDK for headless Omarchy daemons, post-quantum cryptographic identity and delegation, 4-plane local agent mesh orchestration, and Omarchy desktop UI integration.
 
@@ -124,11 +124,11 @@ cmake --build build --target omarchy_kit_ui_qml_qmllint
 
 ```cmake
 # Headless daemon (zero Qt6::Gui / Qt6::Quick required):
-find_package(OmarchyKit 0.1 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh)
+find_package(OmarchyKit 0.2 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh)
 target_link_libraries(my_daemon PRIVATE OmarchyKit::AgentMesh)
 
 # Desktop app with Omarchy theme + QML components:
-find_package(OmarchyKit 0.1 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
+find_package(OmarchyKit 0.2 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
 target_link_libraries(my_app PRIVATE OmarchyKit::UI OmarchyKit::AgentMesh)
 ```
 

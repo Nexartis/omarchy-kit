@@ -2,30 +2,233 @@
 #include "omarchy_kit/agent_mesh/acp_client.hpp"
 
 #include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
+#include "omarchy_kit/crypto/jcs_canonicalizer.hpp"
 
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
+
+#include <cmath>
+#include <limits>
+#include <sys/stat.h>
 
 namespace OmarchyKit::AgentMesh {
 
 namespace {
 
-QJsonObject extractToolArgs(const QJsonObject &toolCall) {
-    for (const char *key : {"arguments", "args", "rawInput"}) {
-        const QJsonValue v = toolCall.value(QLatin1String(key));
-        if (v.isObject() && !v.toObject().isEmpty()) {
-            return v.toObject();
+bool isValidServerName(const QString &srv) {
+    static const QRegularExpression kServerRe(QStringLiteral("\\A[a-z0-9][a-z0-9._-]*\\z"));
+    return kServerRe.match(srv).hasMatch() && !srv.contains(QLatin1String(".."));
+}
+
+bool isValidToolPrefix(const QString &prefix) {
+    static const QRegularExpression kPrefixRe(QStringLiteral("\\A[a-z0-9][a-z0-9_.-]*\\z"));
+    return kPrefixRe.match(prefix).hasMatch() && !prefix.contains(QLatin1String(".."));
+}
+
+bool isValidDirectTail(const QString &tail) {
+    static const QRegularExpression kTailRe(QStringLiteral("\\A[a-z0-9_]+\\z"));
+    return kTailRe.match(tail).hasMatch();
+}
+
+bool isValidMcpInnerSyntax(const QString &inner, const QString &tail) {
+    static const QRegularExpression kInnerRe(QStringLiteral("\\A[a-z0-9_.-]+\\z"));
+    return kInnerRe.match(inner).hasMatch()
+        && !inner.contains(QLatin1String(".."))
+        && !tail.startsWith(QLatin1Char('-'))
+        && !tail.startsWith(QLatin1Char('.'));
+}
+
+bool isDangerousKind(const QString &kind) {
+    return kind == QLatin1String("execute")
+        || kind == QLatin1String("edit")
+        || kind == QLatin1String("delete")
+        || kind == QLatin1String("move")
+        || kind == QLatin1String("switch_mode")
+        || kind == QLatin1String("write")
+        || kind == QLatin1String("terminal")
+        || kind == QLatin1String("exec")
+        || kind == QLatin1String("shell")
+        || kind == QLatin1String("patch");
+}
+
+bool isSafeDirectMcpKind(const QString &kind) {
+    return kind.isEmpty()
+        || kind == QLatin1String("other")
+        || kind == QLatin1String("read")
+        || kind == QLatin1String("search")
+        || kind == QLatin1String("think")
+        || kind == QLatin1String("fetch");
+}
+
+bool isToolCallMetaKey(const QString &kl) {
+    return kl == QLatin1String("toolcallid")
+        || kl == QLatin1String("id")
+        || kl == QLatin1String("name")
+        || kl == QLatin1String("title")
+        || kl == QLatin1String("kind")
+        || kl == QLatin1String("status");
+}
+
+bool isArgContainerKey(const QString &kl) {
+    return kl == QLatin1String("arguments")
+        || kl == QLatin1String("args")
+        || kl == QLatin1String("rawinput")
+        || kl == QLatin1String("input")
+        || kl == QLatin1String("params")
+        || kl == QLatin1String("parameters")
+        || kl == QLatin1String("toolinput");
+}
+
+bool isReadFilePathKey(const QString &kl) {
+    return kl == QLatin1String("path")
+        || kl == QLatin1String("file_path")
+        || kl == QLatin1String("filepath");
+}
+
+bool isReadFileOptScalarKey(const QString &kl) {
+    return kl == QLatin1String("startline")
+        || kl == QLatin1String("start_line")
+        || kl == QLatin1String("endline")
+        || kl == QLatin1String("end_line")
+        || kl == QLatin1String("byteoffset")
+        || kl == QLatin1String("byte_offset")
+        || kl == QLatin1String("offset")
+        || kl == QLatin1String("limit")
+        || kl == QLatin1String("linestart")
+        || kl == QLatin1String("lineend");
+}
+
+bool isLocationOptScalarKey(const QString &kl) {
+    return kl == QLatin1String("line")
+        || kl == QLatin1String("column")
+        || kl == QLatin1String("startline")
+        || kl == QLatin1String("start_line")
+        || kl == QLatin1String("endline")
+        || kl == QLatin1String("end_line");
+}
+
+bool isCallMcpServerKey(const QString &kl) {
+    return kl == QLatin1String("servername")
+        || kl == QLatin1String("server_name")
+        || kl == QLatin1String("server");
+}
+
+bool isCallMcpToolKey(const QString &kl) {
+    return kl == QLatin1String("toolname")
+        || kl == QLatin1String("tool_name")
+        || kl == QLatin1String("tool")
+        || kl == QLatin1String("name");
+}
+
+bool isCallMcpArgsKey(const QString &kl) {
+    return kl == QLatin1String("arguments")
+        || kl == QLatin1String("args")
+        || kl == QLatin1String("input")
+        || kl == QLatin1String("params")
+        || kl == QLatin1String("parameters");
+}
+
+bool isNestedServerKey(const QString &kl) {
+    return kl == QLatin1String("servername")
+        || kl == QLatin1String("server_name")
+        || kl == QLatin1String("serverid")
+        || kl == QLatin1String("server_id")
+        || kl == QLatin1String("mcpserver")
+        || kl == QLatin1String("mcp_server")
+        || kl == QLatin1String("server");
+}
+
+bool isIntScalar(const QJsonValue &val) {
+    if (val.isNull()) {
+        return true;
+    }
+    if (!val.isDouble()) {
+        return false;
+    }
+    const double d = val.toDouble();
+    return std::isfinite(d)
+        && std::floor(d) == d
+        && d >= -9007199254740991.0
+        && d <= 9007199254740991.0;
+}
+
+bool parseArgContainer(const QJsonValue &val, QVector<QJsonObject> &out) {
+    if (val.isNull() || val.isUndefined()) {
+        return true;
+    }
+    if (val.isObject()) {
+        const QJsonObject obj = val.toObject();
+        if (!obj.isEmpty()) {
+            out.append(obj);
+        }
+        return true;
+    }
+    if (val.isString()) {
+        const QString text = val.toString().trimmed();
+        if (text.isEmpty()) {
+            return true;
+        }
+        const auto doc = Crypto::JcsCanonicalizer::parseStrictJson(text.toUtf8());
+        if (!doc.has_value() || !doc->isObject()) {
+            return false;
+        }
+        const QJsonObject obj = doc->object();
+        if (!obj.isEmpty()) {
+            out.append(obj);
+        }
+        return true;
+    }
+    return false;
+}
+
+bool collectAllArgContainers(const QJsonObject &toolCall, QVector<QJsonObject> &out) {
+    for (auto it = toolCall.constBegin(); it != toolCall.constEnd(); ++it) {
+        const QString kl = it.key().trimmed().toLower();
+        if (!isArgContainerKey(kl)) {
+            continue;
+        }
+        if (!parseArgContainer(it.value(), out)) {
+            return false;
         }
     }
-    return {};
+    return true;
+}
+
+bool isSchemaFilename(const QString &path) {
+    const QString fileName = QFileInfo(path).fileName().toLower();
+    return (fileName.endsWith(QLatin1String(".json")) && fileName != QLatin1String(".json"))
+        || fileName == QLatin1String("instructions.md");
+}
+
+bool isCleanAbsoluteSchemaInput(const QString &rawPath) {
+    if (rawPath.isEmpty() || rawPath != rawPath.trimmed() || rawPath.endsWith(QLatin1Char('/'))) {
+        return false;
+    }
+    for (const QChar ch : rawPath) {
+        if (ch == QChar(u'\0') || ch == QLatin1Char('\n') || ch == QLatin1Char('\r') || ch == QLatin1Char('\\')) {
+            return false;
+        }
+    }
+    if (!rawPath.startsWith(QLatin1Char('/'))) {
+        return false;
+    }
+    const QStringList parts = rawPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (parts.isEmpty() || parts.contains(QStringLiteral("..")) || parts.contains(QStringLiteral("."))) {
+        return false;
+    }
+    return isSchemaFilename(rawPath);
 }
 
 QString resolveCanonicalOrAncestorPath(const QString &rawPath) {
+    if (rawPath.isEmpty() || !rawPath.startsWith(QLatin1Char('/'))) {
+        return {};
+    }
     const QFileInfo fi(rawPath);
     if (!fi.isAbsolute() || fi.isSymLink()) {
         return {};
@@ -54,39 +257,182 @@ QString resolveCanonicalOrAncestorPath(const QString &rawPath) {
     if (tailParts.isEmpty()) {
         return canonAncestor;
     }
+    if (canonAncestor == QLatin1String("/")) {
+        return QLatin1Char('/') + tailParts.join(QLatin1Char('/'));
+    }
     return QDir::cleanPath(canonAncestor + QLatin1Char('/') + tailParts.join(QLatin1Char('/')));
 }
 
+QString xdgDirOrDefault(const char *varName, const QString &defaultDir) {
+    if (!qEnvironmentVariableIsSet(varName)) {
+        return defaultDir;
+    }
+    const QString val = qEnvironmentVariable(varName);
+    if (val.isEmpty() || val != val.trimmed() || !val.startsWith(QLatin1Char('/'))) {
+        return defaultDir;
+    }
+    const QStringList parts = val.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (parts.isEmpty() || parts.contains(QStringLiteral("..")) || parts.contains(QStringLiteral("."))) {
+        return defaultDir;
+    }
+    const QString clean = QDir::cleanPath(val);
+    if (clean == QLatin1String("/")) {
+        return defaultDir;
+    }
+    return clean;
+}
+
 QStringList allowedMcpServerRoots(const QString &server) {
-    if (server.isEmpty() || server == QLatin1String(".") || server == QLatin1String("..")
-        || server.contains(QLatin1Char('/')) || server.contains(QLatin1Char('\\')) || server.contains(QLatin1String(".."))) {
+    if (!isValidServerName(server)) {
         return {};
     }
+    const QString rawHome = qEnvironmentVariableIsSet("HOME")
+        ? qEnvironmentVariable("HOME")
+        : QDir::homePath();
+    if (rawHome.isEmpty() || rawHome != rawHome.trimmed() || !rawHome.startsWith(QLatin1Char('/'))) {
+        return {};
+    }
+    const QStringList homeParts = rawHome.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (homeParts.isEmpty() || homeParts.contains(QStringLiteral("..")) || homeParts.contains(QStringLiteral("."))) {
+        return {};
+    }
+    const QString cleanHome = QDir::cleanPath(rawHome);
+    const QString canonHome = QFileInfo(cleanHome).exists()
+        ? QFileInfo(cleanHome).canonicalFilePath()
+        : resolveCanonicalOrAncestorPath(cleanHome);
+    if (canonHome.isEmpty() || canonHome == QLatin1String("/")) {
+        return {};
+    }
+
+    const QString cfg = xdgDirOrDefault("XDG_CONFIG_HOME", cleanHome + QStringLiteral("/.config"));
+    const QString data = xdgDirOrDefault("XDG_DATA_HOME", cleanHome + QStringLiteral("/.local/share"));
+    const QString cache = xdgDirOrDefault("XDG_CACHE_HOME", cleanHome + QStringLiteral("/.cache"));
+
     QStringList candidates;
-    const QString home = QDir::homePath();
-    if (!home.isEmpty()) {
-        candidates << (home + QStringLiteral("/.gemini/antigravity-cli/mcp/") + server)
-                   << (home + QStringLiteral("/.gemini/antigravity/mcp/") + server)
-                   << (home + QStringLiteral("/.gemini/config/mcp/") + server);
-    }
-    const QString cfg = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
-    if (!cfg.isEmpty()) {
-        candidates << (cfg + QStringLiteral("/mcp/") + server)
-                   << (cfg + QStringLiteral("/opencode/mcp/") + server);
-    }
-    const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    if (!data.isEmpty()) {
-        candidates << (data + QStringLiteral("/mcp/") + server)
-                   << (data + QStringLiteral("/opencode/mcp/") + server);
-    }
+    candidates << (cleanHome + QStringLiteral("/.gemini/antigravity-cli/mcp/") + server)
+               << (cleanHome + QStringLiteral("/.gemini/antigravity/mcp/") + server)
+               << (cleanHome + QStringLiteral("/.gemini/config/mcp/") + server)
+               << (cleanHome + QStringLiteral("/.gemini/mcp/") + server)
+               << (cfg + QStringLiteral("/mcp/") + server)
+               << (cfg + QStringLiteral("/opencode/mcp/") + server)
+               << (data + QStringLiteral("/mcp/") + server)
+               << (data + QStringLiteral("/opencode/mcp/") + server)
+               << (cache + QStringLiteral("/opencode/mcp/") + server);
+
     QStringList resolvedRoots;
     for (const QString &cand : candidates) {
         const QString r = resolveCanonicalOrAncestorPath(cand);
         if (!r.isEmpty() && r != QLatin1String("/")) {
-            resolvedRoots.append(r.endsWith(QLatin1Char('/')) ? r : (r + QLatin1Char('/')));
+            const QString normalized = r.endsWith(QLatin1Char('/')) ? r : (r + QLatin1Char('/'));
+            if (!resolvedRoots.contains(normalized)) {
+                resolvedRoots.append(normalized);
+            }
         }
     }
     return resolvedRoots;
+}
+
+bool isAllowedMcpSchemaPath(const QString &rawPath, const QStringList &allowedRoots) {
+    if (allowedRoots.isEmpty() || !isCleanAbsoluteSchemaInput(rawPath)) {
+        return false;
+    }
+    const QString resolvedPath = resolveCanonicalOrAncestorPath(rawPath);
+    if (resolvedPath.isEmpty() || !isSchemaFilename(resolvedPath)) {
+        return false;
+    }
+
+    struct stat st {};
+    if (::lstat(QFile::encodeName(resolvedPath).constData(), &st) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            return false;
+        }
+    }
+    const QFileInfo resolvedFi(resolvedPath);
+    if (resolvedFi.exists() && !resolvedFi.isFile()) {
+        return false;
+    }
+
+    for (const QString &root : allowedRoots) {
+        if (root.isEmpty() || root == QLatin1String("/")) {
+            continue;
+        }
+        if (resolvedPath.startsWith(root)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool validateLocations(const QJsonValue &locationsVal, const QStringList &allowedRoots, QStringList &pathsOut) {
+    if (locationsVal.isNull() || locationsVal.isUndefined()) {
+        return true;
+    }
+    if (!locationsVal.isArray()) {
+        return false;
+    }
+    const QJsonArray arr = locationsVal.toArray();
+    for (const QJsonValue &itemVal : arr) {
+        if (!itemVal.isObject()) {
+            return false;
+        }
+        const QJsonObject item = itemVal.toObject();
+        QStringList itemPaths;
+        for (auto it = item.constBegin(); it != item.constEnd(); ++it) {
+            const QString kl = it.key().trimmed().toLower();
+            if (kl == QLatin1String("path")) {
+                if (!itemPaths.isEmpty() || !it.value().isString()) {
+                    return false;
+                }
+                const QString p = it.value().toString();
+                if (!isAllowedMcpSchemaPath(p, allowedRoots)) {
+                    return false;
+                }
+                itemPaths.append(p);
+            } else if (isLocationOptScalarKey(kl)) {
+                if (!isIntScalar(it.value())) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        if (itemPaths.isEmpty()) {
+            return false;
+        }
+        pathsOut.append(itemPaths);
+    }
+    return true;
+}
+
+bool validateNestedMcpArgs(const QJsonValue &val, const QString &expectedServer, int depth = 0) {
+    if (depth > 16) {
+        return false;
+    }
+    if (val.isObject()) {
+        const QJsonObject obj = val.toObject();
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            const QString kl = it.key().trimmed().toLower();
+            if (isNestedServerKey(kl)) {
+                if (!it.value().isString()
+                    || it.value().toString().trimmed().toLower() != expectedServer) {
+                    return false;
+                }
+            }
+            if (!validateNestedMcpArgs(it.value(), expectedServer, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (val.isArray()) {
+        for (const QJsonValue &item : val.toArray()) {
+            if (!validateNestedMcpArgs(item, expectedServer, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return true;
 }
 
 } // namespace
@@ -117,6 +463,9 @@ const QStringList &AcpClient::deniedToolNames() {
         QStringLiteral("edit_file"),
         QStringLiteral("delete_file"),
         QStringLiteral("patch_file"),
+        QStringLiteral("run_workflow"),
+        QStringLiteral("invoke_subagent"),
+        QStringLiteral("swarm"),
     };
     return kDeniedTools;
 }
@@ -127,30 +476,66 @@ bool AcpClient::isPermittedToolCall(
     const QString &mcpServerName,
     const QStringList &legacyServerNames
 ) {
-    const QString name = toolCall.value(QStringLiteral("name")).toString().trimmed().toLower();
-    const QString title = toolCall.value(QStringLiteral("title")).toString().trimmed().toLower();
-    const QString effectiveName = !name.isEmpty() ? name : title;
-    const QString prefix = toolPrefix.trimmed().toLower();
+    // 1. Validate server allowlist fail-closed.
     const QString server = mcpServerName.trimmed().toLower();
-
-    QStringList allowedServers;
-    if (!server.isEmpty()) {
-        allowedServers.append(server);
+    if (!isValidServerName(server)) {
+        return false;
     }
+    QStringList allowedServers{server};
     for (const QString &leg : legacyServerNames) {
         const QString clean = leg.trimmed().toLower();
-        if (!clean.isEmpty() && !allowedServers.contains(clean)) {
-            allowedServers.append(clean);
+        if (!clean.isEmpty()) {
+            if (!isValidServerName(clean)) {
+                return false;
+            }
+            if (!allowedServers.contains(clean)) {
+                allowedServers.append(clean);
+            }
         }
     }
 
+    // 2. Require explicit non-empty string `name` (never fall back to untrusted `title` or case aliases).
+    int nameKeyCount = 0;
+    int kindKeyCount = 0;
+    QJsonValue rawKindVal;
+    for (auto it = toolCall.constBegin(); it != toolCall.constEnd(); ++it) {
+        const QString kl = it.key().trimmed().toLower();
+        if (kl == QLatin1String("name")) {
+            if (it.key() != QLatin1String("name") || ++nameKeyCount > 1) {
+                return false;
+            }
+        } else if (kl == QLatin1String("kind")) {
+            if (++kindKeyCount > 1) {
+                return false;
+            }
+            rawKindVal = it.value();
+        }
+    }
+    const QJsonValue nameVal = toolCall.value(QStringLiteral("name"));
+    if (!nameVal.isString()) {
+        return false;
+    }
+    const QString effectiveName = nameVal.toString().trimmed().toLower();
     const QStringList &kDenied = deniedToolNames();
     if (effectiveName.isEmpty() || kDenied.contains(effectiveName)) {
         return false;
     }
 
-    auto isAllowedInnerTool = [&](const QString &inner) -> bool {
-        if (prefix.isEmpty() || inner.isEmpty() || kDenied.contains(inner)) {
+    // 3. Reject non-string and dangerous ACP kinds unconditionally regardless of tool name.
+    QString kind;
+    if (!rawKindVal.isUndefined() && !rawKindVal.isNull()) {
+        if (!rawKindVal.isString()) {
+            return false;
+        }
+        kind = rawKindVal.toString().trimmed().toLower();
+        if (isDangerousKind(kind)) {
+            return false;
+        }
+    }
+
+    const QString prefix = toolPrefix.trimmed().toLower();
+    auto isAllowedInnerTool = [&](const QString &inner, bool directSyntax) -> bool {
+        if (prefix.isEmpty() || !isValidToolPrefix(prefix) || inner.isEmpty() || kDenied.contains(inner)) {
             return false;
         }
         if (!inner.startsWith(prefix)) {
@@ -160,70 +545,187 @@ bool AcpClient::isPermittedToolCall(
         if (tail.isEmpty() || kDenied.contains(tail)) {
             return false;
         }
-        return true;
+        return directSyntax ? isValidDirectTail(tail) : isValidMcpInnerSyntax(inner, tail);
     };
 
-    // 1. Direct MCP tool matching app's prefix or server-namespaced MCP prefixes
-    if (!prefix.isEmpty() && effectiveName.startsWith(prefix)) {
-        return isAllowedInnerTool(effectiveName);
-    }
-    for (const QString &srv : allowedServers) {
-        const QStringList namespaces{
-            QStringLiteral("mcp__") + srv + QStringLiteral("__"),
-            QStringLiteral("mcp_") + srv + QLatin1Char('_'),
-            srv + QStringLiteral("__"),
-            srv + QLatin1Char('_'),
-        };
-        for (const QString &ns : namespaces) {
-            if (effectiveName.startsWith(ns)) {
-                return isAllowedInnerTool(effectiveName.mid(ns.size()));
-            }
-        }
-    }
+    const bool isGenericWrapper =
+        (effectiveName == QLatin1String("read_file") || effectiveName == QLatin1String("call_mcp_tool"));
 
-    const QJsonObject args = extractToolArgs(toolCall);
-
-    // 2. Generic call_mcp_tool wrapper strictly scoped to allowed server & toolPrefix
-    if (effectiveName == QLatin1String("call_mcp_tool")) {
-        const QString srv = args.value(QStringLiteral("ServerName"))
-                                .toString(args.value(QStringLiteral("serverName")).toString())
-                                .trimmed()
-                                .toLower();
-        const QString innerTool = args.value(QStringLiteral("ToolName"))
-                                      .toString(args.value(QStringLiteral("toolName")).toString())
-                                      .trimmed()
-                                      .toLower();
-        return !srv.isEmpty() && allowedServers.contains(srv) && isAllowedInnerTool(innerTool);
-    }
-
-    // 3. Read-only MCP schema lookup anchored strictly to canonical app-data / config MCP roots
-    if (effectiveName == QLatin1String("read_file")) {
-        const QString path = args.value(QStringLiteral("Path"))
-                                 .toString(args.value(QStringLiteral("path"))
-                                               .toString(toolCall.value(QStringLiteral("path")).toString()))
-                                 .trimmed();
-        if (path.isEmpty() || path.contains(QLatin1String("..")) || !QFileInfo(path).isAbsolute()) {
-            return false;
-        }
-        const QString resolvedPath = resolveCanonicalOrAncestorPath(path);
-        if (resolvedPath.isEmpty()) {
-            return false;
-        }
-        const QString lowerResolved = resolvedPath.toLower();
-        const bool allowedExt = lowerResolved.endsWith(QLatin1String(".json"))
-            || lowerResolved.endsWith(QLatin1String("/instructions.md"));
-        if (!allowedExt) {
-            return false;
+    // 4. Direct MCP tool matching app's prefix or server-namespaced MCP prefixes.
+    if (!isGenericWrapper) {
+        if (!prefix.isEmpty() && isValidToolPrefix(prefix) && effectiveName.startsWith(prefix)) {
+            return isSafeDirectMcpKind(kind) && isAllowedInnerTool(effectiveName, /*directSyntax=*/true);
         }
         for (const QString &srv : allowedServers) {
-            const QStringList roots = allowedMcpServerRoots(srv);
-            for (const QString &root : roots) {
-                if (lowerResolved.startsWith(root.toLower())) {
-                    return true;
+            const QStringList namespaces{
+                QStringLiteral("mcp__") + srv + QStringLiteral("__"),
+                QStringLiteral("mcp_") + srv + QLatin1Char('_'),
+                srv + QStringLiteral("__"),
+                srv + QLatin1Char('_'),
+            };
+            for (const QString &ns : namespaces) {
+                if (effectiveName.startsWith(ns)) {
+                    return isSafeDirectMcpKind(kind) && isAllowedInnerTool(effectiveName.mid(ns.size()), /*directSyntax=*/true);
                 }
             }
         }
+    }
+
+    // 5. Parse and validate all argument containers (arguments, args, rawInput, input, params, parameters, toolInput).
+    QVector<QJsonObject> argDicts;
+    if (!collectAllArgContainers(toolCall, argDicts)) {
         return false;
+    }
+
+    // 6. Generic call_mcp_tool wrapper strictly scoped to allowed server, toolPrefix, and non-overridden nested args.
+    if (effectiveName == QLatin1String("call_mcp_tool")) {
+        if (!kind.isEmpty() && kind != QLatin1String("other")) {
+            return false;
+        }
+        QStringList targets;
+        QStringList innerTools;
+        QVector<QJsonValue> nestedArgsPayloads;
+
+        for (auto it = toolCall.constBegin(); it != toolCall.constEnd(); ++it) {
+            const QString kl = it.key().trimmed().toLower();
+            if (isToolCallMetaKey(kl) || isArgContainerKey(kl)) {
+                continue;
+            }
+            if (isCallMcpServerKey(kl)) {
+                if (!it.value().isString()) {
+                    return false;
+                }
+                const QString srvVal = it.value().toString().trimmed().toLower();
+                if (!allowedServers.contains(srvVal)) {
+                    return false;
+                }
+                targets.append(srvVal);
+            } else {
+                return false;
+            }
+        }
+
+        for (const QJsonObject &d : argDicts) {
+            for (auto it = d.constBegin(); it != d.constEnd(); ++it) {
+                const QString kl = it.key().trimmed().toLower();
+                if (isCallMcpServerKey(kl)) {
+                    if (!it.value().isString()) {
+                        return false;
+                    }
+                    const QString srvVal = it.value().toString().trimmed().toLower();
+                    if (!allowedServers.contains(srvVal)) {
+                        return false;
+                    }
+                    targets.append(srvVal);
+                } else if (isCallMcpToolKey(kl)) {
+                    if (!it.value().isString()) {
+                        return false;
+                    }
+                    const QString toolVal = it.value().toString().trimmed().toLower();
+                    if (!isAllowedInnerTool(toolVal, /*directSyntax=*/false)) {
+                        return false;
+                    }
+                    innerTools.append(toolVal);
+                } else if (isCallMcpArgsKey(kl)) {
+                    if (!it.value().isNull()) {
+                        if (!it.value().isObject()) {
+                            return false;
+                        }
+                        nestedArgsPayloads.append(it.value());
+                    }
+                } else {
+                    return false;
+                }
+            }
+        }
+
+        if (targets.isEmpty() || innerTools.isEmpty()) {
+            return false;
+        }
+        const QString &resolvedServer = targets.first();
+        for (const QString &t : targets) {
+            if (t != resolvedServer) {
+                return false;
+            }
+        }
+        const QString &resolvedTool = innerTools.first();
+        for (const QString &tl : innerTools) {
+            if (tl != resolvedTool) {
+                return false;
+            }
+        }
+        for (const QJsonValue &nested : nestedArgsPayloads) {
+            if (!validateNestedMcpArgs(nested, resolvedServer)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // 7. Read-only MCP schema lookup strictly contained under canonical MCP schema roots (regular JSON or instructions.md only).
+    if (effectiveName == QLatin1String("read_file")) {
+        if (!kind.isEmpty() && kind != QLatin1String("read") && kind != QLatin1String("other")) {
+            return false;
+        }
+        QStringList allowedRoots;
+        for (const QString &srv : allowedServers) {
+            allowedRoots.append(allowedMcpServerRoots(srv));
+        }
+        if (allowedRoots.isEmpty()) {
+            return false;
+        }
+
+        QStringList paths;
+        bool seenTopPathKey = false;
+        for (auto it = toolCall.constBegin(); it != toolCall.constEnd(); ++it) {
+            const QString kl = it.key().trimmed().toLower();
+            if (isToolCallMetaKey(kl) || isArgContainerKey(kl)) {
+                continue;
+            }
+            if (kl == QLatin1String("locations")) {
+                if (!validateLocations(it.value(), allowedRoots, paths)) {
+                    return false;
+                }
+            } else if (isReadFilePathKey(kl)) {
+                if (seenTopPathKey || !it.value().isString()) {
+                    return false;
+                }
+                seenTopPathKey = true;
+                const QString p = it.value().toString();
+                if (!isAllowedMcpSchemaPath(p, allowedRoots)) {
+                    return false;
+                }
+                paths.append(p);
+            } else {
+                return false;
+            }
+        }
+
+        for (const QJsonObject &d : argDicts) {
+            bool seenDictPathKey = false;
+            for (auto it = d.constBegin(); it != d.constEnd(); ++it) {
+                const QString kl = it.key().trimmed().toLower();
+                if (isReadFilePathKey(kl)) {
+                    if (seenDictPathKey || !it.value().isString()) {
+                        return false;
+                    }
+                    seenDictPathKey = true;
+                    const QString p = it.value().toString();
+                    if (!isAllowedMcpSchemaPath(p, allowedRoots)) {
+                        return false;
+                    }
+                    paths.append(p);
+                } else if (isReadFileOptScalarKey(kl)) {
+                    if (!isIntScalar(it.value())) {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            }
+        }
+
+        return !paths.isEmpty();
     }
 
     return false;
@@ -792,11 +1294,11 @@ void AcpClient::handlePermissionRequest(const QJsonValue &id, const QJsonObject 
         }
     }
 
-    QString toolName = toolCall.value(QStringLiteral("name")).toString().trimmed().toLower();
-    if (toolName.isEmpty()) {
-        toolName = toolCall.value(QStringLiteral("title")).toString().trimmed().toLower();
-    }
-    const bool isGenericWrapper = (toolName == QLatin1String("read_file") || toolName == QLatin1String("call_mcp_tool"));
+    const QJsonValue nameVal = toolCall.value(QStringLiteral("name"));
+    const QString toolName = nameVal.isString() ? nameVal.toString().trimmed().toLower() : QString();
+    const bool isGenericWrapper = toolName.isEmpty()
+        || toolName == QLatin1String("read_file")
+        || toolName == QLatin1String("call_mcp_tool");
     const QString allowId = !allowOnceId.isEmpty() ? allowOnceId : (isGenericWrapper ? QString() : allowAlwaysId);
 
     const bool permitted = isPermittedToolCall(toolCall, toolPrefix_, identity_.appId, legacyServerNames_);

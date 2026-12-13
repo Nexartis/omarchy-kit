@@ -80,9 +80,11 @@ public:
     void sendPrompt(const QString &systemContext, const QString &userMessage);
 
     // Strict security boundary helper: denies kDeniedTools (run_command, bash, shell, exec,
-    // terminal, write_file, edit_file, delete_file, patch_file), restricts direct/namespaced
-    // tools & call_mcp_tool wrappers to toolPrefix + allowed server names, and anchors read_file
-    // exclusively to canonical MCP schema roots.
+    // terminal, write_file, edit_file, delete_file, patch_file, run_workflow, invoke_subagent,
+    // swarm), rejects untrusted title fallback and dangerous ACP kinds, validates all arg
+    // containers/locations/nested MCP server overrides, restricts direct/namespaced tools &
+    // call_mcp_tool wrappers to toolPrefix + allowed server names, and anchors read_file
+    // exclusively to canonical regular files under MCP schema roots.
     static bool isPermittedToolCall(
         const QJsonObject &toolCall,
         const QString &toolPrefix,

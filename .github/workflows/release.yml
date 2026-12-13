@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MIT
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-tarball:
+    name: Package tagged release source tarball and SHA256SUMS
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag matches CMakeLists.txt version and spec vectors
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          CMAKE_VER="$(sed -n 's/^project(OmarchyKit VERSION \([^ ]*\) .*$/\1/p' CMakeLists.txt)"
+          if [[ "${TAG_VER}" != "${CMAKE_VER}" ]]; then
+            echo "ERROR: Tag version (${TAG_VER}) does not match CMakeLists.txt version (${CMAKE_VER})"
+            exit 1
+          fi
+          python3 spec/vectors/verify_vectors.py
+
+      - name: Create source tarball and SHA256SUMS
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          TARBALL="omarchy-kit-${VERSION}.tar.gz"
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="omarchy-kit-${VERSION}/" \
+            -o "dist/${TARBALL}" "refs/tags/${GITHUB_REF_NAME}"
+          (
+            cd dist
+            sha256sum "${TARBALL}" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" \
+              "dist/omarchy-kit-${VERSION}.tar.gz" \
+              dist/SHA256SUMS \
+              --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              "dist/omarchy-kit-${VERSION}.tar.gz" \
+              dist/SHA256SUMS \
+              --title "OmarchyKit ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

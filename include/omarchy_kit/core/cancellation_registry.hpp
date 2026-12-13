@@ -30,6 +30,9 @@ public:
     // Returns true if `id` was registered, false if unknown.
     bool cancel(const QString &id);
 
+    // Cancels all currently registered tokens outside the internal lock.
+    void cancelAll();
+
     // Removes `id` from the registry, reparenting any remaining children to `id`'s parent.
     void unregister(const QString &id);
 
