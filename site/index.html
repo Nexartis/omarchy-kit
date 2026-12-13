@@ -1,0 +1,2474 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0c0d13">
+  <title>OmarchyKit — Agentic Native Architecture for Omarchy Linux</title>
+  <meta name="description" content="The MIT-licensed C++20 / Qt 6 Quick foundation for building agentic native software on Omarchy Linux. Six modular targets, the Omarchy.UI Liquid Glass library, and the headless omarchy-meshd post-quantum broker.">
+  <meta property="og:title" content="OmarchyKit — Agentic Native Architecture for Omarchy Linux">
+  <meta property="og:description" content="The MIT-licensed C++20 / Qt 6 Quick foundation for building agentic native software on Omarchy Linux. Six modular targets, the Omarchy.UI Liquid Glass library, and the headless omarchy-meshd post-quantum broker.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://nexartis.github.io/omarchy-kit/">
+  <link rel="canonical" href="https://nexartis.github.io/omarchy-kit/">
+  <meta property="og:image" content="https://nexartis.github.io/omarchy-kit/assets/0.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://nexartis.github.io/omarchy-kit/assets/0.jpg">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&family=Roboto+Mono:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-base: #0c0d13;
+      --bg-hero: #0b0910;
+      --bg-dark: #07070b;
+      --ink-primary: #f4f4f6;
+      --ink-white: #ffffff;
+      --ink-body: #92929a;
+      --ink-muted: #aaaaaa;
+      --ink-meta: #999999;
+      --ink-dim: #888888;
+      --btn-fill: #292a33;
+      --btn-border: #383943;
+      --btn-outline: #45464f;
+      --accent: #6d5df6;
+      --accent-marker: #4c38ac;
+      --glass-fill: rgba(40, 37, 48, 0.56);
+      --glass-border: #4a4650;
+      --diagram-border: #393640;
+      --strip-fill: rgba(28, 25, 36, 0.6);
+      --strip-border: #5a5460;
+      --tile-fill: #3b3742;
+      --card-rule: #55505b;
+      --card-divider: #4a4550;
+      --card-tile: #413c48;
+      --app-border: #35323d;
+      --node-fill: #2b2831;
+      --node-border: #4a4550;
+      --connector: #4b4653;
+      --port-dash: #3a3542;
+      --receipt-border: #56505e;
+      --crypto-border: #4a4652;
+      --code-border: #24212a;
+      --code-text: #9b98a3;
+      --dock-border: #46414b;
+      --dock-tile: #4b4551;
+      --gate-border: #4a454f;
+      --gate-text: #9c98a4;
+      --gate-rule: #5a5560;
+      --lock-tile: #3c3944;
+      --spinner-track: #35323c;
+      --spinner-arc: #8a8590;
+      --term-border: #303038;
+      --term-rule: #3a3a44;
+      --term-dot: #30313b;
+      --term-prompt: #52ad70;
+      --term-text: #c6c6cc;
+      --step-rule: #2a2a32;
+      --status-dot: #5bbd7a;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'Roboto Mono', monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background-color: var(--bg-base);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      background-color: var(--bg-base);
+      overflow-x: hidden;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    /* Stage Wrapper */
+    .stage {
+      position: relative;
+      width: 100%;
+      overflow: hidden;
+      isolation: isolate;
+    }
+
+    .stage-bg {
+      position: absolute;
+      inset: 0;
+      z-index: -2;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .stage-bg img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      opacity: 0.42;
+      filter: saturate(0.85) contrast(1.05);
+    }
+
+    .stage-bg::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+    }
+
+    .stage-hero {
+      background-color: var(--bg-hero);
+      min-height: 1330px;
+    }
+
+    .stage-hero .stage-bg::after {
+      background: linear-gradient(135deg, rgba(23, 15, 40, 0.88) 0%, rgba(44, 28, 75, 0.72) 52%, rgba(27, 35, 51, 0.86) 100%);
+    }
+
+    .stage-hero .stage-bg img {
+      transform: scale(1.04);
+      transition: transform 1200ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .stage-hero.is-loaded .stage-bg img {
+      transform: scale(1);
+    }
+
+    .stage-layer .stage-bg::after {
+      background: linear-gradient(145deg, rgba(23, 25, 36, 0.9) 0%, rgba(34, 37, 51, 0.78) 48%, rgba(16, 17, 24, 0.94) 100%);
+    }
+
+    .stage-design .stage-bg::after {
+      background: linear-gradient(145deg, rgba(30, 32, 42, 0.88) 0%, rgba(51, 54, 67, 0.76) 50%, rgba(25, 26, 34, 0.94) 100%);
+    }
+
+    .stage-ecosystem .stage-bg::after {
+      background: linear-gradient(160deg, rgba(23, 25, 36, 0.88) 0%, rgba(36, 39, 53, 0.76) 42%, rgba(16, 17, 24, 0.96) 100%);
+    }
+
+    .stage-quickstart .stage-bg::after {
+      background: linear-gradient(145deg, rgba(27, 28, 38, 0.9) 0%, rgba(36, 38, 50, 0.78) 50%, rgba(16, 17, 24, 0.96) 100%);
+    }
+
+    /* Container */
+    .container {
+      width: 100%;
+      max-width: 1440px;
+      margin: 0 auto;
+      padding-left: 5%;
+      padding-right: 5%;
+    }
+
+    .container-inset {
+      width: 100%;
+      max-width: 1440px;
+      margin: 0 auto;
+      padding-left: 4.4%;
+      padding-right: 4.4%;
+    }
+
+    /* Top Bar */
+    .topbar {
+      height: 132px;
+      padding-top: 38px;
+      padding-bottom: 38px;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      justify-self: start;
+    }
+
+    .brand-wordmark {
+      font-size: 23px;
+      line-height: 28px;
+      font-weight: 700;
+      color: var(--ink-primary);
+    }
+
+    .breadcrumb {
+      font-size: 18px;
+      line-height: 23px;
+      font-weight: 400;
+      color: var(--ink-meta);
+      justify-self: center;
+      white-space: nowrap;
+    }
+
+    .topbar-action {
+      justify-self: end;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      border-radius: 10px;
+      font-family: var(--font-sans);
+      font-weight: 400;
+      cursor: pointer;
+      transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+      white-space: nowrap;
+    }
+
+    .btn svg {
+      transition: transform 160ms ease;
+    }
+
+    .btn-primary {
+      height: 54px;
+      padding: 16px 24px;
+      font-size: 18px;
+      line-height: 22px;
+      color: var(--ink-white);
+      background-color: var(--btn-fill);
+      border: 1px solid var(--btn-border);
+    }
+
+    .btn-primary:hover {
+      background-color: var(--btn-border);
+    }
+
+    .btn-primary:hover .icon-arrow-right {
+      transform: translateX(3px);
+    }
+
+    .btn-topbar {
+      height: 42px;
+      padding: 10px 18px;
+      font-size: 16px;
+      line-height: 20px;
+      color: var(--ink-white);
+      background-color: var(--btn-fill);
+      border: 1px solid var(--btn-border);
+    }
+
+    .btn-topbar:hover {
+      background-color: var(--btn-border);
+    }
+
+    .btn-topbar:hover .icon-corner-arrow {
+      transform: translate(2px, 2px);
+    }
+
+    .btn-outline {
+      height: 54px;
+      padding: 14px 22px;
+      font-size: 18px;
+      line-height: 22px;
+      color: var(--ink-muted);
+      background-color: transparent;
+      border: 1px solid var(--btn-outline);
+    }
+
+    .btn-outline:hover {
+      background-color: rgba(56, 57, 67, 0.35);
+      color: var(--ink-white);
+      border-color: var(--glass-border);
+    }
+
+    .btn-outline:hover .icon-ext-arrow {
+      transform: translate(2px, -2px);
+    }
+
+    /* Hero Content */
+    .hero-content {
+      padding-top: 23px; /* 132px topbar + 23px = 155px total top padding to headline */
+      padding-bottom: 64px;
+    }
+
+    .hero-headline {
+      font-size: 102px;
+      line-height: 104px;
+      font-weight: 400;
+      letter-spacing: -2px;
+      color: var(--ink-primary);
+    }
+
+    .headline-line {
+      display: block;
+      overflow: hidden;
+    }
+
+    .headline-line-inner {
+      display: block;
+      transform: translateY(105%);
+      transition: transform 700ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .stage-hero.is-loaded .headline-line:nth-child(1) .headline-line-inner {
+      transform: translateY(0);
+      transition-delay: 0ms;
+    }
+
+    .stage-hero.is-loaded .headline-line:nth-child(2) .headline-line-inner {
+      transform: translateY(0);
+      transition-delay: 90ms;
+    }
+
+    .stage-hero.is-loaded .headline-line:nth-child(3) .headline-line-inner {
+      transform: translateY(0);
+      transition-delay: 180ms;
+    }
+
+    .accent-text {
+      color: var(--accent);
+    }
+
+    .hero-lead {
+      margin-top: 38px;
+      max-width: 580px;
+      font-size: 18px;
+      line-height: 27px;
+      font-weight: 400;
+      color: var(--ink-body);
+      opacity: 0;
+      transition: opacity 500ms ease 400ms;
+    }
+
+    .hero-cta {
+      margin-top: 40px;
+      opacity: 0;
+      transition: opacity 500ms ease 400ms;
+    }
+
+    .stage-hero.is-loaded .hero-lead,
+    .stage-hero.is-loaded .hero-cta {
+      opacity: 1;
+    }
+
+    /* Architecture Diagram */
+    .arch-diagram-wrap {
+      margin-top: 110px;
+      opacity: 0;
+      transition: opacity 600ms ease 900ms;
+    }
+
+    .stage-hero.is-loaded .arch-diagram-wrap {
+      opacity: 1;
+    }
+
+    .arch-diagram {
+      width: 100%;
+      min-height: 590px;
+      border-radius: 12px;
+      border: 1px solid var(--diagram-border);
+      background-color: var(--glass-fill);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      padding: 24px 30px 30px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .title-strip {
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      background-color: var(--strip-fill);
+      border: 1px solid var(--strip-border);
+      border-radius: 10px;
+      padding: 12px 20px;
+      align-self: flex-start;
+    }
+
+    .title-strip-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      background-color: var(--tile-fill);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .title-strip-text {
+      font-size: 26px;
+      line-height: 32px;
+      font-weight: 400;
+      color: var(--ink-primary);
+    }
+
+    .diagram-canvas {
+      position: relative;
+      margin-top: 32px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .diagram-main-row {
+      position: relative;
+      display: grid;
+      grid-template-columns: 200px 1fr 270px auto 1fr 200px;
+      align-items: center;
+      gap: 0;
+    }
+
+    .diagram-col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      z-index: 2;
+    }
+
+    .diagram-node {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 11px 14px;
+      background-color: var(--node-fill);
+      border: 1px solid var(--node-border);
+      border-radius: 7px;
+      font-size: 15px;
+      line-height: 20px;
+      color: var(--ink-primary);
+    }
+
+    .diagram-node-icon {
+      width: 22px;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: var(--ink-muted);
+    }
+
+    .diagram-connector-h {
+      width: 100%;
+      height: 24px;
+      overflow: visible;
+    }
+
+    .connector-path {
+      stroke: var(--connector);
+      stroke-width: 1.5;
+      stroke-dasharray: 6 5;
+      fill: none;
+      stroke-dashoffset: 300;
+      transition: stroke-dashoffset 800ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .arch-diagram.is-drawn .connector-path {
+      stroke-dashoffset: 0;
+    }
+
+    .diagram-hub {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      width: 270px;
+      padding: 20px 22px;
+      background-color: var(--node-fill);
+      border: 1px solid var(--node-border);
+      border-radius: 10px;
+      z-index: 2;
+    }
+
+    .diagram-hub-tile {
+      width: 36px;
+      height: 36px;
+      border-radius: 7px;
+      background-color: var(--tile-fill);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .diagram-hub-label {
+      font-size: 22px;
+      line-height: 28px;
+      font-weight: 400;
+      color: var(--ink-primary);
+    }
+
+    .port-col {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-left: 14px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 14px;
+      color: var(--port-dash);
+      user-select: none;
+    }
+
+    .diagram-broker-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      margin-top: 4px;
+    }
+
+    .diagram-connector-v {
+      width: 24px;
+      height: 36px;
+      overflow: visible;
+    }
+
+    .diagram-broker {
+      width: 350px;
+      max-width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 16px 22px;
+      background-color: var(--node-fill);
+      border: 1px solid var(--node-border);
+      border-radius: 10px;
+      font-size: 20px;
+      line-height: 26px;
+      color: var(--ink-primary);
+    }
+
+    .diagram-receipts {
+      margin-top: 30px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    .receipt-tag {
+      font-family: var(--font-mono);
+      font-size: 14px;
+      line-height: 18px;
+      color: var(--ink-primary);
+      border: 1px solid var(--receipt-border);
+      border-radius: 8px;
+      padding: 12px 16px;
+      background-color: rgba(28, 25, 36, 0.4);
+      opacity: 0;
+      transform: translateY(6px);
+      transition: opacity 420ms ease, transform 420ms ease;
+    }
+
+    .arch-diagram.is-drawn .receipt-tag {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .arch-diagram.is-drawn .receipt-tag:nth-child(1) { transition-delay: 420ms; }
+    .arch-diagram.is-drawn .receipt-tag:nth-child(2) { transition-delay: 500ms; }
+    .arch-diagram.is-drawn .receipt-tag:nth-child(3) { transition-delay: 580ms; }
+
+    /* Layer Stages */
+    .stage-layer {
+      min-height: 1200px;
+      padding-top: 115px;
+      padding-bottom: 100px;
+    }
+
+    .stage-layer-4 {
+      min-height: 1280px;
+    }
+
+    .layer-header {
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .layer-num {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      line-height: 20px;
+      color: var(--ink-meta);
+      letter-spacing: 0.04em;
+    }
+
+    .layer-heading {
+      margin-top: 5px;
+      font-size: 64px;
+      line-height: 70px;
+      font-weight: 400;
+      letter-spacing: -1.3px;
+      color: var(--ink-primary);
+    }
+
+    .layer-timer {
+      margin-top: 32px;
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      font-family: var(--font-mono);
+      font-size: 16px;
+      line-height: 20px;
+      color: var(--ink-dim);
+    }
+
+    .timer-square {
+      width: 16px;
+      height: 16px;
+      background-color: var(--accent-marker);
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+
+    .layer-panel {
+      margin: 100px auto 0;
+      width: 100%;
+      max-width: 1152px;
+      border-radius: 12px;
+      border: 1px solid var(--glass-border);
+      background-color: var(--glass-fill);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      padding: 26px;
+    }
+
+    .layer-panel-1 {
+      min-height: 480px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .code-grid-2x2 {
+      margin-top: 22px;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+
+    .code-box {
+      border: 1px solid var(--code-border);
+      background-color: rgba(12, 13, 19, 0.55);
+      border-radius: 8px;
+      padding: 20px 24px;
+      font-family: var(--font-mono);
+      font-size: 16px;
+      line-height: 24px;
+      color: var(--code-text);
+      text-align: left;
+      overflow-x: auto;
+    }
+
+    .reveal-box {
+      opacity: 0;
+      transform: translateY(12px);
+      transition: opacity 500ms ease, transform 500ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .is-visible .reveal-box {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .is-visible .reveal-box:nth-child(1) { transition-delay: 0ms; }
+    .is-visible .reveal-box:nth-child(2) { transition-delay: 80ms; }
+    .is-visible .reveal-box:nth-child(3) { transition-delay: 160ms; }
+    .is-visible .reveal-box:nth-child(4) { transition-delay: 240ms; }
+
+    .dashed-frame {
+      margin-top: 22px;
+      border: 1px dashed var(--crypto-border);
+      border-radius: 8px;
+      padding: 20px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 16px;
+      letter-spacing: 1px;
+      color: var(--ink-meta);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+
+    /* Layer 2 */
+    .layer2-grid {
+      margin-top: 22px;
+      display: grid;
+      grid-template-columns: 1.1fr 1fr;
+      gap: 36px;
+      align-items: start;
+    }
+
+    .layer2-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .layer2-col .dashed-frame {
+      margin-top: 0;
+      margin-bottom: 4px;
+      padding: 18px;
+      justify-content: flex-start;
+    }
+
+    .layer2-dock {
+      margin: 28px auto 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 16px;
+      border: 1px solid var(--dock-border);
+      border-radius: 28px;
+      padding: 14px;
+      background-color: rgba(28, 25, 36, 0.45);
+    }
+
+    .layer2-dock-wrap {
+      display: flex;
+      justify-content: center;
+    }
+
+    .dock-tile-sm {
+      width: 48px;
+      height: 48px;
+      border-radius: 14px;
+      background-color: var(--dock-tile);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink-primary);
+    }
+
+    /* Layer 3 */
+    .layer-panel-3 {
+      min-height: 560px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .layer3-body {
+      margin-top: 32px;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+
+    .layer3-nodes {
+      margin-top: 36px;
+      display: flex;
+      justify-content: center;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+
+    .protocol-node {
+      width: 230px;
+      border: 1px solid var(--node-border);
+      border-radius: 8px;
+      padding: 18px;
+      background-color: var(--node-fill);
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 20px;
+      line-height: 26px;
+      color: var(--ink-primary);
+    }
+
+    /* Layer 4 */
+    .layer-panel-4 {
+      min-height: 670px;
+      display: grid;
+      grid-template-columns: 1fr 1.1fr;
+      gap: 48px;
+      align-items: center;
+    }
+
+    .layer4-left {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .layer4-left .title-strip {
+      align-self: center;
+    }
+
+    .layer4-sub {
+      margin-top: 42px;
+      font-size: 24px;
+      line-height: 30px;
+      font-weight: 400;
+      color: var(--ink-primary);
+    }
+
+    .layer4-meta {
+      margin-top: 18px;
+      font-size: 18px;
+      line-height: 27px;
+      color: var(--ink-body);
+    }
+
+    .layer4-right {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .layer4-dock {
+      display: inline-flex;
+      align-items: center;
+      gap: 18px;
+      border: 1px solid var(--dock-border);
+      border-radius: 22px;
+      padding: 18px;
+      background-color: rgba(28, 25, 36, 0.5);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 500ms ease, transform 500ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .is-visible .layer4-dock {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .dock-tile-lg {
+      width: 58px;
+      height: 58px;
+      border-radius: 14px;
+      background-color: var(--dock-tile);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      color: var(--ink-primary);
+    }
+
+    .dock-tile-shield {
+      background-color: var(--spinner-track);
+      border: 1px solid #3d3944;
+    }
+
+    .gate-sheets {
+      margin-top: 32px;
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 20px;
+    }
+
+    .gate-sheet {
+      border: 1px solid var(--gate-border);
+      border-radius: 15px;
+      padding: 18px;
+      background-color: rgba(28, 25, 36, 0.6);
+      font-size: 16px;
+      line-height: 22px;
+      color: var(--gate-text);
+      opacity: 0;
+      transform: translateY(16px);
+      transition: opacity 600ms ease, transform 600ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .is-visible .gate-sheet:nth-child(1) {
+      opacity: 1;
+      transform: translateY(0);
+      transition-delay: 180ms;
+    }
+
+    .is-visible .gate-sheet:nth-child(2) {
+      opacity: 1;
+      transform: translateY(0);
+      transition-delay: 330ms;
+    }
+
+    .gate-kicker {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 16px;
+      color: var(--ink-meta);
+    }
+
+    .gate-title {
+      margin-top: 4px;
+      font-weight: 700;
+      color: var(--ink-primary);
+    }
+
+    .gate-rule {
+      height: 1px;
+      background-color: var(--gate-rule);
+      margin: 14px 0;
+    }
+
+    .gate-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .lock-tile {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background-color: var(--lock-tile);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: var(--ink-primary);
+    }
+
+    .gate-spinner {
+      width: 26px;
+      height: 26px;
+      flex-shrink: 0;
+    }
+
+    .spinner-arc {
+      transform-origin: 13px 13px;
+    }
+
+    .is-visible .spinner-arc {
+      animation: spin 1200ms linear infinite;
+    }
+
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    /* Design Patterns Stage */
+    .stage-design {
+      min-height: 850px;
+      padding-top: 110px;
+      padding-bottom: 110px;
+    }
+
+    .section-heading {
+      font-size: 48px;
+      line-height: 53px;
+      font-weight: 400;
+      letter-spacing: -1px;
+      color: var(--ink-primary);
+      text-align: center;
+    }
+
+    .design-grid {
+      margin-top: 40px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+
+    .design-card {
+      border-radius: 12px;
+      border: 1px solid var(--glass-border);
+      background-color: var(--glass-fill);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+
+    .card-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 7px;
+      background-color: var(--card-tile);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: var(--ink-primary);
+    }
+
+    .card-title {
+      font-size: 24px;
+      line-height: 30px;
+      font-weight: 400;
+      letter-spacing: -0.4px;
+      color: var(--ink-primary);
+    }
+
+    .card-rule {
+      height: 1px;
+      background-color: var(--card-rule);
+      margin-top: 22px;
+    }
+
+    .card-body {
+      margin-top: 22px;
+      font-size: 16px;
+      line-height: 24px;
+      color: var(--ink-body);
+      flex: 1;
+    }
+
+    .card-divider {
+      height: 1px;
+      background-color: var(--card-divider);
+      margin: 22px 0;
+    }
+
+    .card-boxes {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card-boxes .code-box {
+      padding: 14px 18px;
+      font-size: 15px;
+      line-height: 22px;
+    }
+
+    /* Ecosystem Stage */
+    .stage-ecosystem {
+      padding-top: 165px;
+      padding-bottom: 130px;
+    }
+
+    .apps-grid {
+      margin-top: 95px;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 20px;
+    }
+
+    .app-panel {
+      position: relative;
+      height: 565px;
+      border-radius: 12px;
+      border: 1px solid var(--app-border);
+      overflow: hidden;
+      background-color: var(--bg-dark);
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+    }
+
+    .app-panel-bg {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+    }
+
+    .app-panel-bg img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .app-panel-bg::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(25deg, rgba(7, 7, 11, 0.94) 0%, rgba(7, 7, 11, 0.72) 48%, rgba(7, 7, 11, 0.18) 100%);
+    }
+
+    .app-panel-copy {
+      position: relative;
+      z-index: 1;
+      padding: 0 40px 42px;
+      max-width: 520px;
+    }
+
+    .app-title {
+      font-size: 32px;
+      line-height: 38px;
+      font-weight: 400;
+      color: var(--ink-primary);
+    }
+
+    .app-body {
+      margin-top: 12px;
+      font-size: 17px;
+      line-height: 26px;
+      color: var(--ink-body);
+    }
+
+    .app-cta {
+      margin-top: 24px;
+    }
+
+    /* Open Peers */
+    .peers-grid {
+      margin-top: 190px;
+      padding-left: 70px;
+      padding-right: 70px;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 16px;
+    }
+
+    .peer-tile {
+      position: relative;
+      min-height: 240px;
+      background-color: var(--bg-dark);
+      border: 1px solid var(--term-border);
+      border-radius: 8px;
+      padding: 22px 22px 48px;
+      display: flex;
+      flex-direction: column;
+      transition: background-color 180ms ease;
+    }
+
+    .peer-tile:hover {
+      background-color: #101118;
+    }
+
+    .peer-title {
+      font-size: 21px;
+      line-height: 26px;
+      font-weight: 400;
+      color: var(--ink-primary);
+    }
+
+    .peer-body {
+      margin-top: 10px;
+      font-size: 16px;
+      line-height: 24px;
+      color: var(--ink-body);
+    }
+
+    .peer-chevron {
+      position: absolute;
+      right: 18px;
+      bottom: 20px;
+      font-size: 28px;
+      line-height: 1;
+      color: var(--ink-muted);
+      transition: transform 180ms ease;
+    }
+
+    .peer-tile:hover .peer-chevron {
+      transform: translateX(4px);
+    }
+
+    /* Quickstart Stage */
+    .stage-quickstart {
+      padding-top: 160px;
+      padding-bottom: 140px;
+    }
+
+    .steps-list {
+      margin: 90px auto 0;
+      max-width: 980px;
+    }
+
+    .step-row {
+      position: relative;
+      padding: 55px 40px;
+      display: flex;
+      align-items: flex-start;
+      gap: 30px;
+    }
+
+    .step-rule-track {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background-color: rgba(42, 42, 50, 0.25);
+    }
+
+    .step-rule-fill {
+      width: 1px;
+      height: 100%;
+      background-color: var(--step-rule);
+      transform-origin: top;
+      transform: scaleY(0);
+      transition: transform 120ms linear;
+    }
+
+    .step-num {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      line-height: 32px;
+      color: var(--ink-meta);
+      flex-shrink: 0;
+    }
+
+    .step-content {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .step-title {
+      font-size: 26px;
+      line-height: 32px;
+      font-weight: 400;
+      color: var(--ink-primary);
+    }
+
+    .step-desc {
+      margin-top: 12px;
+      font-size: 18px;
+      line-height: 27px;
+      color: var(--ink-body);
+    }
+
+    .step-code {
+      margin-top: 24px;
+      max-width: 850px;
+    }
+
+    /* Terminal */
+    .terminal {
+      margin: 70px auto 0;
+      max-width: 912px;
+      border: 1px solid var(--term-border);
+      border-radius: 8px;
+      background-color: var(--bg-dark);
+      overflow: hidden;
+    }
+
+    .terminal-bar {
+      height: 44px;
+      padding: 0 18px;
+      border-bottom: 1px solid var(--term-rule);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .term-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background-color: var(--term-dot);
+    }
+
+    .terminal-body {
+      padding: 24px 32px;
+      font-family: var(--font-mono);
+      font-size: 16px;
+      line-height: 28px;
+      color: var(--term-text);
+    }
+
+    .term-prompt {
+      color: var(--term-prompt);
+    }
+
+    .quickstart-closing {
+      margin-top: 48px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 32px;
+    }
+
+    .quickstart-closing p {
+      font-size: 18px;
+      line-height: 27px;
+      color: var(--ink-body);
+    }
+
+    /* Footer */
+    .stage-footer {
+      background-color: var(--bg-base);
+      min-height: 700px;
+      padding-top: 190px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .footer-grid {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr 1fr 1fr;
+      gap: 60px;
+    }
+
+    .footer-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .footer-copy {
+      margin-top: 22px;
+      font-size: 17px;
+      line-height: 22px;
+      color: var(--ink-body);
+    }
+
+    .footer-heading {
+      font-size: 18px;
+      line-height: 23px;
+      font-weight: 700;
+      color: var(--ink-dim);
+      margin-bottom: 24px;
+    }
+
+    .footer-links {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .footer-links a {
+      font-size: 18px;
+      line-height: 23px;
+      color: var(--ink-muted);
+      transition: color 150ms ease;
+    }
+
+    .footer-links a:hover {
+      color: var(--ink-primary);
+    }
+
+    .mit-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background-color: var(--btn-fill);
+      border-radius: 4px;
+      padding: 5px 9px;
+      font-size: 14px;
+      line-height: 18px;
+      color: var(--ink-white);
+      margin-bottom: 12px;
+    }
+
+    .footer-giant-wrap {
+      margin-top: 65px;
+      border-top: 1px solid var(--step-rule);
+      padding-top: 45px;
+      overflow: hidden;
+    }
+
+    .footer-giant {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 28px;
+      margin-left: -70px;
+      margin-right: -70px;
+      margin-bottom: -24px;
+      user-select: none;
+    }
+
+    .footer-giant-text {
+      font-size: 151px;
+      line-height: 151px;
+      font-weight: 700;
+      letter-spacing: 8px;
+      color: var(--btn-fill);
+      white-space: nowrap;
+    }
+
+    /* Responsive: Tablet (~1100px) */
+    @media (max-width: 1100px) {
+      .hero-headline {
+        font-size: 76px;
+        line-height: 80px;
+      }
+
+      .diagram-main-row {
+        grid-template-columns: 165px 1fr 220px auto 1fr 165px;
+      }
+
+      .diagram-hub {
+        width: 220px;
+        padding: 16px;
+      }
+
+      .diagram-hub-label {
+        font-size: 18px;
+      }
+
+      .peers-grid {
+        padding-left: 0;
+        padding-right: 0;
+      }
+
+      .footer-giant-text {
+        font-size: 112px;
+        line-height: 112px;
+      }
+    }
+
+    /* Responsive: Mobile (<= 760px) */
+    @media (max-width: 760px) {
+      .topbar {
+        height: auto;
+        padding-top: 24px;
+        padding-bottom: 24px;
+        grid-template-columns: 1fr auto;
+        grid-template-areas:
+          "brand action"
+          "crumb crumb";
+        row-gap: 14px;
+      }
+
+      .brand { grid-area: brand; }
+      .brand-wordmark { font-size: 20px; line-height: 24px; }
+      .topbar-action { grid-area: action; }
+      .breadcrumb {
+        grid-area: crumb;
+        font-size: 12px;
+        line-height: 16px;
+      }
+
+      .stage-hero {
+        min-height: auto;
+      }
+
+      .hero-headline {
+        font-size: 52px;
+        line-height: 54px;
+        letter-spacing: -1.2px;
+      }
+
+      .hero-lead {
+        font-size: 16px;
+        line-height: 24px;
+      }
+
+      .arch-diagram-wrap {
+        margin-top: 64px;
+      }
+
+      .arch-diagram {
+        min-height: auto;
+        padding: 16px;
+      }
+
+      .title-strip-text {
+        font-size: 18px;
+        line-height: 24px;
+      }
+
+      .diagram-main-row {
+        grid-template-columns: 1fr;
+        gap: 16px;
+      }
+
+      .diagram-connector-h,
+      .port-col {
+        display: none;
+      }
+
+      .diagram-hub {
+        width: 100%;
+      }
+
+      .diagram-node {
+        font-size: 12px;
+        line-height: 16px;
+      }
+
+      .diagram-receipts {
+        grid-template-columns: 1fr;
+      }
+
+      .receipt-tag {
+        font-size: 11px;
+      }
+
+      .stage-layer,
+      .stage-layer-4 {
+        min-height: auto;
+        padding-top: 80px;
+        padding-bottom: 80px;
+      }
+
+      .layer-heading {
+        font-size: 36px;
+        line-height: 42px;
+        letter-spacing: -0.8px;
+      }
+
+      .layer-panel {
+        margin-top: 48px;
+        padding: 16px;
+      }
+
+      .layer-panel-1,
+      .layer-panel-3,
+      .layer-panel-4 {
+        min-height: auto;
+      }
+
+      .code-grid-2x2,
+      .layer2-grid,
+      .layer3-body,
+      .layer-panel-4,
+      .gate-sheets {
+        grid-template-columns: 1fr;
+      }
+
+      .code-box {
+        font-size: 11px;
+        line-height: 18px;
+        padding: 14px 16px;
+      }
+
+      .layer2-dock,
+      .layer4-dock {
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+
+      .section-heading {
+        font-size: 34px;
+        line-height: 40px;
+      }
+
+      .stage-design {
+        min-height: auto;
+        padding-top: 80px;
+        padding-bottom: 80px;
+      }
+
+      .design-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .stage-ecosystem {
+        padding-top: 90px;
+        padding-bottom: 90px;
+      }
+
+      .apps-grid {
+        margin-top: 48px;
+        grid-template-columns: 1fr;
+      }
+
+      .app-panel {
+        height: 480px;
+      }
+
+      .app-panel-copy {
+        padding: 0 24px 28px;
+      }
+
+      .peers-grid {
+        margin-top: 80px;
+        grid-template-columns: repeat(2, 1fr);
+        padding-left: 0;
+        padding-right: 0;
+      }
+
+      .stage-quickstart {
+        padding-top: 90px;
+        padding-bottom: 90px;
+      }
+
+      .step-row {
+        padding: 32px 14px;
+        gap: 16px;
+      }
+
+      .step-title {
+        font-size: 18px;
+        line-height: 24px;
+      }
+
+      .terminal-body {
+        padding: 18px;
+        font-size: 13px;
+        line-height: 22px;
+      }
+
+      .stage-footer {
+        min-height: auto;
+        padding-top: 96px;
+      }
+
+      .footer-grid {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 36px;
+      }
+
+      .footer-giant-text {
+        font-size: 64px;
+        line-height: 64px;
+        letter-spacing: 2px;
+      }
+    }
+
+    /* Reduced Motion */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 150ms !important;
+        transition-delay: 0ms !important;
+      }
+
+      .stage-hero .stage-bg img,
+      .headline-line-inner,
+      .reveal-box,
+      .layer4-dock,
+      .gate-sheet,
+      .receipt-tag {
+        transform: none !important;
+        opacity: 1 !important;
+      }
+
+      .hero-lead,
+      .hero-cta,
+      .arch-diagram-wrap {
+        opacity: 1 !important;
+      }
+
+      .connector-path {
+        stroke-dashoffset: 0 !important;
+      }
+
+      .step-rule-fill {
+        transform: scaleY(1) !important;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- HERO STAGE -->
+  <section class="stage stage-hero" id="top">
+    <div class="stage-bg">
+      <img src="./assets/0.jpg" alt="illustration: sculpted 3D surface of closely spaced curved blades sweeping diagonally from lower left to upper right in deep violet and indigo with soft specular highlights" data-img="0">
+    </div>
+
+    <header class="container topbar">
+      <a href="#top" class="brand" aria-label="OmarchyKit Home">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="8" height="8" rx="4"/>
+          <rect x="13" y="3" width="8" height="8" rx="4"/>
+          <rect x="3" y="13" width="8" height="8" rx="4"/>
+          <rect x="13" y="13" width="8" height="8" rx="4"/>
+          <circle cx="12" cy="12" r="2.2"/>
+        </svg>
+        <span class="brand-wordmark">OmarchyKit</span>
+      </a>
+
+      <div class="breadcrumb">Nexartis / OmarchyKit</div>
+
+      <div class="topbar-action">
+        <a href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer" class="btn btn-topbar">
+          <span>View on GitHub</span>
+          <svg class="icon-corner-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="15 10 20 15 15 20"/>
+            <path d="M4 4v7a4 4 0 0 0 4 4h12"/>
+          </svg>
+        </a>
+      </div>
+    </header>
+
+    <div class="container-inset hero-content">
+      <h1 class="hero-headline">
+        <span class="headline-line"><span class="headline-line-inner">OmarchyKit</span></span>
+        <span class="headline-line"><span class="headline-line-inner">— Agentic Native</span></span>
+        <span class="headline-line"><span class="headline-line-inner accent-text">Architecture.</span></span>
+      </h1>
+
+      <p class="hero-lead">
+        The MIT-licensed C++20 / Qt 6 Quick foundation for building agentic native software on Omarchy Linux. Six modular targets, the Omarchy.UI Liquid Glass library, and the headless omarchy-meshd post-quantum broker.
+      </p>
+
+      <div class="hero-cta">
+        <a href="#quickstart" class="btn btn-primary">
+          <span>Quickstart</span>
+          <svg class="icon-arrow-right" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="5" y1="12" x2="19" y2="12"/>
+            <polyline points="12 5 19 12 12 19"/>
+          </svg>
+        </a>
+      </div>
+
+      <!-- Architecture Diagram -->
+      <div class="arch-diagram-wrap">
+        <div class="arch-diagram" id="arch-diagram">
+          <div class="title-strip">
+            <span class="title-strip-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#6d5df6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="8" height="8" rx="4"/>
+                <rect x="13" y="3" width="8" height="8" rx="4"/>
+                <rect x="3" y="13" width="8" height="8" rx="4"/>
+                <rect x="13" y="13" width="8" height="8" rx="4"/>
+              </svg>
+            </span>
+            <span class="title-strip-text">OmarchyKit Architecture</span>
+          </div>
+
+          <div class="diagram-canvas">
+            <div class="diagram-main-row">
+              <!-- Left Cluster -->
+              <div class="diagram-col">
+                <div class="diagram-node">
+                  <span class="diagram-node-icon">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6d5df6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="3" y="3" width="8" height="8" rx="4"/>
+                      <rect x="13" y="3" width="8" height="8" rx="4"/>
+                      <rect x="3" y="13" width="8" height="8" rx="4"/>
+                      <rect x="13" y="13" width="8" height="8" rx="4"/>
+                    </svg>
+                  </span>
+                  <span>omarchy-platform</span>
+                </div>
+                <div class="diagram-node">
+                  <span class="diagram-node-icon">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="7" r="4"/>
+                      <path d="M6 21v-2a6 6 0 0 1 12 0v2"/>
+                      <line x1="9" y1="21" x2="15" y2="21"/>
+                    </svg>
+                  </span>
+                  <span>omarchy-agentmesh</span>
+                </div>
+                <div class="diagram-node">
+                  <span class="diagram-node-icon">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="7.5" cy="15.5" r="4.5"/>
+                      <path d="M21 2l-9.6 9.6"/>
+                      <path d="M15.5 7.5l3 3"/>
+                    </svg>
+                  </span>
+                  <span>omarchy-crypto</span>
+                </div>
+              </div>
+
+              <!-- Dashed Connector Left -->
+              <svg class="diagram-connector-h" viewBox="0 0 120 24" preserveAspectRatio="none" aria-hidden="true">
+                <line class="connector-path" x1="0" y1="12" x2="120" y2="12"/>
+              </svg>
+
+              <!-- Hub -->
+              <div class="diagram-hub">
+                <span class="diagram-hub-tile">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#6d5df6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="8" height="8" rx="4"/>
+                    <rect x="13" y="3" width="8" height="8" rx="4"/>
+                    <rect x="3" y="13" width="8" height="8" rx="4"/>
+                    <rect x="13" y="13" width="8" height="8" rx="4"/>
+                  </svg>
+                </span>
+                <span class="diagram-hub-label">OmarchyKit</span>
+              </div>
+
+              <!-- Port Column -->
+              <div class="port-col" aria-hidden="true">
+                <span>:01</span>
+                <span>:02</span>
+                <span>:03</span>
+                <span>:04</span>
+              </div>
+
+              <!-- Dashed Connector Right -->
+              <svg class="diagram-connector-h" viewBox="0 0 120 24" preserveAspectRatio="none" aria-hidden="true">
+                <line class="connector-path" x1="0" y1="12" x2="120" y2="12"/>
+              </svg>
+
+              <!-- Right Cluster -->
+              <div class="diagram-col">
+                <div class="diagram-node">
+                  <span class="diagram-node-icon">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                      <polyline points="9 12 11 14 15 10"/>
+                    </svg>
+                  </span>
+                  <span>omarchy-core</span>
+                </div>
+                <div class="diagram-node">
+                  <span class="diagram-node-icon">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="3"/>
+                      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                    </svg>
+                  </span>
+                  <span>omarchy-dbus</span>
+                </div>
+                <div class="diagram-node">
+                  <span class="diagram-node-icon">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="4" y="4" width="16" height="16" rx="2"/>
+                      <rect x="9" y="9" width="6" height="6"/>
+                      <line x1="9" y1="1" x2="9" y2="4"/>
+                      <line x1="15" y1="1" x2="15" y2="4"/>
+                      <line x1="9" y1="20" x2="9" y2="23"/>
+                      <line x1="15" y1="20" x2="15" y2="23"/>
+                    </svg>
+                  </span>
+                  <span>omarchy-ui</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Broker -->
+            <div class="diagram-broker-wrap">
+              <svg class="diagram-connector-v" viewBox="0 0 24 36" aria-hidden="true">
+                <line class="connector-path" x1="12" y1="0" x2="12" y2="36"/>
+              </svg>
+              <div class="diagram-broker">
+                <span class="title-strip-icon">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f4f4f6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="7" r="4"/>
+                    <path d="M6 21v-2a6 6 0 0 1 12 0v2"/>
+                    <line x1="9" y1="21" x2="15" y2="21"/>
+                  </svg>
+                </span>
+                <span>omarchy-meshd Broker</span>
+              </div>
+            </div>
+
+            <!-- Receipts -->
+            <div class="diagram-receipts">
+              <div class="receipt-tag">• Signed Attestation Receipt</div>
+              <div class="receipt-tag">• sqlcipher4 WAL Journal</div>
+              <div class="receipt-tag">• X-Wing Sealed Box</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- LAYER 1 -->
+  <section class="stage stage-layer" id="architecture">
+    <div class="stage-bg">
+      <img src="./assets/1.jpg" alt="illustration: broad smooth diagonal bands of slate blue and muted indigo folding across the frame like draped fabric" data-img="1">
+    </div>
+
+    <div class="container">
+      <div class="layer-header">
+        <div class="layer-num">LAYER 1</div>
+        <h2 class="layer-heading">How the Architecture Works</h2>
+        <div class="layer-timer">
+          <span class="timer-square" aria-hidden="true"></span>
+          <span>T+0ms — Kernel &amp; IPC</span>
+        </div>
+      </div>
+
+      <div class="layer-panel layer-panel-1 observe-panel">
+        <div class="title-strip">
+          <span class="title-strip-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f4f4f6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="7" r="4"/>
+              <path d="M6 21v-2a6 6 0 0 1 12 0v2"/>
+              <line x1="9" y1="21" x2="15" y2="21"/>
+            </svg>
+          </span>
+          <span class="title-strip-text">Linux Kernel &amp; systemd</span>
+        </div>
+
+        <div class="code-grid-2x2">
+          <div class="code-box reveal-box">listen(fd, 16); // Kernel Backlog</div>
+          <div class="code-box reveal-box">accept4(sockfd, SOCK_NONBLOCK);</div>
+          <div class="code-box reveal-box">SO_PEERCRED / SO_PEERPIDFD</div>
+          <div class="code-box reveal-box">systemd Socket Activation</div>
+        </div>
+
+        <div class="dashed-frame">ZERO TRUST NETWORK BOUNDARY</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- LAYER 2 -->
+  <section class="stage stage-layer">
+    <div class="stage-bg">
+      <img src="./assets/2.jpg" alt="illustration: broad smooth diagonal bands of slate blue and muted indigo folding across the frame like draped fabric" data-img="1">
+    </div>
+
+    <div class="container">
+      <div class="layer-header">
+        <div class="layer-num">LAYER 2</div>
+        <h2 class="layer-heading">Post-Quantum Crypto &amp; Trust</h2>
+        <div class="layer-timer">
+          <span class="timer-square" aria-hidden="true"></span>
+          <span>T+500ms — Math Verification</span>
+        </div>
+      </div>
+
+      <div class="layer-panel observe-panel">
+        <div class="title-strip">
+          <span class="title-strip-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f4f4f6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="7.5" cy="15.5" r="4.5"/>
+              <path d="M21 2l-9.6 9.6"/>
+              <path d="M15.5 7.5l3 3"/>
+            </svg>
+          </span>
+          <span class="title-strip-text">Hybrid Crypto &amp; Data Authority</span>
+        </div>
+
+        <div class="layer2-grid">
+          <div class="layer2-col">
+            <div class="dashed-frame">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#999999" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12 2 22 12 12 22 2 12"/>
+                <line x1="7" y1="7" x2="17" y2="17"/>
+                <line x1="17" y1="7" x2="7" y2="17"/>
+              </svg>
+              <span>X-WING HYBRID CRYPTO</span>
+            </div>
+            <div class="code-box reveal-box">ML-KEM-768 (Kyber)</div>
+            <div class="code-box reveal-box">X25519 (Curve25519)</div>
+            <div class="code-box reveal-box">HMAC-SHA256</div>
+            <div class="code-box reveal-box">SQLCipher 4 (WAL Mode)</div>
+          </div>
+
+          <div class="layer2-col">
+            <div class="code-box reveal-box">Delegated Admission (Depth-10)</div>
+            <div class="code-box reveal-box">par_hash_sha256</div>
+            <div class="code-box reveal-box">WIMSE txn_context_hash</div>
+            <div class="code-box reveal-box">SHA3-256 (FIPS 202)</div>
+          </div>
+        </div>
+
+        <div class="layer2-dock-wrap">
+          <div class="layer2-dock" aria-label="Cryptographic and runtime primitives">
+            <span class="dock-tile-sm">C++</span>
+            <span class="dock-tile-sm">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#777777" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="8" height="8" rx="4"/>
+                <rect x="13" y="3" width="8" height="8" rx="4"/>
+                <rect x="3" y="13" width="8" height="8" rx="4"/>
+                <rect x="13" y="13" width="8" height="8" rx="4"/>
+              </svg>
+            </span>
+            <span class="dock-tile-sm">Ai</span>
+            <span class="dock-tile-sm">λ</span>
+            <span class="dock-tile-sm">λ</span>
+            <span class="dock-tile-sm">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f4f4f6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="7" r="4"/>
+                <path d="M6 21v-2a6 6 0 0 1 12 0v2"/>
+                <line x1="9" y1="21" x2="15" y2="21"/>
+              </svg>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- LAYER 3 -->
+  <section class="stage stage-layer">
+    <div class="stage-bg">
+      <img src="./assets/3.jpg" alt="illustration: broad smooth diagonal bands of slate blue and muted indigo folding across the frame like draped fabric" data-img="1">
+    </div>
+
+    <div class="container">
+      <div class="layer-header">
+        <div class="layer-num">LAYER 3</div>
+        <h2 class="layer-heading">Open Agent Protocols</h2>
+        <div class="layer-timer">
+          <span class="timer-square" aria-hidden="true"></span>
+          <span>T+1200ms — Agent Orchestration</span>
+        </div>
+      </div>
+
+      <div class="layer-panel layer-panel-3 observe-panel">
+        <div class="title-strip">
+          <span class="title-strip-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f4f4f6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="4" width="16" height="16" rx="2"/>
+              <rect x="9" y="9" width="6" height="6"/>
+              <line x1="9" y1="1" x2="9" y2="4"/>
+              <line x1="15" y1="1" x2="15" y2="4"/>
+              <line x1="9" y1="20" x2="9" y2="23"/>
+              <line x1="15" y1="20" x2="15" y2="23"/>
+            </svg>
+          </span>
+          <span class="title-strip-text">Dual-Stack Agent Interface</span>
+        </div>
+
+        <div class="layer3-body">
+          <div class="code-box reveal-box">MCP 2025-11-25 &amp; 2026-07-28 (Tasks + MRTR)</div>
+          <div class="code-box reveal-box">ACP v1 / v2 · herdr PeerProvenance</div>
+          <div class="code-box reveal-box">rg_ Attenuated Runtime Grants</div>
+          <div class="code-box reveal-box">agents.d · RFC 8785 Signed A2A Cards</div>
+        </div>
+
+        <div class="layer3-nodes">
+          <div class="protocol-node">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#777777" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="8" height="8" rx="4"/>
+              <rect x="13" y="3" width="8" height="8" rx="4"/>
+              <rect x="3" y="13" width="8" height="8" rx="4"/>
+              <rect x="13" y="13" width="8" height="8" rx="4"/>
+            </svg>
+            <span>MCP</span>
+          </div>
+          <div class="protocol-node">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#777777" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="7" r="4"/>
+              <path d="M6 21v-2a6 6 0 0 1 12 0v2"/>
+              <line x1="9" y1="21" x2="15" y2="21"/>
+            </svg>
+            <span>ACP</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- LAYER 4 -->
+  <section class="stage stage-layer stage-layer-4">
+    <div class="stage-bg">
+      <img src="./assets/4.jpg" alt="illustration: broad smooth diagonal bands of slate blue and muted indigo folding across the frame like draped fabric" data-img="1">
+    </div>
+
+    <div class="container">
+      <div class="layer-header">
+        <div class="layer-num">LAYER 4</div>
+        <h2 class="layer-heading">Liquid Glass UI &amp; Platform</h2>
+        <div class="layer-timer">
+          <span class="timer-square" aria-hidden="true"></span>
+          <span>T+1800ms — Application Render</span>
+        </div>
+      </div>
+
+      <div class="layer-panel layer-panel-4 observe-panel">
+        <div class="layer4-left">
+          <div class="title-strip">
+            <span class="title-strip-icon">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f4f4f6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"/>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+              </svg>
+            </span>
+            <span class="title-strip-text">Omarchy.UI 1.0</span>
+          </div>
+
+          <div class="layer4-sub">Liquid Glass Engine</div>
+          <div class="layer4-meta">
+            QML + C++20<br>
+            Qt 6 Quick
+          </div>
+        </div>
+
+        <div class="layer4-right">
+          <div class="layer4-dock" aria-label="Omarchy.UI Liquid Glass Dock">
+            <span class="dock-tile-lg">AI</span>
+            <span class="dock-tile-lg">ƒ</span>
+            <span class="dock-tile-lg">⌘</span>
+            <span class="dock-tile-lg">ϟ</span>
+            <span class="dock-tile-lg dock-tile-shield">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#6d5df6" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="8" height="8" rx="4"/>
+                <rect x="13" y="3" width="8" height="8" rx="4"/>
+                <rect x="3" y="13" width="8" height="8" rx="4"/>
+                <rect x="13" y="13" width="8" height="8" rx="4"/>
+              </svg>
+            </span>
+          </div>
+
+          <div class="gate-sheets">
+            <div class="gate-sheet">
+              <div class="gate-kicker">AIT</div>
+              <div class="gate-title">Human-in-the-Loop Gate</div>
+              <div class="gate-rule"></div>
+              <div class="gate-row">
+                <span class="lock-tile">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="11" width="18" height="11" rx="2"/>
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                  </svg>
+                </span>
+                <div>
+                  <div>Arming Delay: 400ms</div>
+                  <div>Block Bare Enter</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="gate-sheet">
+              <div class="gate-kicker">MCP</div>
+              <div class="gate-title">Inline Elicitation</div>
+              <div class="gate-rule"></div>
+              <div class="gate-row">
+                <svg class="gate-spinner" viewBox="0 0 26 26" aria-hidden="true">
+                  <circle cx="13" cy="13" r="10" fill="none" stroke="#35323c" stroke-width="1.75"/>
+                  <path class="spinner-arc" d="M 13 3 A 10 10 0 0 1 23 13" fill="none" stroke="#8a8590" stroke-width="1.75" stroke-linecap="round"/>
+                </svg>
+                <span>Awaiting Tool Response</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- DESIGN PATTERNS STAGE -->
+  <section class="stage stage-design" id="design-patterns">
+    <div class="stage-bg">
+      <img src="./assets/5.jpg" alt="illustration: low-contrast field of soft charcoal and slate waves with a brighter diagonal swell" data-img="2">
+    </div>
+
+    <div class="container">
+      <h2 class="section-heading">Corner-Flow Liquid Glass Kinetics</h2>
+
+      <div class="design-grid">
+        <article class="design-card">
+          <div class="card-head">
+            <span class="card-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"/>
+                <polyline points="12 6 12 12 16 14"/>
+              </svg>
+            </span>
+            <h3 class="card-title">Corner-Flow Kinetics</h3>
+          </div>
+          <div class="card-rule"></div>
+          <p class="card-body">Corner-Arbitration ensures only one fullscreen sheet renders at a time. 220ms tap resolve, 520ms primary dwell.</p>
+          <div class="card-divider"></div>
+          <div class="card-boxes">
+            <div class="code-box">Tap Resolve: 220ms</div>
+            <div class="code-box">Primary Dwell: 520ms</div>
+          </div>
+        </article>
+
+        <article class="design-card">
+          <div class="card-head">
+            <span class="card-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" y1="21" x2="4" y2="14"/>
+                <line x1="4" y1="10" x2="4" y2="3"/>
+                <line x1="12" y1="21" x2="12" y2="12"/>
+                <line x1="12" y1="8" x2="12" y2="3"/>
+                <line x1="20" y1="21" x2="20" y2="16"/>
+                <line x1="20" y1="12" x2="20" y2="3"/>
+                <line x1="1" y1="14" x2="7" y2="14"/>
+                <line x1="9" y1="8" x2="15" y2="8"/>
+                <line x1="17" y1="16" x2="23" y2="16"/>
+              </svg>
+            </span>
+            <h3 class="card-title">Split HITL Consent</h3>
+          </div>
+          <div class="card-rule"></div>
+          <p class="card-body">ExceptionGateSheet for elevated actions. InlineElicitation for non-blocking MCP prompts.</p>
+          <div class="card-divider"></div>
+          <div class="card-boxes">
+            <div class="code-box">Arming Delay: 400ms</div>
+            <div class="code-box">Popup.NoAutoClose</div>
+          </div>
+        </article>
+
+        <article class="design-card">
+          <div class="card-head">
+            <span class="card-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+            </span>
+            <h3 class="card-title">Local-Only Privacy Shield</h3>
+          </div>
+          <div class="card-rule"></div>
+          <p class="card-body">Kernel-flocked shield. MPRIS2 metadata redaction and oma-use exit 126 fail-closed gate.</p>
+          <div class="card-divider"></div>
+          <div class="card-boxes">
+            <div class="code-box">flock(LOCK_EX)</div>
+            <div class="code-box">Redact MPRIS2</div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ECOSYSTEM STAGE -->
+  <section class="stage stage-ecosystem" id="ecosystem">
+    <div class="stage-bg">
+      <img src="./assets/6.jpg" alt="illustration: sweeping slate-indigo folds curling from left across top right with dark fall to near-black" data-img="3">
+    </div>
+
+    <div class="container-inset">
+      <h2 class="section-heading">The OmarchyKit Ecosystem</h2>
+
+      <div class="apps-grid">
+        <article class="app-panel">
+          <div class="app-panel-bg">
+            <img src="./assets/7.jpg" alt="illustration: glossy 3D render of a large violet-and-cobalt faceted crystal floating over dark rippled water" data-img="4">
+          </div>
+          <div class="app-panel-copy">
+            <h3 class="app-title">Omarchy Rocks</h3>
+            <p class="app-body">A native Wayland broadcast &amp; VoD player for the OCME network. Features a Liquid Glass cinema UX, the Bezz curator agent (27 bezz_* tools), and a single-owner headless daemon.</p>
+            <div class="app-cta">
+              <a href="https://github.com/Nexartis/aimvc-omarchy" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
+                <span>View on GitHub</span>
+              </a>
+            </div>
+          </div>
+        </article>
+
+        <article class="app-panel">
+          <div class="app-panel-bg">
+            <img src="./assets/8.jpg" alt="illustration: moody studio render of a matte-black hardware device with a bright circular dial ringed in blue light and glowing blue cable" data-img="5">
+          </div>
+          <div class="app-panel-copy">
+            <h3 class="app-title">Voyager Suite</h3>
+            <p class="app-body">Sovereign post-quantum communications. Includes Voyager Mail, the Voyager Cockpit system overlay, and the Auris voice co-pilot. Built on the same MIT OmarchyKit foundation.</p>
+            <div class="app-cta">
+              <a href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
+                <span>View on GitHub</span>
+              </a>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="peers-grid">
+        <a href="https://github.com/0xkaitou/oma-use" target="_blank" rel="noopener noreferrer" class="peer-tile">
+          <h3 class="peer-title">oma-use</h3>
+          <p class="peer-body">Low-level Wayland GUI automation and the Local-Only Privacy Shield orchestrator.</p>
+          <span class="peer-chevron" aria-hidden="true">›</span>
+        </a>
+        <a href="https://github.com/kvm404/Auren" target="_blank" rel="noopener noreferrer" class="peer-tile">
+          <h3 class="peer-title">Auren</h3>
+          <p class="peer-body">Headless voice ACP daemon bridging local speech models to the mesh.</p>
+          <span class="peer-chevron" aria-hidden="true">›</span>
+        </a>
+        <a href="https://github.com/Nexartis/homeport" target="_blank" rel="noopener noreferrer" class="peer-tile">
+          <h3 class="peer-title">Homeport</h3>
+          <p class="peer-body">NANDA-compliant edge identity provider for secure peer discovery.</p>
+          <span class="peer-chevron" aria-hidden="true">›</span>
+        </a>
+        <a href="https://nexartis.github.io/open-creator-studio/" target="_blank" rel="noopener noreferrer" class="peer-tile">
+          <h3 class="peer-title">Open Creator Studio</h3>
+          <p class="peer-body">Agentic media workspace leveraging OmarchyKit hardware delegates.</p>
+          <span class="peer-chevron" aria-hidden="true">›</span>
+        </a>
+        <a href="https://nexartis.github.io/showrunner-media-studio/" target="_blank" rel="noopener noreferrer" class="peer-tile">
+          <h3 class="peer-title">Showrunner Media Studio</h3>
+          <p class="peer-body">Cinematic video production suite built on the Omarchy.UI Liquid Glass stack.</p>
+          <span class="peer-chevron" aria-hidden="true">›</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- QUICKSTART STAGE -->
+  <section class="stage stage-quickstart" id="quickstart">
+    <div class="stage-bg">
+      <img src="./assets/9.jpg" alt="illustration: diagonal slate-indigo folds brightest along a broad band from lower left to upper right" data-img="6">
+    </div>
+
+    <div class="container">
+      <h2 class="section-heading">Developer Quickstart</h2>
+
+      <div class="steps-list">
+        <div class="step-row">
+          <div class="step-rule-track"><div class="step-rule-fill"></div></div>
+          <span class="step-num">01</span>
+          <div class="step-content">
+            <h3 class="step-title">Install Prerequisites</h3>
+            <p class="step-desc">System dependencies for local builds.</p>
+            <div class="code-box step-code">$ sudo pacman -S qt6-base qt6-declarative openssl sqlcipher cmake ninja</div>
+          </div>
+        </div>
+
+        <div class="step-row">
+          <div class="step-rule-track"><div class="step-rule-fill"></div></div>
+          <span class="step-num">02</span>
+          <div class="step-content">
+            <h3 class="step-title">Initialize CMake</h3>
+            <p class="step-desc">Link the SDK in your project.</p>
+            <div class="code-box step-code">$ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF<br>$ cmake --build build -j</div>
+          </div>
+        </div>
+
+        <div class="step-row">
+          <div class="step-rule-track"><div class="step-rule-fill"></div></div>
+          <span class="step-num">03</span>
+          <div class="step-content">
+            <h3 class="step-title">Start the Mesh</h3>
+            <p class="step-desc">Launch the background broker and verify health.</p>
+            <div class="code-box step-code">$ systemctl --user enable --now omarchy-meshd.socket<br>$ omarchy-meshd status</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="terminal" role="region" aria-label="Build terminal output">
+        <div class="terminal-bar">
+          <span class="term-dot"></span>
+          <span class="term-dot"></span>
+          <span class="term-dot"></span>
+        </div>
+        <div class="terminal-body">
+          <div><span class="term-prompt">$</span> cd omarchy-kit</div>
+          <div><span class="term-prompt">$</span> cmake --build build -j &amp;&amp; ctest --test-dir build --output-on-failure</div>
+          <div>&nbsp;</div>
+          <div><span class="term-prompt">✓</span> OmarchyKit v0.1.0 Ready.</div>
+        </div>
+      </div>
+
+      <div class="quickstart-closing">
+        <p>Ready to build for Omarchy Linux.</p>
+        <a href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
+          <span>View on GitHub</span>
+          <svg class="icon-ext-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="7" y1="17" x2="17" y2="7"/>
+            <polyline points="7 7 17 7 17 17"/>
+          </svg>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- FOOTER -->
+  <footer class="stage stage-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <div class="footer-brand">
+            <svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="8" height="8" rx="4"/>
+              <rect x="13" y="3" width="8" height="8" rx="4"/>
+              <rect x="3" y="13" width="8" height="8" rx="4"/>
+              <rect x="13" y="13" width="8" height="8" rx="4"/>
+              <circle cx="12" cy="12" r="2.2"/>
+            </svg>
+            <span class="brand-wordmark">OmarchyKit</span>
+          </div>
+          <p class="footer-copy">© 2026 Nexartis LLC · Nexartis Cognition</p>
+        </div>
+
+        <div>
+          <h4 class="footer-heading">Nexartis</h4>
+          <ul class="footer-links">
+            <li><a href="https://nexartis.github.io" target="_blank" rel="noopener noreferrer">nexartis.github.io</a></li>
+            <li><a href="https://nexartis.ai" target="_blank" rel="noopener noreferrer">nexartis.ai</a></li>
+            <li><a href="https://nexartis.com" target="_blank" rel="noopener noreferrer">nexartis.com</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4 class="footer-heading">Repositories</h4>
+          <ul class="footer-links">
+            <li><a href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer">OmarchyKit</a></li>
+            <li><a href="https://github.com/Nexartis/aimvc-omarchy" target="_blank" rel="noopener noreferrer">Omarchy Rocks</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4 class="footer-heading">Legal</h4>
+          <div class="mit-badge">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="7" cy="8" r="2"/>
+              <circle cx="12" cy="8" r="2"/>
+              <circle cx="17" cy="8" r="2"/>
+              <circle cx="7" cy="16" r="2"/>
+              <circle cx="12" cy="16" r="2"/>
+              <circle cx="17" cy="16" r="2"/>
+            </svg>
+            <span>MIT License</span>
+          </div>
+          <ul class="footer-links">
+            <li><a href="https://github.com/Nexartis/omarchy-kit/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer-giant-wrap" aria-hidden="true">
+      <div class="footer-giant">
+        <svg width="76" height="76" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="8" height="8" rx="4"/>
+          <rect x="13" y="3" width="8" height="8" rx="4"/>
+          <rect x="3" y="13" width="8" height="8" rx="4"/>
+          <rect x="13" y="13" width="8" height="8" rx="4"/>
+          <circle cx="12" cy="12" r="2.2"/>
+        </svg>
+        <span class="footer-giant-text">OmarchyKit</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const hero = document.querySelector('.stage-hero');
+      const archDiagram = document.getElementById('arch-diagram');
+
+      // Hero load entrance
+      requestAnimationFrame(() => {
+        if (hero) hero.classList.add('is-loaded');
+      });
+
+      if (reduced) {
+        if (archDiagram) archDiagram.classList.add('is-drawn');
+        document.querySelectorAll('.observe-panel').forEach(el => el.classList.add('is-visible'));
+        document.querySelectorAll('.step-rule-fill').forEach(el => { el.style.transform = 'scaleY(1)'; });
+        return;
+      }
+
+      // Intersection Observer for diagram connectors & layer panels
+      if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver((entries) => {
+          entries.forEach(entry => {
+            if (entry.isIntersecting) {
+              if (entry.target === archDiagram) {
+                entry.target.classList.add('is-drawn');
+              } else {
+                entry.target.classList.add('is-visible');
+              }
+              io.unobserve(entry.target);
+            }
+          });
+        }, { threshold: 0.18 });
+
+        if (archDiagram) io.observe(archDiagram);
+        document.querySelectorAll('.observe-panel').forEach(el => io.observe(el));
+      } else {
+        if (archDiagram) archDiagram.classList.add('is-drawn');
+        document.querySelectorAll('.observe-panel').forEach(el => el.classList.add('is-visible'));
+      }
+
+      // Scroll-linked step rules in Quickstart
+      const stepRows = Array.from(document.querySelectorAll('.step-row'));
+      function updateStepRules() {
+        const mid = window.innerHeight * 0.55;
+        stepRows.forEach(row => {
+          const fill = row.querySelector('.step-rule-fill');
+          if (!fill) return;
+          const rect = row.getBoundingClientRect();
+          const progress = Math.min(1, Math.max(0, (mid - rect.top) / rect.height));
+          fill.style.transform = 'scaleY(' + progress.toFixed(3) + ')';
+        });
+      }
+
+      window.addEventListener('scroll', updateStepRules, { passive: true });
+      window.addEventListener('resize', updateStepRules, { passive: true });
+      updateStepRules();
+    })();
+  </script>
+</body>
+</html>

@@ -5,6 +5,7 @@ SPDX-PackageDownloadLocation = "https://github.com/Nexartis/omarchy-kit"
 
 [[annotations]]
 path = [
+    ".github/workflows/**",
     ".gitignore",
     "CHANGELOG.md",
     "CMakeLists.txt",
@@ -16,6 +17,7 @@ path = [
     "SECURITY.md",
     "cmake/**",
     "include/**",
+    "site/**",
     "spec/**",
     "src/core/**",
     "src/dbus/**",
