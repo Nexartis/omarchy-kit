@@ -503,6 +503,19 @@ if(OMARCHYKIT_BUILD_TESTS)
         )
         target_link_libraries(omarchy_kit_meshd_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
         add_test(NAME omarchy_kit_meshd_tests COMMAND omarchy_kit_meshd_tests)
+
+        omarchy_kit_add_test_exe(omarchy_kit_a2a_party_helper tests/a2a_party_helper.cpp)
+        target_link_libraries(omarchy_kit_a2a_party_helper PRIVATE OmarchyKit::AgentMesh OpenSSL::Crypto)
+
+        omarchy_kit_add_test_exe(omarchy_kit_a2a_party_playlist_tests tests/test_a2a_party_playlist.cpp)
+        add_dependencies(omarchy_kit_a2a_party_playlist_tests omarchy-meshd omarchy_kit_a2a_party_helper)
+        target_compile_definitions(omarchy_kit_a2a_party_playlist_tests
+            PRIVATE
+                OMARCHYKIT_MESHD_BIN="$<TARGET_FILE:omarchy-meshd>"
+                OMARCHYKIT_PARTY_HELPER_BIN="$<TARGET_FILE:omarchy_kit_a2a_party_helper>"
+        )
+        target_link_libraries(omarchy_kit_a2a_party_playlist_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
+        add_test(NAME omarchy_kit_a2a_party_playlist_tests COMMAND omarchy_kit_a2a_party_playlist_tests)
     endif()
 
     if(OMARCHYKIT_BUILD_PLATFORM_GUI)
