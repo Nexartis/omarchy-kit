@@ -34,6 +34,11 @@ GlassPanel {
 
     readonly property color ringColor: errorMessage.length > 0 ? Tokens.liveColor : Tokens.warningColor
 
+    function disarm(): void {
+        armTimer.stop()
+        armed = false
+    }
+
     function resetArming(): void {
         armed = false
         bareEnterNotice = ""
@@ -61,13 +66,19 @@ GlassPanel {
         if (visible) {
             resetArming()
         } else {
-            armTimer.stop()
-            armed = false
+            disarm()
         }
     }
     onProposalIdChanged: if (visible) resetArming()
     onNonceChanged: if (visible) resetArming()
     onActiveFocusChanged: if (visible && activeFocus) resetArming()
+    Window.onWindowChanged: {
+        if (visible && Window.window && Window.window.active) {
+            resetArming()
+        } else {
+            disarm()
+        }
+    }
 
     Connections {
         target: root.Window.window
@@ -75,6 +86,8 @@ GlassPanel {
         function onActiveChanged() {
             if (root.visible && root.Window.window && root.Window.window.active) {
                 root.resetArming()
+            } else {
+                root.disarm()
             }
         }
     }

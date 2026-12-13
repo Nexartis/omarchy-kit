@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "omarchy_kit/agent_mesh/runtime_grant_store.hpp"
 
+#include "omarchy_kit/core/fs_util.hpp"
 #include "omarchy_kit/crypto/jcs_canonicalizer.hpp"
 #include "omarchy_kit/crypto/pqc_primitives.hpp"
 
@@ -456,17 +457,87 @@ RuntimeGrantVerifyResult RuntimeGrantStore::verifyLocalGrant(
     }
     res.signatureValid = true;
 
-    if (!options.trustedPublicKeysB64.isEmpty() && !options.trustedPublicKeysB64.contains(grant.issuer.publicKeyB64)) {
+    if (options.trustedPublicKeysB64.isEmpty()) {
+        return deny(QStringLiteral("runtime_grant_trusted_key_required"), QStringLiteral("Trusted issuer public keys list must not be empty"));
+    }
+    bool trustedIssuerMatched = false;
+    for (const QString &trustedKey : options.trustedPublicKeysB64) {
+        QByteArray trustedRaw;
+        if (decodeBase64Flexible(trustedKey.trimmed(), &trustedRaw) && trustedRaw.size() == 32
+            && Core::FsUtil::constantTimeEquals(pubRaw, trustedRaw)) {
+            trustedIssuerMatched = true;
+            break;
+        }
+    }
+    if (!trustedIssuerMatched) {
         return deny(QStringLiteral("runtime_grant_issuer_untrusted"), QStringLiteral("Issuer public key is not trusted"));
     }
 
     const qint64 now = options.nowMs > 0 ? options.nowMs : QDateTime::currentMSecsSinceEpoch();
+    if (grant.issuedAtMs > 0 && now < grant.issuedAtMs) {
+        return deny(QStringLiteral("runtime_grant_not_yet_valid"), QStringLiteral("Runtime grant is not yet valid"));
+    }
     if (grant.expiresAtMs.has_value() && now >= *grant.expiresAtMs) {
         return deny(QStringLiteral("runtime_grant_expired"), QStringLiteral("Runtime grant has expired"));
     }
 
     if (isGrantRevoked(grant.grantId) || (!grant.grantChainRef.isEmpty() && isGrantRevoked(grant.grantChainRef))) {
         return deny(QStringLiteral("runtime_grant_revoked"), QStringLiteral("Runtime grant or ancestor has been revoked"));
+    }
+
+    if (!grant.grantChainRef.trimmed().isEmpty()) {
+        if (!store_ || !store_->isOpen()) {
+            return deny(QStringLiteral("runtime_grant_chain_missing"), QStringLiteral("Store closed; cannot verify ancestor chain"));
+        }
+        QSet<QString> visitedChain;
+        visitedChain.insert(grant.grantId);
+        QString curAncestor = grant.grantChainRef.trimmed();
+        QStringList curCaps = grant.scope.capabilities;
+        std::optional<qint64> curExpiry = grant.expiresAtMs;
+        const QString curMission = grant.scope.missionId;
+        const QString curAudience = grant.scope.audience;
+        const QString curTxn = grant.scope.txnContextHash;
+
+        for (int depth = 0; !curAncestor.isEmpty(); ++depth) {
+            if (depth >= Crypto::DelegationChainVerifier::kMaxDelegationDepth || visitedChain.contains(curAncestor)) {
+                return deny(QStringLiteral("runtime_grant_chain_invalid"), QStringLiteral("Runtime grant chain depth exceeded or cyclic"));
+            }
+            visitedChain.insert(curAncestor);
+
+            const std::optional<StoredGrantRecord> anc = getGrant(curAncestor);
+            if (!anc.has_value()) {
+                return deny(QStringLiteral("runtime_grant_chain_missing"), QStringLiteral("Ancestor grant not found: ") + curAncestor);
+            }
+            if (anc->revoked) {
+                return deny(QStringLiteral("runtime_grant_revoked"), QStringLiteral("Ancestor grant has been revoked"));
+            }
+            if (anc->issuedAtMs > 0 && now < anc->issuedAtMs) {
+                return deny(QStringLiteral("runtime_grant_not_yet_valid"), QStringLiteral("Ancestor grant is not yet valid"));
+            }
+            if (anc->expiresAtMs.has_value() && now >= *anc->expiresAtMs) {
+                return deny(QStringLiteral("runtime_grant_expired"), QStringLiteral("Ancestor grant has expired"));
+            }
+            if (anc->expiresAtMs.has_value() && (!curExpiry.has_value() || *curExpiry > *anc->expiresAtMs)) {
+                return deny(QStringLiteral("runtime_grant_attenuation_violation"), QStringLiteral("Child grant expiry exceeds ancestor expiry"));
+            }
+            if (!anc->missionId.isEmpty() && curMission != anc->missionId) {
+                return deny(QStringLiteral("runtime_grant_attenuation_violation"), QStringLiteral("Child grant mission diverges from ancestor"));
+            }
+            if (!anc->audience.isEmpty() && curAudience != anc->audience) {
+                return deny(QStringLiteral("runtime_grant_attenuation_violation"), QStringLiteral("Child grant audience diverges from ancestor"));
+            }
+            if (!anc->txnContextHash.isEmpty() && curTxn != anc->txnContextHash) {
+                return deny(QStringLiteral("runtime_grant_attenuation_violation"), QStringLiteral("Child grant txn_context_hash diverges from ancestor"));
+            }
+            for (const QString &cap : curCaps) {
+                if (!anc->scopes.contains(cap)) {
+                    return deny(QStringLiteral("runtime_grant_attenuation_violation"), QStringLiteral("Child grant capability widens ancestor scope: ") + cap);
+                }
+            }
+            curCaps = anc->scopes;
+            curExpiry = anc->expiresAtMs;
+            curAncestor = anc->grantChainRef.trimmed();
+        }
     }
 
     if (!options.requiredMissionId.isEmpty() && grant.scope.missionId != options.requiredMissionId) {
@@ -517,16 +588,12 @@ bool RuntimeGrantStore::storeDelegationChain(
             }
             const HlcTimestamp hlc = store_->tickHlc();
             SqliteStatement st(store_->rawDb(), R"SQL(
-                INSERT INTO runtime_grants(
+                INSERT OR ABORT INTO runtime_grants(
                     grant_id, grant_kind, issuer_did, subject_id, mission_id, audience,
                     scopes_json, trust_tier, par_hash_sha256, grant_chain_ref, txn_context_hash,
                     grant_json, issued_at_ms, expires_at_ms, revoked,
                     hlc_wall_ms, hlc_logical, hlc_node_id
-                ) VALUES (?1, 'delegation_hop', ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15)
-                ON CONFLICT(grant_id) DO UPDATE SET
-                    par_hash_sha256 = excluded.par_hash_sha256,
-                    grant_chain_ref = excluded.grant_chain_ref,
-                    grant_json = excluded.grant_json;
+                ) VALUES (?1, 'delegation_hop', ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15);
             )SQL");
             st.bindText(1, g.grantId);
             st.bindText(2, g.delegator);
@@ -679,7 +746,10 @@ bool RuntimeGrantStore::isGrantRevoked(const QString &grantId) const {
     std::lock_guard<std::recursive_mutex> lock(store_->mutex());
     QSet<QString> visited;
     QString cur = grantId.trimmed();
-    for (int depth = 0; depth <= Crypto::DelegationChainVerifier::kMaxDelegationDepth + 2 && !cur.isEmpty(); ++depth) {
+    for (int depth = 0; depth <= Crypto::DelegationChainVerifier::kMaxDelegationDepth + 2; ++depth) {
+        if (cur.isEmpty()) {
+            return false;
+        }
         if (visited.contains(cur)) {
             return true; // Cycle fails closed as revoked
         }
@@ -688,17 +758,20 @@ bool RuntimeGrantStore::isGrantRevoked(const QString &grantId) const {
             SqliteStatement st(store_->rawDb(), "SELECT revoked, grant_chain_ref FROM runtime_grants WHERE grant_id = ?1;");
             st.bindText(1, cur);
             if (!st.stepRow()) {
-                break;
+                return false;
             }
             if (st.colInt(0) != 0) {
                 return true;
             }
             cur = st.colText(1).trimmed();
+            if (cur.isEmpty()) {
+                return false;
+            }
         } catch (...) {
             return true;
         }
     }
-    return false;
+    return true; // Depth exceeded -> fail closed as revoked
 }
 
 std::optional<StoredGrantRecord> RuntimeGrantStore::getGrant(const QString &grantId) const {

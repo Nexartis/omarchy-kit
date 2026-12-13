@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 
+#include <openssl/crypto.h>
 #include <unistd.h>
 
 namespace OmarchyKit::AgentMesh {
@@ -21,6 +22,22 @@ namespace {
 bool isValidContextSlug(const QString &slug) {
     static const QRegularExpression kRe(QStringLiteral("\\A[a-z0-9][a-z0-9_-]{0,47}\\z"));
     return kRe.match(slug).hasMatch();
+}
+
+int privacyTierRank(Core::PrivacyTier tier) {
+    switch (tier) {
+    case Core::PrivacyTier::Standard:
+        return 0;
+    case Core::PrivacyTier::Confidential:
+        return 1;
+    case Core::PrivacyTier::LocalOnly:
+        return 2;
+    }
+    return 2;
+}
+
+Core::PrivacyTier stricterTier(Core::PrivacyTier a, Core::PrivacyTier b) {
+    return privacyTierRank(a) >= privacyTierRank(b) ? a : b;
 }
 
 QString readHostBootId() {
@@ -79,7 +96,20 @@ bool MeshDaemon::start(const MeshDaemonOptions &options, QString *errorOut) {
     dbOpts.encryptionKeyHex = options_.encryptionKeyHex;
     dbOpts.hlcNodeId = QStringLiteral("meshd");
     const SqliteOpenResult openRes = store_.open(dbOpts);
-    options_.encryptionKeyHex.clear();
+    if (!options_.encryptionKeyHex.isEmpty()) {
+        OPENSSL_cleanse(
+            options_.encryptionKeyHex.data(),
+            static_cast<size_t>(options_.encryptionKeyHex.size()) * sizeof(QChar)
+        );
+        options_.encryptionKeyHex.clear();
+    }
+    if (!dbOpts.encryptionKeyHex.isEmpty()) {
+        OPENSSL_cleanse(
+            dbOpts.encryptionKeyHex.data(),
+            static_cast<size_t>(dbOpts.encryptionKeyHex.size()) * sizeof(QChar)
+        );
+        dbOpts.encryptionKeyHex.clear();
+    }
     if (!openRes.ok) {
         if (errorOut) *errorOut = openRes.errorCode + QStringLiteral(": ") + openRes.message;
         return false;
@@ -209,6 +239,36 @@ QJsonObject MeshDaemon::dispatchRpc(
     }
 
     const QJsonObject p = params.toObject();
+    const bool isThreadCreate = (method == QLatin1String("mesh.threads"))
+        && (p.value(QStringLiteral("action")).toString(QStringLiteral("list")).trimmed().toLower() == QLatin1String("create"));
+    const bool isPrivilegedStateOrInboxMethod =
+        (method == QLatin1String("privacy.shield.disable"))
+        || (method == QLatin1String("grants.mint"))
+        || (method == QLatin1String("grants.revoke"))
+        || (method == QLatin1String("mesh.send"))
+        || (method == QLatin1String("mesh.poll"))
+        || (method == QLatin1String("mesh.ack"))
+        || isThreadCreate
+        || (method == QLatin1String("gate.challenge"))
+        || (method == QLatin1String("gate.resolve"));
+
+    if (isPrivilegedStateOrInboxMethod && (peer.isSandboxProcess || peer.isBrowserOrigin)) {
+        return Core::makeJsonRpcError(
+            id,
+            Core::kJsonRpcAccessDenied,
+            QStringLiteral("sandboxed or browser peer denied access to privileged method")
+        );
+    }
+
+    if ((method == QLatin1String("privacy.shield.disable") && options_.requireTrustedUiForShieldDisable && !peer.isTrustedUiScope)
+        || (method == QLatin1String("gate.resolve") && !peer.isTrustedUiScope)) {
+        return Core::makeJsonRpcError(
+            id,
+            Core::kJsonRpcAccessDenied,
+            QStringLiteral("trusted UI scope required")
+        );
+    }
+
     if (method == QLatin1String("privacy.status")) {
         return handlePrivacyStatus(id, p, peer);
     }
@@ -383,12 +443,52 @@ QJsonObject MeshDaemon::handleMeshSend(const QJsonValue &id, const QJsonObject &
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid context_id"));
     }
 
+    Core::PrivacyTier effectiveContextTier = options_.activePrivacyTier;
+    const LockDirInspection lockInsp = PrivacyShieldLock::inspectLockDir(options_.lockDir, /*unlinkStale=*/true);
+    if (lockInsp.dirInvalidOrUnreadable) {
+        effectiveContextTier = Core::PrivacyTier::LocalOnly;
+    } else {
+        for (const ActiveShieldLockInfo &lk : lockInsp.activeLocks) {
+            const Core::PrivacyTier lkTier = Core::parsePrivacyTier(lk.tier);
+            if (lkTier == Core::PrivacyTier::LocalOnly) {
+                effectiveContextTier = Core::PrivacyTier::LocalOnly;
+                break;
+            }
+            if (lk.contextId == ctxId || lk.shieldId == QLatin1String("omarchy-meshd")) {
+                effectiveContextTier = stricterTier(effectiveContextTier, lkTier);
+            }
+        }
+    }
+    if (!threadId.isEmpty()) {
+        if (const auto th = store_.getThread(threadId); th.has_value()) {
+            if (th->contextId.trimmed() != ctxId) {
+                return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("thread context_id mismatch"));
+            }
+            effectiveContextTier = stricterTier(effectiveContextTier, Core::parsePrivacyTier(th->privacyTier));
+        }
+    }
+
+    // UNCONDITIONAL SECURITY INVARIANT: local_only contexts NEVER admit remote write or override!
+    if (effectiveContextTier == Core::PrivacyTier::LocalOnly
+        && (writeOrOverride || PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(kind))) {
+        InboundAdmissionRequest blockReq;
+        blockReq.peerDid = senderDid;
+        blockReq.contextId = ctxId;
+        blockReq.contextPrivacyTier = effectiveContextTier;
+        blockReq.presentedAssuranceRung = rung;
+        blockReq.kind = kind;
+        blockReq.messageTier = msgTier;
+        blockReq.requestsRemoteWriteOrOverride = writeOrOverride;
+        const InboundAdmissionDecision blocked = admissionStore_->evaluateAndLog(blockReq, signer_.get());
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, blocked.refusalCodeString, blocked.toJson());
+    }
+
     QString memoryMode = QStringLiteral("quarantine_untrusted");
-    if (params.value(QStringLiteral("enforce_admission_policy")).toBool(false)) {
+    if (params.value(QStringLiteral("enforce_admission_policy")).toBool(true)) {
         InboundAdmissionRequest admReq;
         admReq.peerDid = senderDid;
         admReq.contextId = ctxId;
-        admReq.contextPrivacyTier = options_.activePrivacyTier;
+        admReq.contextPrivacyTier = effectiveContextTier;
         admReq.presentedAssuranceRung = rung;
         admReq.kind = kind;
         admReq.messageTier = msgTier;
@@ -525,6 +625,7 @@ QJsonObject MeshDaemon::handleGrantsVerify(const QJsonValue &id, const QJsonObje
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, parseErr);
     }
     RuntimeGrantVerifyOptions opts;
+    opts.trustedPublicKeysB64 = QStringList{signer_->ed25519PubkeyB64()};
     opts.requiredMissionId = params.value(QStringLiteral("required_mission_id")).toString();
     opts.requiredSubjectId = params.value(QStringLiteral("required_subject_id")).toString();
     opts.requiredAudience = params.value(QStringLiteral("required_audience")).toString();

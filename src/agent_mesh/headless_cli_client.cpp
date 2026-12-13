@@ -11,6 +11,8 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 
+#include <sys/stat.h>
+
 namespace OmarchyKit::AgentMesh {
 
 HeadlessCliClient::HeadlessCliClient(
@@ -48,6 +50,7 @@ void HeadlessCliClient::cancel() {
         proc_->deleteLater();
         proc_ = nullptr;
     }
+    tempConfigDir_.reset();
 }
 
 HeadlessCliClient::CommandSpec HeadlessCliClient::buildCommandSpec(
@@ -62,11 +65,19 @@ HeadlessCliClient::CommandSpec HeadlessCliClient::buildCommandSpec(
 ) {
     CommandSpec spec;
     const QString id = harnessId.trimmed().toLower();
-    const QString effServer = mcpServerName.trimmed().isEmpty() ? identity.appId : mcpServerName.trimmed();
+    const QString effServer = mcpServerName.trimmed().isEmpty() ? identity.appId.trimmed() : mcpServerName.trimmed();
+    const QString cleanPrefix = toolPrefix.trimmed();
     static const QRegularExpression safeModelRe(QStringLiteral("\\A[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}\\z"));
+    static const QRegularExpression safeServerRe(QStringLiteral("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\z"));
+    static const QRegularExpression safePrefixRe(QStringLiteral("\\A[A-Za-z0-9_-]{1,64}\\z"));
     const QString safeModel = safeModelRe.match(modelId.trimmed()).hasMatch() ? modelId.trimmed() : QString();
 
     if (id == QLatin1String("claude")) {
+        if (mcpConfigPath.trimmed().isEmpty()
+            || !safeServerRe.match(effServer).hasMatch()
+            || !safePrefixRe.match(cleanPrefix).hasMatch()) {
+            return spec;
+        }
         spec.program = QStringLiteral("claude");
         spec.args << QStringLiteral("-p") << QStringLiteral("--output-format") << QStringLiteral("text");
         if (!systemContext.isEmpty()) {
@@ -75,13 +86,11 @@ HeadlessCliClient::CommandSpec HeadlessCliClient::buildCommandSpec(
         if (!safeModel.isEmpty()) {
             spec.args << QStringLiteral("--model") << safeModel;
         }
-        if (!mcpConfigPath.isEmpty()) {
-            const QString allowedTools = QStringLiteral("mcp__") + effServer
-                + QStringLiteral("__") + toolPrefix.trimmed() + QLatin1Char('*');
-            spec.args << QStringLiteral("--strict-mcp-config")
-                      << QStringLiteral("--mcp-config") << mcpConfigPath
-                      << QStringLiteral("--allowedTools") << allowedTools;
-        }
+        const QString allowedTools = QStringLiteral("mcp__") + effServer
+            + QStringLiteral("__") + cleanPrefix + QLatin1Char('*');
+        spec.args << QStringLiteral("--strict-mcp-config")
+                  << QStringLiteral("--mcp-config") << mcpConfigPath.trimmed()
+                  << QStringLiteral("--allowedTools") << allowedTools;
         spec.args << QStringLiteral("--") << userMessage;
         spec.valid = true;
     } else if (id == QLatin1String("codex")) {
@@ -155,9 +164,28 @@ void HeadlessCliClient::runPrompt(
     Core::FsUtil::ensurePrivateDir0700(workspaceDir);
 
     const QString normHarness = harnessId.trimmed().toLower();
-    const QString mcpCfg = (normHarness == QLatin1String("claude"))
-        ? writeTempMcpConfig(workspaceDir, selfExePath, liveOrigin, bearerToken)
-        : QString();
+    const bool mcpEnabledHarness = (normHarness == QLatin1String("claude"));
+    QString mcpCfg;
+    if (mcpEnabledHarness) {
+        if (selfExePath.trimmed().isEmpty()) {
+            emit failed(QStringLiteral("Refusing to launch claude without selfExePath for scoped MCP bridge"));
+            return;
+        }
+        tempConfigDir_ = std::make_unique<QTemporaryDir>();
+        if (!tempConfigDir_->isValid()) {
+            tempConfigDir_.reset();
+            emit failed(QStringLiteral("Failed to create 0700 temporary directory for MCP config"));
+            return;
+        }
+        (void)::chmod(QFile::encodeName(tempConfigDir_->path()).constData(), 0700);
+        mcpCfg = writeTempMcpConfig(tempConfigDir_->path(), selfExePath, liveOrigin, bearerToken);
+        if (mcpCfg.isEmpty()) {
+            tempConfigDir_.reset();
+            emit failed(QStringLiteral("Failed to write temporary MCP config"));
+            return;
+        }
+    }
+
     const CommandSpec spec = buildCommandSpec(
         harnessId,
         modelId,
@@ -169,12 +197,14 @@ void HeadlessCliClient::runPrompt(
         toolPrefix_
     );
     if (!spec.valid) {
-        emit failed(QStringLiteral("Unsupported CLI harness: ") + harnessId);
+        tempConfigDir_.reset();
+        emit failed(QStringLiteral("Unsupported or invalid CLI harness/MCP spec: ") + harnessId);
         return;
     }
 
     const QString bin = QStandardPaths::findExecutable(spec.program);
     if (bin.isEmpty()) {
+        tempConfigDir_.reset();
         emit failed(spec.program + QStringLiteral(" CLI not found on PATH"));
         return;
     }
@@ -182,11 +212,13 @@ void HeadlessCliClient::runPrompt(
     proc_ = new QProcess(this);
     proc_->setWorkingDirectory(workspaceDir);
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    if (!bearerToken.isEmpty()) {
-        env.insert(identity_.envVarName(QStringLiteral("TOKEN")), bearerToken);
-    }
-    if (!liveOrigin.isEmpty()) {
-        env.insert(identity_.envVarName(QStringLiteral("LIVE_URL")), liveOrigin);
+    if (mcpEnabledHarness) {
+        if (!bearerToken.isEmpty()) {
+            env.insert(identity_.envVarName(QStringLiteral("TOKEN")), bearerToken);
+        }
+        if (!liveOrigin.isEmpty()) {
+            env.insert(identity_.envVarName(QStringLiteral("LIVE_URL")), liveOrigin);
+        }
     }
     proc_->setProcessEnvironment(env);
 
@@ -199,6 +231,7 @@ void HeadlessCliClient::runPrompt(
                     proc_->deleteLater();
                     proc_ = nullptr;
                 }
+                tempConfigDir_.reset();
                 if (status == QProcess::NormalExit && code == 0 && !out.isEmpty()) {
                     emit completed(out);
                 } else {

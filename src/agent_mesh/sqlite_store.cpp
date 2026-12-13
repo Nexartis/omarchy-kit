@@ -506,7 +506,16 @@ SqliteOpenResult SqliteStore::open(const SqliteStoreOpenOptions &options) {
 
     const bool isProtectedContext =
         (options.privacyTier == Core::PrivacyTier::LocalOnly) || options.existenceHidden;
-    const QString trimmedKey = options.encryptionKeyHex.trimmed();
+    QString trimmedKey = options.encryptionKeyHex.trimmed();
+    struct KeyStringCleanse {
+        QString &s;
+        ~KeyStringCleanse() {
+            if (!s.isEmpty()) {
+                OPENSSL_cleanse(s.data(), static_cast<size_t>(s.size()) * sizeof(QChar));
+                s.clear();
+            }
+        }
+    } keyGuard{trimmedKey};
 
     // FAIL-CLOSED SECURITY INVARIANT: local_only or existence_hidden contexts MUST
     // require SQLCipher AND a non-empty 256-bit key.
@@ -550,24 +559,40 @@ SqliteOpenResult SqliteStore::open(const SqliteStoreOpenOptions &options) {
     }
 
     const bool isMemory = (cleanPath == QLatin1String(":memory:"));
-    if (!isMemory) {
-        const QFileInfo fi(cleanPath);
-        const QByteArray rawPath = QFile::encodeName(cleanPath);
+    auto validateSidecarOrDbPath = [&](const QString &candidatePath, bool chmodExisting) -> std::optional<SqliteOpenResult> {
+        const QByteArray rawCandidate = QFile::encodeName(candidatePath);
         struct stat st {};
-        if (::lstat(rawPath.constData(), &st) == 0) {
+        if (::lstat(rawCandidate.constData(), &st) == 0) {
             if (S_ISLNK(st.st_mode)) {
                 return fail(
                     SqliteOpenError::SymlinkRefused,
                     QStringLiteral("SymlinkRefused"),
-                    QStringLiteral("Refusing symlink database path")
+                    QStringLiteral("Refusing symlink database or WAL/SHM sidecar path: ") + candidatePath
                 );
             }
             if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
                 return fail(
                     SqliteOpenError::PermissionError,
                     QStringLiteral("PermissionError"),
-                    QStringLiteral("Database file is not a regular file owned by current user")
+                    QStringLiteral("Database or sidecar file is not a regular file owned by current user")
                 );
+            }
+            if (chmodExisting && ::chmod(rawCandidate.constData(), 0600) != 0) {
+                return fail(
+                    SqliteOpenError::PermissionError,
+                    QStringLiteral("PermissionError"),
+                    QStringLiteral("Failed to enforce 0600 permissions on database sidecar")
+                );
+            }
+        }
+        return std::nullopt;
+    };
+
+    if (!isMemory) {
+        const QFileInfo fi(cleanPath);
+        for (const QString &p : {cleanPath, cleanPath + QStringLiteral("-wal"), cleanPath + QStringLiteral("-shm")}) {
+            if (const auto errRes = validateSidecarOrDbPath(p, /*chmodExisting=*/false); errRes.has_value()) {
+                return *errRes;
             }
         }
         QString dirErr;
@@ -599,6 +624,11 @@ SqliteOpenResult SqliteStore::open(const SqliteStoreOpenOptions &options) {
                 QStringLiteral("PermissionError"),
                 QStringLiteral("Failed to enforce 0600 permissions on database")
             );
+        }
+        for (const QString &sidecar : {cleanPath + QStringLiteral("-wal"), cleanPath + QStringLiteral("-shm")}) {
+            if (const auto errRes = validateSidecarOrDbPath(sidecar, /*chmodExisting=*/true); errRes.has_value()) {
+                return *errRes;
+            }
         }
     }
 
@@ -1146,14 +1176,22 @@ InboundDeliverResult SqliteStore::deliverVerifiedInboundMessage(const InboundMes
             }
         }
 
-        // 2. Atomic thread creation inside the same transaction if absent.
+        // 2. Atomic thread creation inside the same transaction if absent, or context check if present.
         bool threadExists = false;
+        QString existingThreadContext;
         {
-            SqliteStatement thChk(db_, "SELECT COUNT(*) FROM threads WHERE thread_id = ?1;");
+            SqliteStatement thChk(db_, "SELECT context_id FROM threads WHERE thread_id = ?1;");
             thChk.bindText(1, msg.threadId.trimmed());
             if (thChk.stepRow()) {
-                threadExists = thChk.colInt(0) > 0;
+                threadExists = true;
+                existingThreadContext = thChk.colText(0).trimmed();
             }
+        }
+        if (threadExists && existingThreadContext != msg.contextId.trimmed()) {
+            res.status = InboundDeliverStatus::InvalidInput;
+            res.errorCode = QStringLiteral("context_mismatch");
+            res.message = QStringLiteral("Target thread belongs to a different context_id");
+            return res;
         }
         if (!threadExists) {
             SqliteStatement thIns(db_, R"SQL(

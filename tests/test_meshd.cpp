@@ -103,15 +103,36 @@ private slots:
         opts.lockDir = lockDir;
         opts.identityDir = idDir;
         opts.activeContextId = QStringLiteral("personal");
+        QVERIFY(opts.requireTrustedUiForShieldDisable);
         QString startErr;
         QVERIFY2(daemon.start(opts, &startErr), qPrintable(startErr));
 
-        // Run client on a worker thread or directly via UnixJsonRpcClient (needs event loop spinning on daemon).
-        // Let's launch the real `omarchy-meshd` binary for end-to-end AF_UNIX vector & IPC verification,
-        // AND test daemon.dispatchRpc() directly!
+        PeerAdmissionPolicy alicePol;
+        alicePol.peerDid = QStringLiteral("did:key:alice");
+        alicePol.contextId = QStringLiteral("personal");
+        alicePol.minAssuranceRung = 0;
+        alicePol.admitKinds = {QStringLiteral("message")};
+        alicePol.maxInboundTier = PrivacyTier::Standard;
+        alicePol.memoryAdmissionMode = MemoryAdmissionMode::AdmitIndexed;
+        alicePol.enabled = true;
+        QVERIFY(daemon.admissionPolicies().upsertPolicy(alicePol));
+
+        // Run client via real `omarchy-meshd` binary for end-to-end AF_UNIX vector & IPC verification.
         daemon.stop();
 
         QProcess proc;
+        struct ProcCleanup {
+            QProcess &p;
+            ~ProcCleanup() {
+                if (p.state() != QProcess::NotRunning) {
+                    p.terminate();
+                    if (!p.waitForFinished(1500)) {
+                        p.kill();
+                        p.waitForFinished(1000);
+                    }
+                }
+            }
+        } procGuard{proc};
         proc.start(
             QStringLiteral(OMARCHYKIT_MESHD_BIN),
             {
@@ -194,6 +215,32 @@ private slots:
             {QStringLiteral("payload"), QJsonObject{{QStringLiteral("msg"), QStringLiteral("ping")}}},
         });
         QVERIFY(sendRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+        // Active local_only shield MUST downgrade AdmitIndexed to quarantine_untrusted!
+        QCOMPARE(sendRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("memory_admission_mode")).toString(), QStringLiteral("quarantine_untrusted"));
+
+        // Stranger without admission policy MUST fail closed (enforce_admission_policy defaults true!)
+        const QJsonObject strangerRes = client.meshSend(QJsonObject{
+            {QStringLiteral("thread_id"), QStringLiteral("thr_e2e_stranger")},
+            {QStringLiteral("sender_did"), QStringLiteral("did:key:stranger")},
+            {QStringLiteral("recipient_did"), QStringLiteral("did:key:bob")},
+            {QStringLiteral("context_id"), QStringLiteral("personal")},
+        });
+        QVERIFY(strangerRes.contains(QStringLiteral("error")));
+
+        // Remote write with active local_only shield MUST fail closed even if enforce_admission_policy: false!
+        const QJsonObject blockedWrite = client.meshSend(QJsonObject{
+            {QStringLiteral("thread_id"), QStringLiteral("thr_e2e_1")},
+            {QStringLiteral("sender_did"), QStringLiteral("did:key:alice")},
+            {QStringLiteral("recipient_did"), QStringLiteral("did:key:bob")},
+            {QStringLiteral("context_id"), QStringLiteral("personal")},
+            {QStringLiteral("kind"), QStringLiteral("memory_write")},
+            {QStringLiteral("enforce_admission_policy"), false},
+        });
+        QCOMPARE(blockedWrite.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("admission_local_only_remote_write_blocked"));
+
+        // Non-trusted-UI client MUST NOT be allowed to disable privacy shield!
+        const QJsonObject disableDeny = client.call(QStringLiteral("privacy.shield.disable"), QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("ctx-healthcare")}});
+        QVERIFY(disableDeny.contains(QStringLiteral("error")));
 
         const QJsonObject pollRes = client.meshPoll(QJsonObject{{QStringLiteral("thread_id"), QStringLiteral("thr_e2e_1")}});
         QCOMPARE(pollRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("messages")).toArray().size(), 1);
@@ -217,6 +264,105 @@ private slots:
 
         proc.terminate();
         QVERIFY(proc.waitForFinished(3000));
+    }
+
+    void testSecurityHardeningMeshDaemonAndShield() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        MeshDaemon daemon;
+        MeshDaemonOptions opts;
+        opts.socketPath = tmp.path() + QStringLiteral("/mesh.sock");
+        opts.dbPath = tmp.path() + QStringLiteral("/mesh.db");
+        opts.lockDir = tmp.path() + QStringLiteral("/privacy-shield.d");
+        opts.identityDir = tmp.path() + QStringLiteral("/id");
+        opts.activeContextId = QStringLiteral("personal");
+        QVERIFY(opts.requireTrustedUiForShieldDisable);
+        QString err;
+        QVERIFY2(daemon.start(opts, &err), qPrintable(err));
+
+        const uid_t selfUid = ::geteuid();
+        PeerProvenance normalPeer;
+        normalPeer.verified = true;
+        normalPeer.uid = selfUid;
+        normalPeer.pid = 12345;
+        normalPeer.isTrustedUiScope = false;
+
+        PeerProvenance trustedUi = normalPeer;
+        trustedUi.isTrustedUiScope = true;
+
+        PeerProvenance sandboxPeer = normalPeer;
+        sandboxPeer.isSandboxProcess = true;
+
+        PeerProvenance browserPeer = normalPeer;
+        browserPeer.isBrowserOrigin = true;
+
+        // Enable shield lock first
+        const QJsonObject enRes = daemon.dispatchRpc(
+            QStringLiteral("privacy.shield.enable"),
+            QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s1")}, {QStringLiteral("tier"), QStringLiteral("confidential")}},
+            1,
+            normalPeer
+        );
+        QVERIFY(enRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+
+        // P0 #1: Sandboxed and browser peers denied on all privileged state/inbox methods!
+        const QList<QPair<QString, QJsonObject>> privilegedCalls{
+            {QStringLiteral("privacy.shield.disable"), QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s1")}}},
+            {QStringLiteral("grants.mint"), QJsonObject{{QStringLiteral("subject_id"), QStringLiteral("mcp.sock")}, {QStringLiteral("mission_id"), QStringLiteral("m1")}, {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("tools:call")}}}},
+            {QStringLiteral("grants.revoke"), QJsonObject{{QStringLiteral("grant_id"), QStringLiteral("rg_missing")}}},
+            {QStringLiteral("mesh.send"), QJsonObject{{QStringLiteral("thread_id"), QStringLiteral("t1")}, {QStringLiteral("sender_did"), QStringLiteral("did:key:a")}}},
+            {QStringLiteral("mesh.poll"), QJsonObject{}},
+            {QStringLiteral("mesh.ack"), QJsonObject{{QStringLiteral("message_id"), QStringLiteral("m1")}}},
+            {QStringLiteral("mesh.threads"), QJsonObject{{QStringLiteral("action"), QStringLiteral("create")}, {QStringLiteral("thread_id"), QStringLiteral("t_new")}}},
+            {QStringLiteral("gate.challenge"), QJsonObject{{QStringLiteral("action_kind"), QStringLiteral("send")}}},
+            {QStringLiteral("gate.resolve"), QJsonObject{{QStringLiteral("challenge_id"), QStringLiteral("c1")}, {QStringLiteral("nonce"), QStringLiteral("n1")}, {QStringLiteral("decision"), QStringLiteral("approve")}}},
+        };
+        for (const auto &pair : privilegedCalls) {
+            for (const PeerProvenance &badPeer : {sandboxPeer, browserPeer}) {
+                const QJsonObject denied = daemon.dispatchRpc(pair.first, pair.second, 2, badPeer);
+                QCOMPARE(denied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+            }
+        }
+        // Read-only privacy.status remains available to host peer while shield.disable & gate.resolve require isTrustedUiScope
+        QVERIFY(daemon.dispatchRpc(QStringLiteral("privacy.status"), QJsonObject{}, 3, sandboxPeer).contains(QStringLiteral("result")));
+        QCOMPARE(
+            daemon.dispatchRpc(QStringLiteral("privacy.shield.disable"), QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s1")}}, 4, normalPeer)
+                .value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+            kJsonRpcAccessDenied
+        );
+        QVERIFY(
+            daemon.dispatchRpc(QStringLiteral("privacy.shield.disable"), QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s1")}}, 5, trustedUi)
+                .value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool()
+        );
+
+        // Symlink .lock inside lockDir MUST fail closed!
+        const QString symLock = opts.lockDir + QStringLiteral("/sym.lock");
+        const QString outside = tmp.path() + QStringLiteral("/outside_target");
+        QVERIFY(FsUtil::writeAtomicFile(outside, QByteArrayLiteral("{\"tier\":\"standard\"}"), true));
+        QCOMPARE(::symlink(QFile::encodeName(outside).constData(), QFile::encodeName(symLock).constData()), 0);
+        const LockDirInspection symLockInsp = PrivacyShieldLock::inspectLockDir(opts.lockDir, /*unlinkStale=*/false);
+        QVERIFY(symLockInsp.shieldActive);
+        QCOMPARE(symLockInsp.activeLocks.size(), 1);
+        QCOMPARE(symLockInsp.activeLocks.first().tier, QStringLiteral("local_only"));
+
+        // P0 #2: handleGrantsVerify MUST reject grants signed by foreign signer (even with valid Ed25519 signature)
+        const OmarchyKit::Crypto::ReceiptSigner rogueSigner =
+            OmarchyKit::Crypto::ReceiptSigner::generateEphemeral(QStringLiteral("did:key:rogue"), QStringLiteral("k-rogue"), false);
+        MintRuntimeGrantRequest rogReq;
+        rogReq.subjectId = QStringLiteral("mcp.sock");
+        rogReq.missionId = QStringLiteral("m1");
+        rogReq.capabilities = {QStringLiteral("tools:call")};
+        const auto rogueGrant = daemon.grants().mintLocalGrant(rogReq, rogueSigner, 1000000);
+        QVERIFY(rogueGrant.has_value());
+        const QJsonObject verRogue = daemon.dispatchRpc(
+            QStringLiteral("grants.verify"),
+            QJsonObject{{QStringLiteral("grant"), rogueGrant->toJson()}},
+            6,
+            normalPeer
+        );
+        QCOMPARE(verRogue.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool(), false);
+        QCOMPARE(verRogue.value(QStringLiteral("result")).toObject().value(QStringLiteral("error_code")).toString(), QStringLiteral("runtime_grant_issuer_untrusted"));
     }
 };
 

@@ -714,6 +714,335 @@ private slots:
         QCOMPARE(signedCard.value(QStringLiteral("auth_state")).toString(), QString::fromLatin1(kA2aTaskStateAuthRequired));
         QCOMPARE(AgentsDirProjection::mapToA2aTaskState(QStringLiteral("exception_gate_pending"), true), QString::fromLatin1(kA2aTaskStateAuthRequired));
     }
+
+    void testSecurityReviewRegressionsP0ThroughP2() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        // P2 #9: SqliteStore sidecar symlink refusal + context_id mismatch on existing thread
+        {
+            const QString symDb = tmp.path() + QStringLiteral("/waltest.db");
+            const QString target = tmp.path() + QStringLiteral("/outside");
+            QVERIFY(FsUtil::writeAtomicFile(target, QByteArrayLiteral("x"), true));
+            QCOMPARE(::symlink(QFile::encodeName(target).constData(), QFile::encodeName(symDb + QStringLiteral("-wal")).constData()), 0);
+            SqliteStore symStore;
+            SqliteStoreOpenOptions so;
+            so.dbPath = symDb;
+            const SqliteOpenResult symRes = symStore.open(so);
+            QVERIFY(!symRes.ok);
+            QCOMPARE(symRes.error, SqliteOpenError::SymlinkRefused);
+
+            SqliteStore ctxStore;
+            SqliteStoreOpenOptions okOpts;
+            okOpts.dbPath = tmp.path() + QStringLiteral("/ctx.db");
+            QVERIFY(ctxStore.open(okOpts).ok);
+
+            InboundMessageRecord m1;
+            m1.messageId = QStringLiteral("m-1");
+            m1.wireDigest = QStringLiteral("d-1");
+            m1.senderDid = QStringLiteral("did:key:s1");
+            m1.recipientDid = QStringLiteral("did:key:r1");
+            m1.contextId = QStringLiteral("personal");
+            m1.threadId = QStringLiteral("thr-ctx");
+            QVERIFY(ctxStore.deliverVerifiedInboundMessage(m1).ok);
+
+            InboundMessageRecord m2 = m1;
+            m2.messageId = QStringLiteral("m-2");
+            m2.wireDigest = QStringLiteral("d-2");
+            m2.contextId = QStringLiteral("healthcare");
+            const InboundDeliverResult mismatch = ctxStore.deliverVerifiedInboundMessage(m2);
+            QVERIFY(!mismatch.ok);
+            QCOMPARE(mismatch.errorCode, QStringLiteral("context_mismatch"));
+        }
+
+        // P0 #2 & P2 #6: RuntimeGrantStore empty trustedPublicKeysB64, future issuedAtMs, attenuation, conflicting chain reparenting, deep chain
+        {
+            SqliteStore store;
+            SqliteStoreOpenOptions opts;
+            opts.dbPath = tmp.path() + QStringLiteral("/grants_reg.db");
+            QVERIFY(store.open(opts).ok);
+            RuntimeGrantStore gs(&store);
+            const ReceiptSigner signer = ReceiptSigner::generateEphemeral(QStringLiteral("did:key:root"), QStringLiteral("k-r"), false);
+
+            MintRuntimeGrantRequest rootReq;
+            rootReq.subjectId = QStringLiteral("mcp.sock");
+            rootReq.missionId = QStringLiteral("m1");
+            rootReq.capabilities = {QStringLiteral("tools:call")};
+            rootReq.expiresInMs = 10000;
+            const auto rootG = gs.mintLocalGrant(rootReq, signer, 1000000);
+            QVERIFY(rootG.has_value());
+
+            // Empty trustedPublicKeysB64 MUST fail closed!
+            RuntimeGrantVerifyOptions emptyTrust;
+            emptyTrust.nowMs = 1001000;
+            QCOMPARE(gs.verifyLocalGrant(*rootG, emptyTrust).errorCode, QStringLiteral("runtime_grant_trusted_key_required"));
+
+            // Future issued_at_ms MUST fail closed!
+            RuntimeGrantVerifyOptions futureOpts;
+            futureOpts.trustedPublicKeysB64 = {signer.ed25519PubkeyB64()};
+            futureOpts.nowMs = 999999;
+            QCOMPARE(gs.verifyLocalGrant(*rootG, futureOpts).errorCode, QStringLiteral("runtime_grant_not_yet_valid"));
+
+            // Child widening capabilities MUST fail closed!
+            MintRuntimeGrantRequest wideChild = rootReq;
+            wideChild.capabilities = {QStringLiteral("tools:call"), QStringLiteral("admin:all")};
+            wideChild.grantChainRef = rootG->grantId;
+            const auto childG = gs.mintLocalGrant(wideChild, signer, 1000000);
+            QVERIFY(childG.has_value());
+            RuntimeGrantVerifyOptions childOpts = futureOpts;
+            childOpts.nowMs = 1001000;
+            QCOMPARE(gs.verifyLocalGrant(*childG, childOpts).errorCode, QStringLiteral("runtime_grant_attenuation_violation"));
+
+            // storeDelegationChain MUST reject conflicting grant_id reparenting
+            AuthorityGrantV1 hop0;
+            hop0.grantId = QStringLiteral("ag-imm-0");
+            hop0.delegator = QStringLiteral("did:key:root");
+            hop0.delegate = QStringLiteral("did:key:a1");
+            hop0.audience = QStringLiteral("aud");
+            hop0.scopes = {QStringLiteral("read")};
+            hop0.issuedAtIso = QStringLiteral("2026-12-13T00:00:00Z");
+            hop0.expiresAtIso = QStringLiteral("2026-12-13T12:00:00Z");
+            hop0.issuedAtMs = 1000000;
+            hop0.expiresAtMs = 2000000;
+            hop0 = DelegationChainVerifier::signGrant(hop0, signer, nullptr);
+            QVERIFY(gs.storeDelegationChain({hop0}, rootG->grantId));
+            QVERIFY(!gs.storeDelegationChain({hop0}, childG->grantId));
+
+            // Deep chain (> MAX_DELEGATION_DEPTH + 2) MUST fail closed as revoked!
+            QString prevId = rootG->grantId;
+            for (int i = 0; i <= DelegationChainVerifier::kMaxDelegationDepth + 4; ++i) {
+                const QString gid = QStringLiteral("rg_deep_%1").arg(i);
+                SqliteStatement ins(store.rawDb(), R"SQL(
+                    INSERT INTO runtime_grants(
+                        grant_id, grant_kind, issuer_did, subject_id, mission_id, audience,
+                        scopes_json, trust_tier, par_hash_sha256, grant_chain_ref, txn_context_hash,
+                        grant_json, issued_at_ms, expires_at_ms, revoked, hlc_wall_ms, hlc_logical, hlc_node_id
+                    ) VALUES (?1, 'local_chained', 'did:key:root', 'mcp.sock', 'm1', '', '["tools:call"]', 'T1', '', ?2, '', '{}', 1000000, 2000000, 0, 1, 0, 'test');
+                )SQL");
+                ins.bindText(1, gid);
+                ins.bindText(2, prevId);
+                ins.execDone();
+                prevId = gid;
+            }
+            QVERIFY(gs.isGrantRevoked(prevId));
+        }
+
+        // P1 #3: Expanded PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind forms
+        QVERIFY(PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(QStringLiteral("memory_write")));
+        QVERIFY(PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(QStringLiteral("foo_write")));
+        QVERIFY(PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(QStringLiteral("foo:write")));
+        QVERIFY(PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(QStringLiteral("foo_override")));
+        QVERIFY(PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(QStringLiteral("foo:override")));
+        QVERIFY(PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(QStringLiteral("write_memory")));
+        QVERIFY(PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(QStringLiteral("override_policy")));
+
+        // P1 #4 & P2 #8: McpServer ExceptionGate fail-closed without ActionGate, session checks, task expiry, URL & nested schema
+        {
+            SqliteStore store;
+            SqliteStoreOpenOptions opts;
+            opts.dbPath = tmp.path() + QStringLiteral("/mcp_reg.db");
+            QVERIFY(store.open(opts).ok);
+            AppIdentity id;
+            id.appId = QStringLiteral("omarchy-mcp-reg");
+            McpServer mcpNoGate(id, &store, /*actionGate=*/nullptr);
+            bool dangerousCalled = false;
+            mcpNoGate.registerTool(
+                McpToolSpec{QStringLiteral("danger"), QStringLiteral("Danger"), {}, GateTier::ExceptionGate, false, true, true},
+                [&](const QString &, const QJsonObject &, const McpRequestContext &) {
+                    dangerousCalled = true;
+                    return McpServer::makeCompleted(QJsonObject{{QStringLiteral("ok"), true}});
+                }
+            );
+            McpRequestContext ctx26;
+            ctx26.protocolVersion = QStringLiteral("2026-07-28");
+            ctx26.callerId = QStringLiteral("c1");
+            const QJsonObject noGateResp = mcpNoGate.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 1},
+                    {QStringLiteral("method"), QStringLiteral("tools/call")},
+                    {QStringLiteral("params"), QJsonObject{{QStringLiteral("name"), QStringLiteral("danger")}, {QStringLiteral("arguments"), QJsonObject{}}}},
+                },
+                ctx26
+            );
+            QVERIFY(!dangerousCalled);
+            QVERIFY(noGateResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool());
+            QVERIFY(noGateResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("content")).toArray().first().toObject().value(QStringLiteral("text")).toString().contains(QStringLiteral("exception_gate_unavailable")));
+
+            // Unknown Mcp-Session-Id & stateful missing session
+            McpRequestContext badSid;
+            badSid.sessionId = QStringLiteral("mcp25_forged");
+            const QJsonObject badSidResp = mcpNoGate.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 2}, {QStringLiteral("method"), QStringLiteral("tools/list")}},
+                badSid
+            );
+            QCOMPARE(badSidResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("unknown_mcp_session"));
+
+            McpRequestContext missing25;
+            missing25.protocolVersion = QStringLiteral("2025-11-25");
+            const QJsonObject missing25Resp = mcpNoGate.handleJsonRpc(
+                QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 3}, {QStringLiteral("method"), QStringLiteral("tools/list")}},
+                missing25
+            );
+            QCOMPARE(missing25Resp.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("mcp_session_required"));
+
+            // Task expires_at_ms enforcement in getTaskForCaller / listTasksForCaller / completeTask
+            mcpNoGate.registerTool(
+                McpToolSpec{QStringLiteral("wait_input"), QStringLiteral("Waits for input"), {}, GateTier::InlineElicitation, false, false, false},
+                [](const QString &, const QJsonObject &, const McpRequestContext &) {
+                    return McpServer::makeFormElicitation(
+                        QStringLiteral("Enter label"),
+                        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}, {QStringLiteral("properties"), QJsonObject{{QStringLiteral("label"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}}},
+                        QStringLiteral("el_exp_1")
+                    );
+                }
+            );
+            const QJsonObject taskRes = mcpNoGate.handleJsonRpc(
+                QJsonObject{
+                    {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                    {QStringLiteral("id"), 4},
+                    {QStringLiteral("method"), QStringLiteral("tools/call")},
+                    {QStringLiteral("params"), QJsonObject{{QStringLiteral("name"), QStringLiteral("wait_input")}, {QStringLiteral("arguments"), QJsonObject{}}, {QStringLiteral("task"), QJsonObject{{QStringLiteral("ttl"), 60000}}}}},
+                },
+                ctx26
+            );
+            const QString expTid = taskRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("task")).toObject().value(QStringLiteral("taskId")).toString();
+            QVERIFY(!expTid.isEmpty());
+            QVERIFY(mcpNoGate.getTaskForCaller(expTid, QStringLiteral("c1")).has_value());
+            {
+                SqliteStatement upd(store.rawDb(), "UPDATE mcp_tasks SET expires_at_ms = 1 WHERE task_id = ?1;");
+                upd.bindText(1, expTid);
+                upd.execDone();
+            }
+            QVERIFY(!mcpNoGate.getTaskForCaller(expTid, QStringLiteral("c1")).has_value());
+            QVERIFY(mcpNoGate.listTasksForCaller(QStringLiteral("c1")).isEmpty());
+            QVERIFY(!mcpNoGate.completeTask(expTid, QJsonObject{{QStringLiteral("ok"), true}}, false));
+
+            // URL & nested form schema safety
+            QVERIFY(!McpServer::isSafeElicitationUrl(QStringLiteral("https:///nohost")));
+            QVERIFY(!McpServer::isSafeElicitationUrl(QStringLiteral("http://127.0.0.1@evil.com/cb")));
+            QString why;
+            QVERIFY(!McpServer::isSafeFormSchema(
+                QJsonObject{
+                    {QStringLiteral("properties"),
+                     QJsonObject{
+                         {QStringLiteral("nested"),
+                          QJsonObject{
+                              {QStringLiteral("type"), QStringLiteral("object")},
+                              {QStringLiteral("properties"), QJsonObject{{QStringLiteral("secret_note"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}},
+                          }},
+                     }},
+                },
+                &why
+            ));
+            QVERIFY(!McpServer::isSafeFormSchema(
+                QJsonObject{
+                    {QStringLiteral("$defs"),
+                     QJsonObject{
+                         {QStringLiteral("Auth"), QJsonObject{{QStringLiteral("properties"), QJsonObject{{QStringLiteral("token"), QJsonObject{{QStringLiteral("format"), QStringLiteral("password")}}}}}}},
+                     }},
+                },
+                &why
+            ));
+        }
+
+        // P1 #5: HeadlessCliClient server/prefix validation & fail-closed selfExePath
+        {
+            AppIdentity cliId;
+            cliId.appId = QStringLiteral("omarchy-rocks");
+            QVERIFY(!HeadlessCliClient::buildCommandSpec(
+                QStringLiteral("claude"), QStringLiteral("sonnet"), QString(), QStringLiteral("sys"), QStringLiteral("hi"), cliId, QStringLiteral("omarchy-rocks"), QStringLiteral("bezz_")
+            ).valid);
+            QVERIFY(!HeadlessCliClient::buildCommandSpec(
+                QStringLiteral("claude"), QStringLiteral("sonnet"), QStringLiteral("/tmp/m.json"), QStringLiteral("sys"), QStringLiteral("hi"), cliId, QStringLiteral("../bad"), QStringLiteral("bezz_")
+            ).valid);
+            QVERIFY(!HeadlessCliClient::buildCommandSpec(
+                QStringLiteral("claude"), QStringLiteral("sonnet"), QStringLiteral("/tmp/m.json"), QStringLiteral("sys"), QStringLiteral("hi"), cliId, QStringLiteral("omarchy-rocks"), QString()
+            ).valid);
+            QVERIFY(!HeadlessCliClient::buildCommandSpec(
+                QStringLiteral("claude"), QStringLiteral("sonnet"), QStringLiteral("/tmp/m.json"), QStringLiteral("sys"), QStringLiteral("hi"), cliId, QStringLiteral("omarchy-rocks"), QStringLiteral("bad*prefix")
+            ).valid);
+
+            HeadlessCliClient cli(cliId, QStringLiteral("omarchy-rocks"), QStringLiteral("bezz_"));
+            QSignalSpy failSpy(&cli, &HeadlessCliClient::failed);
+            cli.runPrompt(QStringLiteral("claude"), QStringLiteral("sonnet"), tmp.path() + QStringLiteral("/ws"), QString(), QStringLiteral("http://127.0.0.1:9999"), QStringLiteral("secret-tok"), QStringLiteral("sys"), QStringLiteral("hi"));
+            QCOMPARE(failSpy.count(), 1);
+            QVERIFY(!QFile::exists(tmp.path() + QStringLiteral("/ws/mcp-config.json")));
+        }
+
+        // P2 #7: AcpClient empty prefix rejection, server dots rejection, symlink path rejection & AcpServer optionId kind validation
+        {
+            QVERIFY(!AcpClient::isPermittedToolCall(
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("mcp__omarchy-rocks__any_tool")}},
+                QString(),
+                QStringLiteral("omarchy-rocks")
+            ));
+            QVERIFY(!AcpClient::isPermittedToolCall(
+                QJsonObject{
+                    {QStringLiteral("name"), QStringLiteral("read_file")},
+                    {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("Path"), QDir::homePath() + QStringLiteral("/.gemini/config/mcp/./foo.json")}}},
+                },
+                QStringLiteral("bezz_"),
+                QStringLiteral(".")
+            ));
+            const QString srvLinkDir = QDir::homePath() + QStringLiteral("/.gemini/config/mcp/reg_sym_test_dir");
+            const QString realTarget = tmp.path() + QStringLiteral("/secret.json");
+            QVERIFY(FsUtil::writeAtomicFile(realTarget, QByteArrayLiteral("{}"), true));
+            const QString symFile = tmp.path() + QStringLiteral("/sym.json");
+            QCOMPARE(::symlink(QFile::encodeName(realTarget).constData(), QFile::encodeName(symFile).constData()), 0);
+            QVERIFY(!AcpClient::isPermittedToolCall(
+                QJsonObject{
+                    {QStringLiteral("name"), QStringLiteral("read_file")},
+                    {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("Path"), symFile}}},
+                },
+                QStringLiteral("bezz_"),
+                QStringLiteral("omarchy-rocks")
+            ));
+            (void)srvLinkDir;
+
+            AcpServer permSrv;
+            QJsonObject capturedReq;
+            permSrv.setOutboundSender([&](const QJsonObject &m) { capturedReq = m; });
+            bool gotGranted = true;
+            QString gotOpt;
+            permSrv.requestPermission(
+                QStringLiteral("sess-1"),
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("bezz_play")}},
+                QJsonArray{
+                    QJsonObject{{QStringLiteral("kind"), QStringLiteral("allow_once")}, {QStringLiteral("optionId"), QStringLiteral("opt_allow")}},
+                    QJsonObject{{QStringLiteral("kind"), QStringLiteral("reject_once")}, {QStringLiteral("optionId"), QStringLiteral("deny_without_reject_word")}},
+                },
+                [&](bool granted, const QString &optId) {
+                    gotGranted = granted;
+                    gotOpt = optId;
+                }
+            );
+            const int rpcId = capturedReq.value(QStringLiteral("id")).toInt();
+            permSrv.handleMessage(QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), rpcId},
+                {QStringLiteral("result"), QJsonObject{{QStringLiteral("outcome"), QJsonObject{{QStringLiteral("outcome"), QStringLiteral("selected")}, {QStringLiteral("optionId"), QStringLiteral("deny_without_reject_word")}}}}},
+            });
+            QVERIFY(!gotGranted);
+        }
+
+        // P2 #10: AgentsDirProjection URL host/userInfo hardening
+        QString parseErr;
+        QVERIFY(!AcpAgentManifest::fromJson(QJsonObject{
+            {QStringLiteral("schema"), QString::fromLatin1(kAcpAgentManifestSchemaV1)},
+            {QStringLiteral("agent_id"), QStringLiteral("badurl1")},
+            {QStringLiteral("name"), QStringLiteral("Bad")},
+            {QStringLiteral("transport"), QStringLiteral("http")},
+            {QStringLiteral("url"), QStringLiteral("http://localhost.evil.com/mcp")},
+        }, &parseErr).has_value());
+        QVERIFY(!AcpAgentManifest::fromJson(QJsonObject{
+            {QStringLiteral("schema"), QString::fromLatin1(kAcpAgentManifestSchemaV1)},
+            {QStringLiteral("agent_id"), QStringLiteral("badurl2")},
+            {QStringLiteral("name"), QStringLiteral("Bad")},
+            {QStringLiteral("transport"), QStringLiteral("http")},
+            {QStringLiteral("url"), QStringLiteral("http://127.0.0.1@evil.com/mcp")},
+        }, &parseErr).has_value());
+    }
 };
 
 QTEST_MAIN(TestAgentMesh)

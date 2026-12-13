@@ -215,6 +215,13 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(gateItem, "resetArming"));
         QCOMPARE(gateItem->property("armed").toBool(), false);
 
+        // 5. Window deactivation / WindowChanged MUST immediately disarm an armed sheet!
+        QTest::qWait(460);
+        QCOMPARE(gateItem->property("armed").toBool(), true);
+        gateItem->setParentItem(nullptr);
+        QCOMPARE(gateItem->property("armed").toBool(), false);
+        gateItem->setParentItem(win.contentItem());
+
         // Verify CornerFlowController lean-back + wheelHeld manual override
         QQmlComponent flowComp(&engine);
         flowComp.setData(

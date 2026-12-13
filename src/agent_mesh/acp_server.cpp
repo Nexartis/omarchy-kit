@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QIODevice>
 #include <QJsonDocument>
+#include <QSet>
 
 namespace OmarchyKit::AgentMesh {
 
@@ -326,18 +327,28 @@ void AcpServer::requestPermission(
     const QJsonArray &options,
     std::function<void(bool granted, const QString &optionId)> callback
 ) {
+    QSet<QString> allowOptionIds;
+    for (const QJsonValue &optVal : options) {
+        const QJsonObject optObj = optVal.toObject();
+        const QString kind = optObj.value(QStringLiteral("kind")).toString().trimmed();
+        const QString oid = optObj.value(QStringLiteral("optionId")).toString().trimmed();
+        if (!oid.isEmpty() && (kind == QLatin1String("allow_once") || kind == QLatin1String("allow_always"))) {
+            allowOptionIds.insert(oid);
+        }
+    }
+
     const int callId = nextOutboundId_++;
-    pendingClientCalls_.insert(callId, [cb = std::move(callback)](bool ok, const QJsonValue &res) {
+    pendingClientCalls_.insert(callId, [cb = std::move(callback), allowOptionIds](bool ok, const QJsonValue &res) {
         if (!ok) {
             if (cb) cb(false, {});
             return;
         }
         const QJsonObject outcome = res.toObject().value(QStringLiteral("outcome")).toObject();
         const QString status = outcome.value(QStringLiteral("outcome")).toString();
-        const QString optionId = outcome.value(QStringLiteral("optionId")).toString();
+        const QString optionId = outcome.value(QStringLiteral("optionId")).toString().trimmed();
         const bool granted = (status == QLatin1String("selected"))
             && !optionId.isEmpty()
-            && !optionId.contains(QStringLiteral("reject"), Qt::CaseInsensitive);
+            && allowOptionIds.contains(optionId);
         if (cb) cb(granted, optionId);
     });
 

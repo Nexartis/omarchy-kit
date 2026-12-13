@@ -58,6 +58,7 @@ int main(int argc, char *argv[]) {
         }
     }
     opts.extraTrustedUiBinaries = parser.values(optTrustedBin);
+    opts.requireTrustedUiForShieldDisable = true;
 
     std::signal(SIGINT, handleShutdownSignal);
     std::signal(SIGTERM, handleShutdownSignal);

@@ -139,8 +139,16 @@ bool PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(const QString &kind) 
         || k == QLatin1String("config_override")
         || k.startsWith(QLatin1String("write:"))
         || k.startsWith(QLatin1String("override:"))
+        || k.startsWith(QLatin1String("write_"))
+        || k.startsWith(QLatin1String("override_"))
+        || k.startsWith(QLatin1String("write."))
+        || k.startsWith(QLatin1String("override."))
         || k.endsWith(QLatin1String(".write"))
-        || k.endsWith(QLatin1String(".override"));
+        || k.endsWith(QLatin1String("_write"))
+        || k.endsWith(QLatin1String(":write"))
+        || k.endsWith(QLatin1String(".override"))
+        || k.endsWith(QLatin1String("_override"))
+        || k.endsWith(QLatin1String(":override"));
 }
 
 bool PeerAdmissionPolicyStore::upsertPolicy(const PeerAdmissionPolicy &policy, QString *errorOut) {

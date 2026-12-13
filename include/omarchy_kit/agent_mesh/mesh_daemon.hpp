@@ -31,7 +31,7 @@ struct MeshDaemonOptions {
     bool existenceHidden = false;
     QString encryptionKeyHex;
     QStringList extraTrustedUiBinaries;
-    bool requireTrustedUiForShieldDisable = false;
+    bool requireTrustedUiForShieldDisable = true;
 };
 
 // Local-only headless mesh broker backing `omarchy-meshd`.

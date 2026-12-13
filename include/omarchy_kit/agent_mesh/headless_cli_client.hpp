@@ -7,7 +7,10 @@
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTimer>
+
+#include <memory>
 
 namespace OmarchyKit::AgentMesh {
 
@@ -68,6 +71,7 @@ private:
     Core::AppIdentity identity_;
     QString mcpServerName_;
     QString toolPrefix_;
+    std::unique_ptr<QTemporaryDir> tempConfigDir_;
     QProcess *proc_ = nullptr;
     QTimer timeout_;
 };

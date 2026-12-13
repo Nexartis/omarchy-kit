@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QUrl>
 
 namespace OmarchyKit::AgentMesh {
 
@@ -17,10 +18,27 @@ bool isSafeStaticHttpOrUnixUrl(const QString &url) {
     if (u.isEmpty()) {
         return false;
     }
-    return u.startsWith(QLatin1String("unix://"), Qt::CaseInsensitive)
-        || u.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)
-        || u.startsWith(QLatin1String("http://127.0.0.1"), Qt::CaseInsensitive)
-        || u.startsWith(QLatin1String("http://localhost"), Qt::CaseInsensitive);
+    const QUrl parsed(u, QUrl::StrictMode);
+    if (!parsed.isValid() || !parsed.userInfo().isEmpty()) {
+        return false;
+    }
+    const QString scheme = parsed.scheme().toLower();
+    if (scheme == QLatin1String("unix")) {
+        return parsed.host().isEmpty() && parsed.path().startsWith(QLatin1Char('/')) && parsed.path().size() > 1;
+    }
+    const QString host = parsed.host().toLower();
+    if (host.isEmpty()) {
+        return false;
+    }
+    if (scheme == QLatin1String("https")) {
+        return true;
+    }
+    if (scheme == QLatin1String("http")) {
+        return host == QLatin1String("localhost")
+            || host == QLatin1String("127.0.0.1")
+            || host == QLatin1String("::1");
+    }
+    return false;
 }
 
 } // namespace

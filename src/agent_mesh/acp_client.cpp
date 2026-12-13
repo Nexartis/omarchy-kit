@@ -25,14 +25,11 @@ QJsonObject extractToolArgs(const QJsonObject &toolCall) {
 
 QString resolveCanonicalOrAncestorPath(const QString &rawPath) {
     const QFileInfo fi(rawPath);
-    if (!fi.isAbsolute()) {
+    if (!fi.isAbsolute() || fi.isSymLink()) {
         return {};
     }
     if (fi.exists()) {
         return fi.canonicalFilePath();
-    }
-    if (fi.isSymLink()) {
-        return {};
     }
     QString cur = QDir::cleanPath(fi.absoluteFilePath());
     QStringList tailParts;
@@ -59,7 +56,8 @@ QString resolveCanonicalOrAncestorPath(const QString &rawPath) {
 }
 
 QStringList allowedMcpServerRoots(const QString &server) {
-    if (server.isEmpty() || server.contains(QLatin1Char('/')) || server.contains(QLatin1String(".."))) {
+    if (server.isEmpty() || server == QLatin1String(".") || server == QLatin1String("..")
+        || server.contains(QLatin1Char('/')) || server.contains(QLatin1Char('\\')) || server.contains(QLatin1String(".."))) {
         return {};
     }
     QStringList candidates;
@@ -150,17 +148,15 @@ bool AcpClient::isPermittedToolCall(
     }
 
     auto isAllowedInnerTool = [&](const QString &inner) -> bool {
-        if (inner.isEmpty() || kDenied.contains(inner)) {
+        if (prefix.isEmpty() || inner.isEmpty() || kDenied.contains(inner)) {
             return false;
         }
-        if (!prefix.isEmpty()) {
-            if (!inner.startsWith(prefix)) {
-                return false;
-            }
-            const QString tail = inner.mid(prefix.size());
-            if (tail.isEmpty() || kDenied.contains(tail)) {
-                return false;
-            }
+        if (!inner.startsWith(prefix)) {
+            return false;
+        }
+        const QString tail = inner.mid(prefix.size());
+        if (tail.isEmpty() || kDenied.contains(tail)) {
+            return false;
         }
         return true;
     };

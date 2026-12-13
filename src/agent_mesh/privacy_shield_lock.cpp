@@ -227,11 +227,11 @@ LockDirInspection PrivacyShieldLock::inspectLockDir(const QString &lockDir, bool
         out.errors.append(QString::fromLocal8Bit(std::strerror(errno)));
         return out;
     }
-    if (!S_ISDIR(dirSt.st_mode) || S_ISLNK(dirSt.st_mode)) {
+    if (!S_ISDIR(dirSt.st_mode) || S_ISLNK(dirSt.st_mode) || dirSt.st_uid != ::geteuid()) {
         out.shieldActive = true;
         out.dirInvalidOrUnreadable = true;
         out.reason = QStringLiteral("lock_dir_invalid");
-        out.errors.append(QStringLiteral("lock_dir is not a real directory"));
+        out.errors.append(QStringLiteral("lock_dir is not a real directory owned by current user"));
         return out;
     }
 
@@ -241,6 +241,15 @@ LockDirInspection PrivacyShieldLock::inspectLockDir(const QString &lockDir, bool
         out.dirInvalidOrUnreadable = true;
         out.reason = QStringLiteral("lock_dir_unreadable");
         out.errors.append(QString::fromLocal8Bit(std::strerror(errno)));
+        return out;
+    }
+    struct stat dirFdSt {};
+    if (::fstat(dirFd, &dirFdSt) != 0 || !S_ISDIR(dirFdSt.st_mode) || dirFdSt.st_uid != ::geteuid()) {
+        ::close(dirFd);
+        out.shieldActive = true;
+        out.dirInvalidOrUnreadable = true;
+        out.reason = QStringLiteral("lock_dir_invalid");
+        out.errors.append(QStringLiteral("lock_dir failed ownership check after open"));
         return out;
     }
 
@@ -282,9 +291,9 @@ LockDirInspection PrivacyShieldLock::inspectLockDir(const QString &lockDir, bool
         }
 
         struct stat st {};
-        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
             ::close(fd);
-            out.errors.append(name + QStringLiteral(": not a regular file"));
+            out.errors.append(name + QStringLiteral(": not a regular file owned by current user"));
             ActiveShieldLockInfo fallback;
             fallback.lockFile = name;
             fallback.shieldId = name.left(name.size() - 5);
