@@ -150,7 +150,7 @@ bool writeAtomicWithMode(
         return false;
     }
 
-    const int dirFd = ::open(dirUtf8.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const int dirFd = ::open(dirUtf8.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dirFd >= 0) {
         (void)::fsync(dirFd);
         ::close(dirFd);
@@ -205,16 +205,16 @@ bool migrateSingleRegularFd(
         if (n == 0) {
             break;
         }
-        if (errno == EINTR) {
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
             continue;
         }
         setErr(errorOut, QStringLiteral("read legacy file failed: %1").arg(QString::fromLocal8Bit(std::strerror(errno))));
         return false;
     }
 
-    // Preserve 0600 strictly for owner-only source files; otherwise preserve owner/group/other read bits safely.
+    // Preserve 0600 strictly for owner-only source files; otherwise mask out group/world write bits (0644).
     const bool sourceOwnerOnly = (srcSt.st_mode & 0077) == 0;
-    const mode_t dstMode = sourceOwnerOnly ? static_cast<mode_t>(0600) : static_cast<mode_t>(srcSt.st_mode & 0666);
+    const mode_t dstMode = sourceOwnerOnly ? static_cast<mode_t>(0600) : static_cast<mode_t>(srcSt.st_mode & 0644);
     if (!writeAtomicWithMode(dstPath, data, dstMode == 0 ? 0600 : dstMode, errorOut)) {
         return false;
     }
@@ -232,7 +232,7 @@ static bool migrateEntryPath(
     int &migratedCount
 ) {
     const QByteArray srcBytes = QFile::encodeName(srcPath);
-    ScopedFd fd(::open(srcBytes.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    ScopedFd fd(::open(srcBytes.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     if (!fd.valid()) {
         if (errno == ENOENT) {
             return true;
@@ -276,6 +276,10 @@ static bool migrateEntryPath(
                 }
             } else if (!QDir().mkpath(dstPath)) {
                 setErr(errorOut, QStringLiteral("failed to create destination subdir: %1").arg(dstPath));
+                return false;
+            } else if (::lstat(dstBytes.constData(), &dstSt) != 0
+                       || S_ISLNK(dstSt.st_mode) || !S_ISDIR(dstSt.st_mode) || dstSt.st_uid != ::geteuid()) {
+                setErr(errorOut, QStringLiteral("destination subdir invalid or symlinked after create: %1").arg(dstPath));
                 return false;
             }
         }
@@ -506,7 +510,7 @@ std::optional<QByteArray> readOwnedFileStrict(
         return std::nullopt;
     }
     const QByteArray rawPath = QFile::encodeName(cleaned);
-    const int rawFd = ::open(rawPath.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    const int rawFd = ::open(rawPath.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (rawFd < 0) {
         setErr(errorOut, QStringLiteral("open(%1, O_NOFOLLOW) failed: %2").arg(cleaned, QString::fromLocal8Bit(std::strerror(errno))));
         return std::nullopt;
@@ -532,7 +536,7 @@ std::optional<QByteArray> readOwnedFileStrict(
         if (n == 0) {
             break;
         }
-        if (errno == EINTR) {
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
             continue;
         }
         setErr(errorOut, QStringLiteral("read(%1) failed: %2").arg(cleaned, QString::fromLocal8Bit(std::strerror(errno))));
@@ -585,6 +589,10 @@ bool migrateLegacyFiles(
     } else if (!QDir().mkpath(cleanNew)) {
         setErr(errorOut, QStringLiteral("failed to create newDir: %1").arg(cleanNew));
         return false;
+    } else if (::lstat(newRaw.constData(), &newSt) != 0
+               || S_ISLNK(newSt.st_mode) || !S_ISDIR(newSt.st_mode) || newSt.st_uid != ::geteuid()) {
+        setErr(errorOut, QStringLiteral("newDir invalid or symlinked after create: %1").arg(cleanNew));
+        return false;
     }
 
     int migratedCount = 0;
@@ -603,10 +611,32 @@ bool migrateLegacyFiles(
             }
             const QString srcPath = cleanOld + QLatin1Char('/') + entry;
             const QString dstPath = cleanNew + QLatin1Char('/') + entry;
-            const QString dstParent = QFileInfo(dstPath).absolutePath();
-            if (!QDir().mkpath(dstParent)) {
-                setErr(errorOut, QStringLiteral("failed to create destination directory: %1").arg(dstParent));
-                return false;
+            // Walk and verify every intermediate directory segment under cleanNew is non-symlink & owned.
+            const QStringList relParts = entry.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+            QString curDir = cleanNew;
+            for (qsizetype p = 0; p + 1 < relParts.size(); ++p) {
+                curDir += QLatin1Char('/') + relParts.at(p);
+                const QByteArray curBytes = QFile::encodeName(curDir);
+                struct stat segSt {};
+                if (::lstat(curBytes.constData(), &segSt) == 0) {
+                    if (S_ISLNK(segSt.st_mode) || !S_ISDIR(segSt.st_mode) || segSt.st_uid != ::geteuid()) {
+                        setErr(errorOut, QStringLiteral("destination directory segment is symlinked, non-dir, or foreign-owned: %1").arg(curDir));
+                        return false;
+                    }
+                } else if (errno == ENOENT) {
+                    if (::mkdir(curBytes.constData(), 0700) != 0 && errno != EEXIST) {
+                        setErr(errorOut, QStringLiteral("failed to create destination directory: %1").arg(curDir));
+                        return false;
+                    }
+                    if (::lstat(curBytes.constData(), &segSt) != 0
+                        || S_ISLNK(segSt.st_mode) || !S_ISDIR(segSt.st_mode) || segSt.st_uid != ::geteuid()) {
+                        setErr(errorOut, QStringLiteral("failed to verify destination directory segment: %1").arg(curDir));
+                        return false;
+                    }
+                } else {
+                    setErr(errorOut, QStringLiteral("lstat(%1) failed: %2").arg(curDir, QString::fromLocal8Bit(std::strerror(errno))));
+                    return false;
+                }
             }
             if (!migrateEntryPath(srcPath, dstPath, errorOut, migratedCount)) {
                 return false;

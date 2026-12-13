@@ -13,29 +13,6 @@ namespace OmarchyKit::Dbus {
 
 namespace {
 
-std::optional<int64_t> readPidFromFdInfo(int fd) {
-    if (fd < 0) {
-        return std::nullopt;
-    }
-    QFile f(QStringLiteral("/proc/self/fdinfo/%1").arg(fd));
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return std::nullopt;
-    }
-    const QByteArray raw = f.readAll();
-    const QList<QByteArray> lines = raw.split('\n');
-    for (const QByteArray &rawLine : lines) {
-        const QString line = QString::fromUtf8(rawLine).trimmed();
-        if (line.startsWith(QStringLiteral("Pid:"))) {
-            bool ok = false;
-            const qint64 pid = line.mid(4).trimmed().toLongLong(&ok);
-            if (ok && pid > 0) {
-                return static_cast<int64_t>(pid);
-            }
-        }
-    }
-    return std::nullopt;
-}
-
 std::optional<uint32_t> extractFirstUnixGroupId(const QVariant &val) {
     if (!val.isValid()) {
         return std::nullopt;
@@ -128,16 +105,19 @@ OmarchyKit::Core::PeerProvenance DbusPeerProvenance::inspectCredentialsMap(
     QDBusUnixFileDescriptor processFdHolder;
     if (credentials.contains(QStringLiteral("ProcessFD"))) {
         const QVariant fdVar = credentials.value(QStringLiteral("ProcessFD"));
-        if (fdVar.canConvert<QDBusUnixFileDescriptor>()) {
-            processFdHolder = fdVar.value<QDBusUnixFileDescriptor>();
-            if (processFdHolder.isValid()) {
-                borrowedPidfd = processFdHolder.fileDescriptor();
-                const std::optional<int64_t> fdInfoPid = readPidFromFdInfo(borrowedPidfd);
-                if (fdInfoPid.has_value() && *fdInfoPid != static_cast<int64_t>(peerPid)) {
-                    // ProcessFD and ProcessID disagree: fail closed!
-                    return out;
-                }
-            }
+        if (!fdVar.canConvert<QDBusUnixFileDescriptor>()) {
+            return out;
+        }
+        processFdHolder = fdVar.value<QDBusUnixFileDescriptor>();
+        if (!processFdHolder.isValid()) {
+            return out;
+        }
+        borrowedPidfd = processFdHolder.fileDescriptor();
+        const std::optional<int64_t> fdInfoPid =
+            OmarchyKit::Core::PeerProvenance::readPidfdTargetPid(borrowedPidfd);
+        if (!fdInfoPid.has_value() || *fdInfoPid != static_cast<int64_t>(peerPid)) {
+            // ProcessFD is dead/missing Pid: or disagrees with ProcessID: fail closed!
+            return out;
         }
     }
 

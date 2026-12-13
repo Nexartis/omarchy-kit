@@ -654,6 +654,30 @@ PeerProvenance PeerProvenance::inspectPid(
     return out;
 }
 
+std::optional<int64_t> PeerProvenance::readPidfdTargetPid(int pidfd) {
+    if (pidfd < 0) {
+        return std::nullopt;
+    }
+    QFile f(QStringLiteral("/proc/self/fdinfo/%1").arg(pidfd));
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return std::nullopt;
+    }
+    const QByteArray raw = f.readAll();
+    const QList<QByteArray> lines = raw.split('\n');
+    for (const QByteArray &rawLine : lines) {
+        const QString line = QString::fromUtf8(rawLine).trimmed();
+        if (line.startsWith(QStringLiteral("Pid:"))) {
+            bool ok = false;
+            const qint64 parsedPid = line.mid(4).trimmed().toLongLong(&ok);
+            if (ok && parsedPid > 0) {
+                return static_cast<int64_t>(parsedPid);
+            }
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
 PeerProvenance PeerProvenance::inspectUnixPeer(
     int sockFd,
     const QStringList &extraTrustedUiBinaries
@@ -683,6 +707,10 @@ PeerProvenance PeerProvenance::inspectUnixPeer(
         socklen_t pfdLen = sizeof(rawPidfd);
         if (::getsockopt(sockFd, SOL_SOCKET, SO_PEERPIDFD, &rawPidfd, &pfdLen) == 0 && rawPidfd >= 0) {
             peerPidfd.reset(rawPidfd);
+            const std::optional<int64_t> fdInfoPid = readPidfdTargetPid(peerPidfd.get());
+            if (!fdInfoPid.has_value() || *fdInfoPid != static_cast<int64_t>(cred.pid)) {
+                return out;
+            }
         }
     }
 #endif

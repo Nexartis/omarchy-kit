@@ -58,6 +58,7 @@ struct PeerProvenance {
     );
 
     static bool isPidAlive(int64_t pid);
+    static std::optional<int64_t> readPidfdTargetPid(int pidfd);
     static std::optional<uint64_t> readProcStartTimeTicks(int64_t pid, char *stateOut = nullptr);
     static QString readProcExePath(int64_t pid);
     static QString readProcCgroupUnitName(int64_t pid);

@@ -63,16 +63,14 @@ bool verifyEventSignatures(
     }
     if (!mlDsaPubPem.isEmpty()) {
         if (event.signatureMlDsa65B64.isEmpty()) {
-            if (requirePqc) {
-                setErr(errorOut, QStringLiteral("key event missing required ML-DSA-65 signature"));
-                return false;
-            }
-        } else {
-            const std::optional<QByteArray> pqcSig = decodeBase64Strict(event.signatureMlDsa65B64);
-            if (!pqcSig.has_value() || !verifyMlDsa65Pem(mlDsaPubPem, *canonical, *pqcSig)) {
-                setErr(errorOut, QStringLiteral("key event ML-DSA-65 signature verification failed"));
-                return false;
-            }
+            // Whenever ML-DSA-65 public key is bound, fail closed on missing PQC signature (no downgrade).
+            setErr(errorOut, QStringLiteral("key event missing required ML-DSA-65 signature"));
+            return false;
+        }
+        const std::optional<QByteArray> pqcSig = decodeBase64Strict(event.signatureMlDsa65B64);
+        if (!pqcSig.has_value() || !verifyMlDsa65Pem(mlDsaPubPem, *canonical, *pqcSig)) {
+            setErr(errorOut, QStringLiteral("key event ML-DSA-65 signature verification failed"));
+            return false;
         }
     } else if (requirePqc) {
         setErr(errorOut, QStringLiteral("ML-DSA-65 public key required for PQC key event"));
@@ -164,16 +162,7 @@ PeerKeyStore::PeerKeyStore(
 
 PeerKeyStore::~PeerKeyStore() {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (LocalSpkSlot &slot : localSpks_) {
-        if (slot.keyPair) {
-            slot.keyPair->cleanse();
-        }
-    }
-    for (auto it = localOpks_.begin(); it != localOpks_.end(); ++it) {
-        if (it->keyPair) {
-            it->keyPair->cleanse();
-        }
-    }
+    // Drop shared_ptr slots cleanly without in-place cleanse(); ~KeyPair() cleanses on refcount 0.
     localSpks_.clear();
     localOpks_.clear();
 }
@@ -448,6 +437,9 @@ PrekeySelectionResult PeerKeyStore::selectPrekeyForSend(
 }
 
 QString PeerKeyStore::rotateLocalSpk(qint64 expiresInMs, QByteArray *pub1216Out) {
+    if (expiresInMs <= 0) {
+        return {};
+    }
     XWingKem::KeyPair rawKp = XWingKem::generate();
     if (!rawKp.isValid()) {
         return {};
@@ -472,18 +464,16 @@ QString PeerKeyStore::rotateLocalSpk(qint64 expiresInMs, QByteArray *pub1216Out)
     newSlot.kid = kid;
     newSlot.keyPair = std::move(kpPtr);
     newSlot.createdAtMs = now;
-    newSlot.expiresAtMs = expiresInMs > 0 ? (now + expiresInMs) : 0;
+    newSlot.expiresAtMs = now + expiresInMs;
     newSlot.active = true;
     localSpks_.append(std::move(newSlot));
 
     // Prune only SPKs whose >= 7d retention window after retirement has elapsed.
+    // Remove shared_ptr without in-place cleanse() so concurrent readers finish safely before ~KeyPair().
     for (qsizetype i = localSpks_.size() - 1; i >= 0; --i) {
         const LocalSpkSlot &slot = localSpks_.at(i);
         if (!slot.active && (now - slot.retiredAtMs) >= spkRetentionMs_) {
             retiredOrConsumedKids_.insert(slot.kid, now);
-            if (slot.keyPair) {
-                slot.keyPair->cleanse();
-            }
             localSpks_.removeAt(i);
         }
     }
@@ -497,9 +487,6 @@ void PeerKeyStore::pruneRetiredLocalSpks() {
         const LocalSpkSlot &slot = localSpks_.at(i);
         if (!slot.active && (now - slot.retiredAtMs) >= spkRetentionMs_) {
             retiredOrConsumedKids_.insert(slot.kid, now);
-            if (slot.keyPair) {
-                slot.keyPair->cleanse();
-            }
             localSpks_.removeAt(i);
         }
     }
@@ -612,6 +599,7 @@ OpenEnvelopeResult PeerKeyStore::openAndVerifyEnvelope(
     std::shared_ptr<XWingKem::KeyPair> localKeyPtr;
     bool isOpk = false;
     QString opkContext;
+    qint64 spkExpiryBoundaryMs = 0;
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -643,13 +631,16 @@ OpenEnvelopeResult PeerKeyStore::openAndVerifyEnvelope(
                         result.unseal.error = QStringLiteral("retired SPK retention window elapsed");
                         return result;
                     }
-                    if (slot.expiresAtMs > 0 && now > slot.expiresAtMs && !slot.active) {
+                    if (slot.expiresAtMs <= 0 || now > slot.expiresAtMs) {
                         result.status = OpenEnvelopeStatus::KeyExpired;
                         result.unseal.errorCode = QStringLiteral("prekey_expired");
-                        result.unseal.error = QStringLiteral("retired SPK expired");
+                        result.unseal.error = slot.active
+                            ? QStringLiteral("active SPK expired")
+                            : QStringLiteral("retired SPK expired");
                         return result;
                     }
                     localKeyPtr = slot.keyPair;
+                    spkExpiryBoundaryMs = slot.expiresAtMs + spkRetentionMs_;
                     break;
                 }
             }
@@ -798,36 +789,48 @@ OpenEnvelopeResult PeerKeyStore::openAndVerifyEnvelope(
     const bool hasPqcSig = !sp.mldsa65SigB64.isEmpty();
     bool pqcVerified = false;
     if (requirePqcSenderSig || !senderRec->currentMlDsa65PubPem.isEmpty()) {
-        if (!hasPqcSig || senderRec->currentMlDsa65PubPem.isEmpty()) {
-            if (requirePqcSenderSig) {
-                result.status = OpenEnvelopeStatus::SignatureFailed;
-                result.unseal.errorCode = QStringLiteral("pqc_signature_missing");
-                result.unseal.error = QStringLiteral("required ML-DSA-65 co-signature missing");
-                return result;
-            }
-        } else {
-            const QString expectedPqcFp = sha256Hex(senderRec->currentMlDsa65PubPem);
-            if (!sp.mldsa65PubkeyFpSha256.isEmpty()
-                && !constantTimeEquals(sp.mldsa65PubkeyFpSha256.toUtf8(), expectedPqcFp.toUtf8())) {
-                result.status = OpenEnvelopeStatus::SignatureFailed;
-                result.unseal.errorCode = QStringLiteral("pqc_fingerprint_mismatch");
-                result.unseal.error = QStringLiteral("ML-DSA-65 fingerprint mismatch");
-                return result;
-            }
-            const auto pqcSigRaw = decodeBase64Strict(sp.mldsa65SigB64);
-            if (!pqcSigRaw.has_value()
-                || !verifyMlDsa65Pem(senderRec->currentMlDsa65PubPem, *canonicalPayload, *pqcSigRaw)) {
-                result.status = OpenEnvelopeStatus::SignatureFailed;
-                result.unseal.errorCode = QStringLiteral("pqc_signature_mismatch");
-                result.unseal.error = QStringLiteral("ML-DSA-65 signature verification failed");
-                return result;
-            }
-            pqcVerified = true;
+        if (senderRec->currentMlDsa65PubPem.isEmpty()) {
+            result.status = OpenEnvelopeStatus::SignatureFailed;
+            result.unseal.errorCode = QStringLiteral("pqc_pubkey_missing");
+            result.unseal.error = QStringLiteral("required ML-DSA-65 sender pubkey missing");
+            return result;
         }
+        if (!hasPqcSig) {
+            result.status = OpenEnvelopeStatus::SignatureFailed;
+            result.unseal.errorCode = QStringLiteral("pqc_signature_missing");
+            result.unseal.error = QStringLiteral("required ML-DSA-65 co-signature missing");
+            return result;
+        }
+        const QString expectedPqcFp = sha256Hex(senderRec->currentMlDsa65PubPem);
+        if (!sp.mldsa65PubkeyFpSha256.isEmpty()
+            && !constantTimeEquals(sp.mldsa65PubkeyFpSha256.toUtf8(), expectedPqcFp.toUtf8())) {
+            result.status = OpenEnvelopeStatus::SignatureFailed;
+            result.unseal.errorCode = QStringLiteral("pqc_fingerprint_mismatch");
+            result.unseal.error = QStringLiteral("ML-DSA-65 fingerprint mismatch");
+            return result;
+        }
+        const auto pqcSigRaw = decodeBase64Strict(sp.mldsa65SigB64);
+        if (!pqcSigRaw.has_value()
+            || !verifyMlDsa65Pem(senderRec->currentMlDsa65PubPem, *canonicalPayload, *pqcSigRaw)) {
+            result.status = OpenEnvelopeStatus::SignatureFailed;
+            result.unseal.errorCode = QStringLiteral("pqc_signature_mismatch");
+            result.unseal.error = QStringLiteral("ML-DSA-65 signature verification failed");
+            return result;
+        }
+        pqcVerified = true;
     }
 
-    // 6. Message expiry check AFTER authentication (differentiates MessageExpired from ReplayDetected!).
-    if (sp.payload.expiresAtMs > 0 && now > sp.payload.expiresAtMs) {
+    // 6. Enforce mandatory bounded expires_at_ms (> 0) and message expiry AFTER authentication.
+    if (sp.payload.expiresAtMs <= 0) {
+        result.status = OpenEnvelopeStatus::InvalidEnvelope;
+        result.unseal.wireDigest = validEnv.wireDigest;
+        result.unseal.recipientKid = validEnv.recipientKid;
+        result.unseal.senderDid = sp.signerDid;
+        result.unseal.errorCode = QStringLiteral("missing_expires_at_ms");
+        result.unseal.error = QStringLiteral("authenticated payload must specify positive expires_at_ms");
+        return result;
+    }
+    if (now > sp.payload.expiresAtMs) {
         result.status = OpenEnvelopeStatus::MessageExpired;
         result.unseal.wireDigest = validEnv.wireDigest;
         result.unseal.recipientKid = validEnv.recipientKid;
@@ -851,24 +854,15 @@ OpenEnvelopeResult PeerKeyStore::openAndVerifyEnvelope(
             return result;
         }
 
-        const qint64 replayExpiresAt = std::max(
-            sp.payload.expiresAtMs,
-            now + kDefaultReplayWindowMs
-        );
-        seenWireDigests_.insert(validEnv.wireDigest, SeenDigestEntry{now, replayExpiresAt});
-
         if (isOpk) {
             auto opkIt = localOpks_.find(validEnv.recipientKid);
             if (opkIt == localOpks_.end()) {
-                // Another thread already consumed this OPK concurrently!
                 result.status = OpenEnvelopeStatus::KeyExpired;
                 result.unseal.errorCode = QStringLiteral("prekey_already_consumed");
                 result.unseal.error = QStringLiteral("OPK was concurrently consumed");
                 return result;
             }
-            if (opkIt->keyPair) {
-                opkIt->keyPair->cleanse();
-            }
+            // Erase slot without in-place cleanse(); localKeyPtr / ~KeyPair() cleanses when refcount == 0.
             localOpks_.erase(opkIt);
             retiredOrConsumedKids_.insert(validEnv.recipientKid, now);
             result.opkConsumed = true;
@@ -882,6 +876,11 @@ OpenEnvelopeResult PeerKeyStore::openAndVerifyEnvelope(
             result.needsOpkReplenish = (remainingInCtx <= opkLowWaterMark_);
             shouldEmitLocalReplenish = result.needsOpkReplenish;
         }
+
+        const qint64 replayExpiresAt = isOpk
+            ? std::max(sp.payload.expiresAtMs, now + kDefaultReplayWindowMs)
+            : std::max({sp.payload.expiresAtMs, spkExpiryBoundaryMs, now + kDefaultReplayWindowMs});
+        seenWireDigests_.insert(validEnv.wireDigest, SeenDigestEntry{now, replayExpiresAt});
     }
 
     if (shouldEmitLocalReplenish) {

@@ -276,8 +276,7 @@ void UnixJsonRpcServer::handleReadyRead(QLocalSocket *socket) {
         if (socket->bytesAvailable() > 0) {
             const qsizetype remainingAllowed = (maxFrameBytes_ + 1) - buf.size();
             if (remainingAllowed <= 0) {
-                writeLine(socket, makeJsonRpcError(QJsonValue::Null, kJsonRpcInvalidRequest, QStringLiteral("frame exceeds maximum size")));
-                socket->disconnectFromServer();
+                rejectOversizedAndClose(socket);
                 return;
             }
             const qsizetype toRead = std::min<qsizetype>({socket->bytesAvailable(), remainingAllowed, 65536});
@@ -288,15 +287,13 @@ void UnixJsonRpcServer::handleReadyRead(QLocalSocket *socket) {
             const qsizetype nlIdx = buf.indexOf('\n');
             if (nlIdx < 0) {
                 if (buf.size() > maxFrameBytes_) {
-                    writeLine(socket, makeJsonRpcError(QJsonValue::Null, kJsonRpcInvalidRequest, QStringLiteral("frame exceeds maximum size")));
-                    socket->disconnectFromServer();
+                    rejectOversizedAndClose(socket);
                     return;
                 }
                 break;
             }
             if (nlIdx > maxFrameBytes_) {
-                writeLine(socket, makeJsonRpcError(QJsonValue::Null, kJsonRpcInvalidRequest, QStringLiteral("frame exceeds maximum size")));
-                socket->disconnectFromServer();
+                rejectOversizedAndClose(socket);
                 return;
             }
             const QByteArray line = buf.left(nlIdx).trimmed();
@@ -363,6 +360,17 @@ void UnixJsonRpcServer::handleReadyRead(QLocalSocket *socket) {
             }
         }
     }
+}
+
+void UnixJsonRpcServer::rejectOversizedAndClose(QLocalSocket *socket) {
+    if (!socket) {
+        return;
+    }
+    clients_.remove(socket);
+    disconnect(socket, &QLocalSocket::readyRead, this, nullptr);
+    writeLine(socket, makeJsonRpcError(QJsonValue::Null, kJsonRpcInvalidRequest, QStringLiteral("frame exceeds maximum size")));
+    socket->flush();
+    socket->disconnectFromServer();
 }
 
 void UnixJsonRpcServer::handleDisconnected(QLocalSocket *socket) {

@@ -19,6 +19,11 @@
       "expected_canonical": "{\"e20\":100000000000000000000,\"e21\":1e+21,\"e_neg6\":0.000001,\"e_neg7\":1e-7,\"int_float\":1,\"max_safe\":9007199254740991,\"min_safe\":-9007199254740991,\"neg_zero\":0,\"slash\":\"a/b\"}"
     },
     {
+      "name": "rfc8785_valid_floats_in_2pow53_to_2pow63",
+      "raw_json": "{\"f16\":1e16,\"f17\":1e17,\"f18\":1e18,\"f_2pow53\":9007199254740992.0,\"neg_f16\":-1e16}",
+      "expected_canonical": "{\"f16\":10000000000000000,\"f17\":100000000000000000,\"f18\":1000000000000000000,\"f_2pow53\":9007199254740992,\"neg_f16\":-10000000000000000}"
+    },
+    {
       "name": "nested_arrays_and_primitives",
       "raw_json": "{\"b\":[true,false,null,{\"d\":2,\"c\":1}],\"a\":\"line\\n\\t\\u0001\\u001f\"}",
       "expected_canonical": "{\"a\":\"line\\n\\t\\u0001\\u001f\",\"b\":[true,false,null,{\"c\":1,\"d\":2}]}"

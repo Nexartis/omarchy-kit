@@ -412,9 +412,12 @@ QByteArray sha256(const QByteArray &data) {
     size_t outLen = 0;
     if (EVP_Q_digest(nullptr, "SHA256", nullptr, ptr, static_cast<size_t>(data.size()), out, &outLen) != 1
         || outLen != 32) {
+        OPENSSL_cleanse(out, sizeof(out));
         throw std::runtime_error(QStringLiteral("EVP_Q_digest SHA256 failed: %1").arg(lastOpenSslError()).toStdString());
     }
-    return QByteArray(reinterpret_cast<const char *>(out), 32);
+    QByteArray digest(reinterpret_cast<const char *>(out), 32);
+    OPENSSL_cleanse(out, sizeof(out));
+    return digest;
 }
 
 QString sha256Hex(const QByteArray &data) {
@@ -428,9 +431,12 @@ QByteArray sha3_256(const QByteArray &data) {
     size_t outLen = 0;
     if (EVP_Q_digest(nullptr, "SHA3-256", nullptr, ptr, static_cast<size_t>(data.size()), out, &outLen) != 1
         || outLen != 32) {
+        OPENSSL_cleanse(out, sizeof(out));
         throw std::runtime_error(QStringLiteral("EVP_Q_digest SHA3-256 failed: %1").arg(lastOpenSslError()).toStdString());
     }
-    return QByteArray(reinterpret_cast<const char *>(out), 32);
+    QByteArray digest(reinterpret_cast<const char *>(out), 32);
+    OPENSSL_cleanse(out, sizeof(out));
+    return digest;
 }
 
 QString sha3_256Hex(const QByteArray &data) {

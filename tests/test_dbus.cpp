@@ -32,6 +32,22 @@ private slots:
             {QStringLiteral("ProcessID"), 0U},
         }).verified);
 
+        // P2-9b: ProcessFD lacking Pid: (or non-pidfd) MUST fail closed!
+        int pipeFds[2] = {-1, -1};
+        QCOMPARE(::pipe(pipeFds), 0);
+        {
+            QDBusUnixFileDescriptor badProcessFd(pipeFds[0]);
+            QVERIFY(badProcessFd.isValid());
+            const PeerProvenance badFdProv = DbusPeerProvenance::inspectCredentialsMap(QVariantMap{
+                {QStringLiteral("UnixUserID"), static_cast<uint>(::geteuid())},
+                {QStringLiteral("ProcessID"), static_cast<uint>(::getpid())},
+                {QStringLiteral("ProcessFD"), QVariant::fromValue(badProcessFd)},
+            });
+            QVERIFY(!badFdProv.verified);
+        }
+        ::close(pipeFds[0]);
+        ::close(pipeFds[1]);
+
         // Valid self credentials map -> resolves cleanly into OmarchyKit::Core::PeerProvenance
         const PeerProvenance selfProv = DbusPeerProvenance::inspectCredentialsMap(QVariantMap{
             {QStringLiteral("UnixUserID"), static_cast<uint>(::geteuid())},

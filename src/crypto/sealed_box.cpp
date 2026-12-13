@@ -182,6 +182,23 @@ QJsonObject SealedBoxV1::toJson() const {
 }
 
 std::optional<SealedBoxV1> SealedBoxV1::fromJson(const QJsonObject &obj, QString *errorOut) {
+    static const QSet<QString> kAllowedKeys = {
+        QStringLiteral("schema"),
+        QStringLiteral("v"),
+        QStringLiteral("suite"),
+        QStringLiteral("recipient_kid"),
+        QStringLiteral("kem_ct_b64"),
+        QStringLiteral("nonce_b64"),
+        QStringLiteral("ciphertext_b64"),
+        QStringLiteral("tag_b64"),
+    };
+    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+        if (!kAllowedKeys.contains(it.key())) {
+            setErr(errorOut, QStringLiteral("sealed_box contains disallowed extra key: %1").arg(it.key()));
+            return std::nullopt;
+        }
+    }
+
     if (obj.value(QStringLiteral("schema")).toString() != QLatin1String(kSealedBoxSchemaV1)) {
         setErr(errorOut, QStringLiteral("invalid sealed box schema"));
         return std::nullopt;
@@ -545,12 +562,7 @@ UnsealResult SealedBox::open(
         return fail(QStringLiteral("recipient_did_mismatch"), QStringLiteral("payload.recipient_did does not match expected recipient"));
     }
 
-    const qint64 effectiveNow = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
-    if (sp.payload.expiresAtMs > 0 && effectiveNow > sp.payload.expiresAtMs) {
-        return fail(QStringLiteral("message_expired"), QStringLiteral("mesh payload has expired"));
-    }
-
-    // Verify sender signature strictly using caller's pinned key bytes.
+    // Verify sender signature strictly using caller's pinned key bytes BEFORE checking expiry.
     if (!constantTimeEquals(sp.signerEd25519PubkeyB64.toUtf8(), cleanPinnedEd.toUtf8())) {
         return fail(QStringLiteral("signer_pubkey_untrusted"), QStringLiteral("signed payload pubkey does not match pinned sender key"));
     }
@@ -592,6 +604,11 @@ UnsealResult SealedBox::open(
             return fail(QStringLiteral("pqc_signature_mismatch"), QStringLiteral("ML-DSA-65 signature verification failed"));
         }
         pqcVerified = true;
+    }
+
+    const qint64 effectiveNow = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    if (sp.payload.expiresAtMs > 0 && effectiveNow > sp.payload.expiresAtMs) {
+        return fail(QStringLiteral("message_expired"), QStringLiteral("mesh payload has expired"));
     }
 
     res.ok = true;

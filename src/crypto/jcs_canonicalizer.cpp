@@ -2,8 +2,10 @@
 #include "omarchy_kit/crypto/jcs_canonicalizer.hpp"
 
 #include <QJsonArray>
+#include <QMetaType>
 #include <QSet>
 #include <QStringList>
+#include <QVariant>
 
 #include <algorithm>
 #include <cerrno>
@@ -14,6 +16,8 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace OmarchyKit::Crypto {
 
@@ -35,11 +39,52 @@ void appendUtf8CodePoint(QString &out, uint32_t cp) {
     }
 }
 
+struct JcsNode {
+    enum class Kind { Null, Bool, Int64, Double, String, Array, Object };
+    Kind kind = Kind::Null;
+    bool boolVal = false;
+    qint64 intVal = 0;
+    double doubleVal = 0.0;
+    QString strVal;
+    std::vector<JcsNode> arrVal;
+    std::vector<std::pair<QString, JcsNode>> objVal;
+};
+
+QJsonValue nodeToJsonValue(const JcsNode &node) {
+    switch (node.kind) {
+    case JcsNode::Kind::Null:
+        return QJsonValue(QJsonValue::Null);
+    case JcsNode::Kind::Bool:
+        return QJsonValue(node.boolVal);
+    case JcsNode::Kind::Int64:
+        return QJsonValue(node.intVal);
+    case JcsNode::Kind::Double:
+        return QJsonValue(node.doubleVal);
+    case JcsNode::Kind::String:
+        return QJsonValue(node.strVal);
+    case JcsNode::Kind::Array: {
+        QJsonArray arr;
+        for (const JcsNode &elem : node.arrVal) {
+            arr.append(nodeToJsonValue(elem));
+        }
+        return QJsonValue(arr);
+    }
+    case JcsNode::Kind::Object: {
+        QJsonObject obj;
+        for (const auto &[k, v] : node.objVal) {
+            obj.insert(k, nodeToJsonValue(v));
+        }
+        return QJsonValue(obj);
+    }
+    }
+    return QJsonValue(QJsonValue::Undefined);
+}
+
 class StrictJsonParser {
 public:
     explicit StrictJsonParser(const QByteArray &raw) : data_(raw) {}
 
-    QJsonDocument parse() {
+    JcsNode parseRootNode() {
         if (data_.size() > JcsCanonicalizer::kMaxJsonBytes) {
             throw std::invalid_argument("jcs_parse_failed: JSON exceeds 16 MiB cap");
         }
@@ -51,15 +96,21 @@ public:
         if (first != '{' && first != '[') {
             throw std::invalid_argument("jcs_parse_failed: JSON root must be object or array");
         }
-        QJsonValue root = parseValue(0);
+        JcsNode root = parseValue(0);
         skipWs();
         if (pos_ != data_.size()) {
             throw std::invalid_argument("jcs_parse_failed: trailing data after JSON root");
         }
-        if (root.isObject()) {
-            return QJsonDocument(root.toObject());
+        return root;
+    }
+
+    QJsonDocument parse() {
+        const JcsNode root = parseRootNode();
+        const QJsonValue jv = nodeToJsonValue(root);
+        if (jv.isObject()) {
+            return QJsonDocument(jv.toObject());
         }
-        return QJsonDocument(root.toArray());
+        return QJsonDocument(jv.toArray());
     }
 
 private:
@@ -74,7 +125,7 @@ private:
         }
     }
 
-    QJsonValue parseValue(int depth) {
+    JcsNode parseValue(int depth) {
         if (depth > JcsCanonicalizer::kMaxDepth) {
             throw std::invalid_argument("jcs_parse_failed: maximum JSON nesting depth exceeded");
         }
@@ -83,22 +134,34 @@ private:
             throw std::invalid_argument("jcs_parse_failed: unexpected end of input");
         }
         const char ch = data_.at(pos_);
+        JcsNode node;
         switch (ch) {
         case '{':
-            return QJsonValue(parseObject(depth + 1));
+            node.kind = JcsNode::Kind::Object;
+            node.objVal = parseObject(depth + 1);
+            return node;
         case '[':
-            return QJsonValue(parseArray(depth + 1));
+            node.kind = JcsNode::Kind::Array;
+            node.arrVal = parseArray(depth + 1);
+            return node;
         case '"':
-            return QJsonValue(parseString());
+            node.kind = JcsNode::Kind::String;
+            node.strVal = parseString();
+            return node;
         case 't':
             expectLiteral("true", 4);
-            return QJsonValue(true);
+            node.kind = JcsNode::Kind::Bool;
+            node.boolVal = true;
+            return node;
         case 'f':
             expectLiteral("false", 5);
-            return QJsonValue(false);
+            node.kind = JcsNode::Kind::Bool;
+            node.boolVal = false;
+            return node;
         case 'n':
             expectLiteral("null", 4);
-            return QJsonValue(QJsonValue::Null);
+            node.kind = JcsNode::Kind::Null;
+            return node;
         default:
             if (ch == '-' || (ch >= '0' && ch <= '9')) {
                 return parseNumber();
@@ -230,7 +293,7 @@ private:
         throw std::invalid_argument("jcs_parse_failed: unterminated JSON string");
     }
 
-    QJsonValue parseNumber() {
+    JcsNode parseNumber() {
         const qsizetype start = pos_;
         bool negative = false;
         if (data_.at(pos_) == '-') {
@@ -281,6 +344,7 @@ private:
             }
         }
 
+        JcsNode node;
         if (!isFloat) {
             uint64_t mag = 0;
             for (qsizetype i = intStart; i < intEnd; ++i) {
@@ -291,10 +355,18 @@ private:
                 mag = mag * 10ULL + digit;
             }
             if (mag == 0) {
-                return negative ? QJsonValue(-0.0) : QJsonValue(static_cast<qint64>(0));
+                if (negative) {
+                    node.kind = JcsNode::Kind::Double;
+                    node.doubleVal = -0.0;
+                } else {
+                    node.kind = JcsNode::Kind::Int64;
+                    node.intVal = 0;
+                }
+                return node;
             }
-            const qint64 signedVal = negative ? -static_cast<qint64>(mag) : static_cast<qint64>(mag);
-            return QJsonValue(signedVal);
+            node.kind = JcsNode::Kind::Int64;
+            node.intVal = negative ? -static_cast<qint64>(mag) : static_cast<qint64>(mag);
+            return node;
         }
 
         const std::string numStr(data_.constData() + start, static_cast<size_t>(pos_ - start));
@@ -303,19 +375,21 @@ private:
         if (ec != std::errc() || ptr != numStr.data() + numStr.size() || !std::isfinite(d)) {
             throw std::invalid_argument("jcs_parse_failed: non-finite or unparseable JSON number");
         }
-        return QJsonValue(d);
+        node.kind = JcsNode::Kind::Double;
+        node.doubleVal = d;
+        return node;
     }
 
-    QJsonArray parseArray(int depth) {
+    std::vector<JcsNode> parseArray(int depth) {
         ++pos_; // skip '['
-        QJsonArray arr;
+        std::vector<JcsNode> arr;
         skipWs();
         if (pos_ < data_.size() && data_.at(pos_) == ']') {
             ++pos_;
             return arr;
         }
         for (;;) {
-            arr.append(parseValue(depth));
+            arr.push_back(parseValue(depth));
             skipWs();
             if (pos_ >= data_.size()) {
                 throw std::invalid_argument("jcs_parse_failed: unterminated JSON array");
@@ -332,9 +406,9 @@ private:
         }
     }
 
-    QJsonObject parseObject(int depth) {
+    std::vector<std::pair<QString, JcsNode>> parseObject(int depth) {
         ++pos_; // skip '{'
-        QJsonObject obj;
+        std::vector<std::pair<QString, JcsNode>> obj;
         QSet<QString> seenKeys;
         skipWs();
         if (pos_ < data_.size() && data_.at(pos_) == '}') {
@@ -357,7 +431,7 @@ private:
                 throw std::invalid_argument("jcs_parse_failed: expected ':' after object key");
             }
             ++pos_;
-            obj.insert(key, parseValue(depth));
+            obj.emplace_back(key, parseValue(depth));
 
             skipWs();
             if (pos_ >= data_.size()) {
@@ -503,6 +577,64 @@ QByteArray formatJcsString(const QString &str) {
     return out;
 }
 
+void writeJcsNode(QByteArray &out, const JcsNode &node, int depth) {
+    if (depth > JcsCanonicalizer::kMaxDepth) {
+        throw std::invalid_argument("jcs_canonicalization_failed: maximum JSON nesting depth exceeded");
+    }
+    switch (node.kind) {
+    case JcsNode::Kind::Null:
+        out.append("null");
+        return;
+    case JcsNode::Kind::Bool:
+        out.append(node.boolVal ? "true" : "false");
+        return;
+    case JcsNode::Kind::Int64:
+        if (node.intVal < -JcsCanonicalizer::kMaxSafeInteger || node.intVal > JcsCanonicalizer::kMaxSafeInteger) {
+            throw std::invalid_argument("jcs_canonicalization_failed: unsafe integer exceeds 2^53 - 1");
+        }
+        out.append(QByteArray::number(node.intVal));
+        return;
+    case JcsNode::Kind::Double:
+        out.append(formatEcmaNumber(node.doubleVal));
+        return;
+    case JcsNode::Kind::String:
+        out.append(formatJcsString(node.strVal));
+        return;
+    case JcsNode::Kind::Array:
+        out.append('[');
+        for (size_t i = 0; i < node.arrVal.size(); ++i) {
+            if (i > 0) {
+                out.append(',');
+            }
+            writeJcsNode(out, node.arrVal[i], depth + 1);
+        }
+        out.append(']');
+        return;
+    case JcsNode::Kind::Object: {
+        std::vector<size_t> order(node.objVal.size());
+        for (size_t i = 0; i < order.size(); ++i) {
+            order[i] = i;
+        }
+        // QString::operator< compares UTF-16 code units — exact match to RFC 8785 §3.2.3.
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return node.objVal[a].first < node.objVal[b].first;
+        });
+        out.append('{');
+        for (size_t i = 0; i < order.size(); ++i) {
+            if (i > 0) {
+                out.append(',');
+            }
+            const auto &kv = node.objVal[order[i]];
+            out.append(formatJcsString(kv.first));
+            out.append(':');
+            writeJcsNode(out, kv.second, depth + 1);
+        }
+        out.append('}');
+        return;
+    }
+    }
+}
+
 void writeJcsValue(QByteArray &out, const QJsonValue &val, int depth) {
     if (depth > JcsCanonicalizer::kMaxDepth) {
         throw std::invalid_argument("jcs_canonicalization_failed: maximum JSON nesting depth exceeded");
@@ -515,14 +647,16 @@ void writeJcsValue(QByteArray &out, const QJsonValue &val, int depth) {
         out.append(val.toBool() ? "true" : "false");
         return;
     case QJsonValue::Double: {
-        // Detect exact qint64 stored in QJsonValue and enforce <= 2^53 - 1 safe integer bound.
-        const qint64 i0 = val.toInteger(0);
-        const qint64 i1 = val.toInteger(1);
-        if (i0 == i1) {
-            if (i0 < -JcsCanonicalizer::kMaxSafeInteger || i0 > JcsCanonicalizer::kMaxSafeInteger) {
+        // Distinguish true integer values (QMetaType::LongLong) from IEEE 754 floating-point
+        // numbers (QMetaType::Double), so valid RFC 8785 floats in [2^53, 2^63) like 1e16/1e17/1e18
+        // serialize properly while unsafe qint64 integers > 2^53 - 1 fail closed.
+        const QVariant var = val.toVariant();
+        if (var.metaType().id() == QMetaType::LongLong) {
+            const qint64 iVal = var.toLongLong();
+            if (iVal < -JcsCanonicalizer::kMaxSafeInteger || iVal > JcsCanonicalizer::kMaxSafeInteger) {
                 throw std::invalid_argument("jcs_canonicalization_failed: unsafe integer exceeds 2^53 - 1");
             }
-            out.append(QByteArray::number(i0));
+            out.append(QByteArray::number(iVal));
             return;
         }
         out.append(formatEcmaNumber(val.toDouble()));
@@ -619,14 +753,11 @@ QByteArray JcsCanonicalizer::canonicalizeOrThrow(const QJsonValue &value) {
 
 QByteArray JcsCanonicalizer::canonicalizeJsonOrThrow(const QByteArray &rawJson) {
     StrictJsonParser parser(rawJson);
-    const QJsonDocument doc = parser.parse();
-    if (doc.isObject()) {
-        return canonicalizeOrThrow(QJsonValue(doc.object()));
-    }
-    if (doc.isArray()) {
-        return canonicalizeOrThrow(QJsonValue(doc.array()));
-    }
-    throw std::invalid_argument("jcs_canonicalization_failed: JSON root must be object or array");
+    const JcsNode root = parser.parseRootNode();
+    QByteArray out;
+    out.reserve(rawJson.size());
+    writeJcsNode(out, root, 0);
+    return out;
 }
 
 } // namespace OmarchyKit::Crypto

@@ -67,6 +67,7 @@ private:
     void onNewConnection();
     void handleReadyRead(QLocalSocket *socket);
     void handleDisconnected(QLocalSocket *socket);
+    void rejectOversizedAndClose(QLocalSocket *socket);
     void writeLine(QLocalSocket *socket, const QJsonObject &obj);
 
     struct ClientState {

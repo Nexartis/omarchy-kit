@@ -10,7 +10,9 @@
 #include <QJsonObject>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QThread>
 
+#include <atomic>
 #include <sys/stat.h>
 #include <vector>
 
@@ -181,12 +183,32 @@ private slots:
             QVERIFY2(err.contains(expectedSub, Qt::CaseInsensitive), qPrintable(err));
         }
 
-        // Direct C++ QJsonValue unsafe qint64 guard
+        // Direct C++ QJsonValue unsafe qint64 guard vs valid RFC 8785 double floats in (2^53, 2^63).
+        // Note: Qt 6's QJsonValue(double) ctor converts exact integers in [-2^53, +2^53] to LongLong,
+        // so 9007199254740992.0 is tested above via canonicalizeJson (where token syntax distinguishes floats).
         QJsonObject directUnsafe;
         directUnsafe.insert(QStringLiteral("big"), QJsonValue(qint64(9007199254740992LL)));
         QString directErr;
         QVERIFY(!JcsCanonicalizer::canonicalize(QJsonValue(directUnsafe), &directErr).has_value());
         QVERIFY(directErr.contains(QStringLiteral("unsafe integer")));
+
+        QJsonObject directUnsafePlus1;
+        directUnsafePlus1.insert(QStringLiteral("big1"), QJsonValue(qint64(9007199254740993LL)));
+        QVERIFY(!JcsCanonicalizer::canonicalize(QJsonValue(directUnsafePlus1), &directErr).has_value());
+        QVERIFY(directErr.contains(QStringLiteral("unsafe integer")));
+
+        QJsonObject directValidFloats;
+        directValidFloats.insert(QStringLiteral("d16"), QJsonValue(1e16));
+        directValidFloats.insert(QStringLiteral("d17"), QJsonValue(1e17));
+        directValidFloats.insert(QStringLiteral("d18"), QJsonValue(1e18));
+        directValidFloats.insert(QStringLiteral("d_gt2pow53"), QJsonValue(9007199254740994.0));
+        directValidFloats.insert(QStringLiteral("neg_d16"), QJsonValue(-1e16));
+        const std::optional<QByteArray> floatCanon = JcsCanonicalizer::canonicalize(QJsonValue(directValidFloats), &directErr);
+        QVERIFY2(floatCanon.has_value(), qPrintable(directErr));
+        QCOMPARE(
+            QString::fromUtf8(*floatCanon),
+            QStringLiteral("{\"d16\":10000000000000000,\"d17\":100000000000000000,\"d18\":1000000000000000000,\"d_gt2pow53\":9007199254740994,\"neg_d16\":-10000000000000000}")
+        );
     }
 
     void testReceiptSignerAndAgentCard() {
@@ -340,6 +362,45 @@ private slots:
         QVERIFY2(pqcOpened.ok, qPrintable(pqcOpened.error));
         QVERIFY(pqcOpened.pqcSigned);
         QVERIFY(pqcOpened.pqcVerified);
+
+        // P1-4: SealedBoxV1::fromJson MUST reject disallowed extra keys inside sealed_box
+        QJsonObject smuggledBox = sealed.envelope.sealedBox.toJson();
+        smuggledBox.insert(QStringLiteral("sender_did"), QStringLiteral("did:key:leak"));
+        QString boxErr;
+        QVERIFY(!SealedBoxV1::fromJson(smuggledBox, &boxErr).has_value());
+        QVERIFY(boxErr.contains(QStringLiteral("disallowed extra key")));
+
+        QJsonObject smuggledOuter = sealed.envelope.toJson();
+        smuggledOuter.insert(QStringLiteral("sealed_box"), smuggledBox);
+        QVERIFY(!RelayEnvelopeV1::fromJson(smuggledOuter, &boxErr).has_value());
+        QVERIFY(boxErr.contains(QStringLiteral("disallowed extra key")));
+
+        // P1-4: Signature MUST be verified BEFORE expiry (forged signature + expired payload -> signer_pubkey_untrusted)
+        MeshPayloadV1 expiredPayload = *innerOpt;
+        expiredPayload.expiresAtMs = nowMs - 10000;
+        const ReceiptSigner imposter(
+            QStringLiteral("did:key:alice"),
+            QStringLiteral("imposter:1"),
+            QByteArray(32, 0x7E)
+        );
+        const SealResult imposterExpired = SealedBox::seal(
+            expiredPayload,
+            imposter,
+            bobKp.publicKey1216(),
+            QStringLiteral("spk-1")
+        );
+        QVERIFY(imposterExpired.ok);
+        const UnsealResult expiredBadSigRes = SealedBox::open(
+            imposterExpired.envelope,
+            bobKp,
+            vec.value(QStringLiteral("sender_ed25519_pubkey_b64")).toString(),
+            QStringLiteral("did:key:alice"),
+            {},
+            QStringLiteral("did:key:bob"),
+            nowMs
+        );
+        QVERIFY(!expiredBadSigRes.ok);
+        QCOMPARE(expiredBadSigRes.errorCode, QStringLiteral("signer_pubkey_untrusted"));
     }
 
     void testPeerKeyStoreKeriPrekeysReplayAndExpiry() {
@@ -541,6 +602,140 @@ private slots:
         const SealResult sealedRev = SealedBox::seal(msgFromRevoked, aliceSigner, spk2Pub, spk2Kid);
         const OpenEnvelopeResult revOpenRes = bobStore.openAndVerifyEnvelope(sealedRev.envelope, QStringLiteral("did:key:bob"));
         QCOMPARE(revOpenRes.status, OpenEnvelopeStatus::PeerRevoked);
+
+        // P1-2: Omitted expires_at_ms (<= 0) MUST fail closed!
+        const Ed25519KeyPairRaw carolK = generateEd25519KeypairRaw();
+        const QString carolDid = QStringLiteral("did:key:carol-expiry");
+        KeyRotationEventV1 carolInc;
+        carolInc.eventType = QStringLiteral("inception");
+        carolInc.peerDid = carolDid;
+        carolInc.seq = 0;
+        carolInc.ed25519PubkeyB64 = carolK.pubkeyB64;
+        carolInc.nextKeyCommitmentSha256 = PeerKeyStore::computePreRotationCommitment(carolK.pubkeyB64);
+        carolInc = signEvent(carolInc, carolK.seed32);
+        QVERIFY(bobStore.applyKeyEvent(carolInc));
+
+        const ReceiptSigner carolSigner(carolDid, QStringLiteral("carol:0"), carolK.seed32);
+        MeshPayloadV1 noExpMsg = msg;
+        noExpMsg.senderDid = carolDid;
+        noExpMsg.messageId = QStringLiteral("msg-no-exp");
+        noExpMsg.expiresAtMs = 0;
+        const SealResult sealedNoExp = SealedBox::seal(noExpMsg, carolSigner, spk2Pub, spk2Kid);
+        QVERIFY(sealedNoExp.ok);
+        const OpenEnvelopeResult noExpRes = bobStore.openAndVerifyEnvelope(sealedNoExp.envelope, QStringLiteral("did:key:bob"));
+        QCOMPARE(noExpRes.status, OpenEnvelopeStatus::InvalidEnvelope);
+        QCOMPARE(noExpRes.unseal.errorCode, QStringLiteral("missing_expires_at_ms"));
+
+        // P1-2: SPK wire_digest MUST stay in replay cache past 7d default window (retained through spkExpiresAtMs + retention)
+        MeshPayloadV1 longSpkMsg = noExpMsg;
+        longSpkMsg.messageId = QStringLiteral("msg-spk2-replay-long");
+        longSpkMsg.expiresAtMs = fakeNowMs + 40LL * 24 * 3600 * 1000;
+        const SealResult sealedLongSpk = SealedBox::seal(longSpkMsg, carolSigner, spk2Pub, spk2Kid);
+        QVERIFY(bobStore.openAndVerifyEnvelope(sealedLongSpk.envelope, QStringLiteral("did:key:bob")).status == OpenEnvelopeStatus::Ok);
+        fakeNowMs += 8LL * 24 * 3600 * 1000; // > 7 days later, spk-2 still active
+        QCOMPARE(bobStore.openAndVerifyEnvelope(sealedLongSpk.envelope, QStringLiteral("did:key:bob")).status, OpenEnvelopeStatus::ReplayDetected);
+
+        // P1-2: Active SPK past its expiresAtMs MUST fail closed with KeyExpired!
+        fakeNowMs += 30LL * 24 * 3600 * 1000; // past spk-2 30d expiry
+        MeshPayloadV1 lateActiveSpkMsg = noExpMsg;
+        lateActiveSpkMsg.messageId = QStringLiteral("msg-spk2-expired-active");
+        lateActiveSpkMsg.expiresAtMs = fakeNowMs + 60000;
+        const SealResult sealedLateActive = SealedBox::seal(lateActiveSpkMsg, carolSigner, spk2Pub, spk2Kid);
+        QCOMPARE(bobStore.openAndVerifyEnvelope(sealedLateActive.envelope, QStringLiteral("did:key:bob")).status, OpenEnvelopeStatus::KeyExpired);
+
+        // P1-5: Silent ML-DSA-65 downgrade MUST fail closed even when requirePqc* == false!
+        const Ed25519KeyPairRaw daveEd = generateEd25519KeypairRaw();
+        const KeyPairPem davePqc = generateMlDsa65KeypairPem();
+        QVERIFY(davePqc.ok);
+        const QString daveDid = QStringLiteral("did:key:dave-pqc");
+        KeyRotationEventV1 daveBadInc;
+        daveBadInc.eventType = QStringLiteral("inception");
+        daveBadInc.peerDid = daveDid;
+        daveBadInc.seq = 0;
+        daveBadInc.ed25519PubkeyB64 = daveEd.pubkeyB64;
+        daveBadInc.mlDsa65PubPem = davePqc.publicKeyPem;
+        daveBadInc.nextKeyCommitmentSha256 = PeerKeyStore::computePreRotationCommitment(daveEd.pubkeyB64, davePqc.publicKeyPem);
+        daveBadInc = signEvent(daveBadInc, daveEd.seed32); // Missing ML-DSA-65 signature!
+        QVERIFY(!bobStore.applyKeyEvent(daveBadInc, /*requirePqcSignature=*/false, &err));
+        QVERIFY(err.contains(QStringLiteral("ML-DSA-65")));
+
+        // Valid PQC inception, then envelope signed only with Ed25519 (downgrade attempt) -> MUST fail!
+        {
+            const QByteArray evBytes = JcsCanonicalizer::canonicalizeOrThrow(QJsonValue(daveBadInc.signableObject()));
+            daveBadInc.signatureMlDsa65B64 = QString::fromLatin1(signMlDsa65Pem(davePqc.privateKeyPem, evBytes).toBase64());
+        }
+        QVERIFY2(bobStore.applyKeyEvent(daveBadInc, false, &err), qPrintable(err));
+        QByteArray spk3Pub;
+        const QString spk3Kid = bobStore.rotateLocalSpk(30LL * 24 * 3600 * 1000, &spk3Pub);
+        const ReceiptSigner daveEdOnlySigner(daveDid, QStringLiteral("dave:ed-only"), daveEd.seed32);
+        MeshPayloadV1 downgradeMsg = noExpMsg;
+        downgradeMsg.senderDid = daveDid;
+        downgradeMsg.messageId = QStringLiteral("msg-pqc-downgrade");
+        downgradeMsg.expiresAtMs = fakeNowMs + 60000;
+        const SealResult sealedDowngrade = SealedBox::seal(downgradeMsg, daveEdOnlySigner, spk3Pub, spk3Kid);
+        const OpenEnvelopeResult downgradeRes = bobStore.openAndVerifyEnvelope(sealedDowngrade.envelope, QStringLiteral("did:key:bob"), /*requirePqcSenderSig=*/false);
+        QCOMPARE(downgradeRes.status, OpenEnvelopeStatus::SignatureFailed);
+        QCOMPARE(downgradeRes.unseal.errorCode, QStringLiteral("pqc_signature_missing"));
+
+        // P0-1: Concurrent SPK rotation/pruning + OPK consumption under ASan+UBSan (zero use-after-cleanse race!)
+        {
+            std::atomic<qint64> atomicNow{1800000000000LL};
+            PeerKeyStore concStore([&]() { return atomicNow.load(); }, PeerKeyStore::kMinSpkRetentionMs, 1);
+            const Ed25519KeyPairRaw senderK = generateEd25519KeypairRaw();
+            const QString senderDid = QStringLiteral("did:key:conc-sender");
+            KeyRotationEventV1 sInc;
+            sInc.eventType = QStringLiteral("inception");
+            sInc.peerDid = senderDid;
+            sInc.seq = 0;
+            sInc.ed25519PubkeyB64 = senderK.pubkeyB64;
+            sInc.nextKeyCommitmentSha256 = PeerKeyStore::computePreRotationCommitment(senderK.pubkeyB64);
+            sInc = signEvent(sInc, senderK.seed32);
+            QVERIFY(concStore.applyKeyEvent(sInc));
+
+            QByteArray cSpk1Pub;
+            const QString cSpk1Kid = concStore.rotateLocalSpk(30LL * 24 * 3600 * 1000, &cSpk1Pub);
+            QByteArray cSpk2Pub;
+            (void)concStore.rotateLocalSpk(30LL * 24 * 3600 * 1000, &cSpk2Pub);
+            const auto cOpks = concStore.generateLocalOpks(QStringLiteral("work"), 2);
+            QCOMPARE(cOpks.size(), 2);
+
+            const ReceiptSigner sSigner(senderDid, QStringLiteral("s:0"), senderK.seed32);
+            MeshPayloadV1 cMsg;
+            cMsg.senderDid = senderDid;
+            cMsg.recipientDid = QStringLiteral("did:key:bob");
+            cMsg.createdAtMs = atomicNow.load();
+            cMsg.expiresAtMs = atomicNow.load() + 60LL * 24 * 3600 * 1000;
+            cMsg.body = QJsonObject{{QStringLiteral("race"), 1}};
+
+            cMsg.messageId = QStringLiteral("conc-opk-1");
+            const SealResult opkSealed = SealedBox::seal(cMsg, sSigner, cOpks.at(0).xwingPub1216, cOpks.at(0).kid);
+            cMsg.messageId = QStringLiteral("conc-spk-1");
+            const SealResult spkSealed = SealedBox::seal(cMsg, sSigner, cSpk1Pub, cSpk1Kid);
+
+            // Race 4 threads opening the same OPK + concurrent SPK rotation/prune!
+            std::atomic<int> okOpkCount{0};
+            std::vector<QThread *> workers;
+            for (int t = 0; t < 4; ++t) {
+                auto *th = QThread::create([&, t]() {
+                    const auto r = concStore.openAndVerifyEnvelope(opkSealed.envelope, QStringLiteral("did:key:bob"));
+                    if (r.status == OpenEnvelopeStatus::Ok) {
+                        okOpkCount.fetch_add(1);
+                    }
+                    if (t == 0) {
+                        atomicNow.fetch_add(8LL * 24 * 3600 * 1000);
+                        concStore.pruneRetiredLocalSpks();
+                    }
+                    (void)concStore.openAndVerifyEnvelope(spkSealed.envelope, QStringLiteral("did:key:bob"));
+                });
+                th->start();
+                workers.push_back(th);
+            }
+            for (QThread *th : workers) {
+                QVERIFY(th->wait(5000));
+                delete th;
+            }
+            QCOMPARE(okOpkCount.load(), 1);
+        }
         (void)remoteReplenishSpy;
     }
 
@@ -644,6 +839,62 @@ private slots:
         QString parseErr;
         QVERIFY(!AuthorityGrantV1::fromJson(badRungJson, &parseErr).has_value());
         QVERIFY(parseErr.contains(QStringLiteral("coar_assurance_rung")));
+
+        // P1-5: Silent ML-DSA-65 downgrade in DelegationChainVerifier MUST fail closed even with requirePqcSignature=false
+        {
+            AuthorityGrantV1 strippedPqcGrant = depth10.at(0);
+            strippedPqcGrant.proof->mldsa65SigB64.clear();
+            strippedPqcGrant.proof->mldsa65PubkeyFpSha256.clear();
+            DelegationVerifyPolicy nonStrictPqcPolicy = pqcPolicy;
+            nonStrictPqcPolicy.requirePqcSignature = false;
+            const auto downgradeChainRes = DelegationChainVerifier::verifyChain(
+                {strippedPqcGrant},
+                [&](const QString &did) { return pqcMap.value(did); },
+                nonStrictPqcPolicy
+            );
+            QVERIFY(!downgradeChainRes.ok);
+            QCOMPARE(downgradeChainRes.errorCode, QStringLiteral("pqc_signature_missing"));
+        }
+
+        // P1-6: Direct assertChainNarrowing MUST validate COAR rung 0..4 and prefer RFC 3339 expiresAtIso,
+        // and verifyChain MUST pass prevValidated (not unvalidated raw chain[i-1])!
+        {
+            AuthorityGrantV1 badParent = depth10.at(0);
+            badParent.coarAssuranceRung = 99;
+            QString nc;
+            QString nr;
+            QVERIFY(!DelegationChainVerifier::assertChainNarrowing(badParent, depth10.at(1), &nc, &nr));
+            QCOMPARE(nc, QStringLiteral("invalid_coar_assurance_rung"));
+
+            AuthorityGrantV1 forgedChild = depth10.at(1);
+            forgedChild.expiresAtIso = QStringLiteral("2026-12-13T13:00:00.000Z");
+            forgedChild.expiresAtMs = depth10.at(0).expiresAtMs - 1000;
+            QVERIFY(!DelegationChainVerifier::assertChainNarrowing(depth10.at(0), forgedChild, &nc, &nr));
+            QCOMPARE(nc, QStringLiteral("expiry_extension"));
+
+            // Forged C++ expiresAtMs on parent inside verifyChain MUST NOT widen child expiry
+            // because verifyChain validates parent into prevValidated from expiresAtIso.
+            AuthorityGrantV1 tamperedRawParent = validChain.at(0);
+            tamperedRawParent.expiresAtMs = 9999999999999LL;
+            AuthorityGrantV1 extendedChild = validChain.at(1);
+            extendedChild.expiresAtIso = QStringLiteral("2026-12-13T12:30:00.000Z");
+            extendedChild = DelegationChainVerifier::signGrant(
+                std::move(extendedChild),
+                ReceiptSigner(
+                    validChain.at(1).delegator,
+                    QStringLiteral("k:1"),
+                    QByteArray(32, static_cast<char>(0xA1))
+                ),
+                &tamperedRawParent
+            );
+            const auto forgedMsRes = DelegationChainVerifier::verifyChain(
+                {tamperedRawParent, extendedChild},
+                resolver,
+                policy
+            );
+            QVERIFY(!forgedMsRes.ok);
+            QCOMPARE(forgedMsRes.errorCode, QStringLiteral("expiry_extension"));
+        }
     }
 };
 

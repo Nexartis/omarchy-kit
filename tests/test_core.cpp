@@ -16,6 +16,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -119,6 +120,52 @@ private slots:
         int migratedSecond = 99;
         QVERIFY(FsUtil::migrateLegacyFiles(oldDir, newDir, {QStringLiteral("device.key")}, marker, &err, &migratedSecond));
         QCOMPARE(migratedSecond, 0);
+
+        // P2-7 hardening checks: FIFO non-blocking refusal, 0666->0644 mode mask, and symlink dstParent refusal.
+        const QString fifoPath = privDir + QStringLiteral("/pipe.fifo");
+        QCOMPARE(::mkfifo(QFile::encodeName(fifoPath).constData(), 0600), 0);
+        QVERIFY(!FsUtil::readOwnedFileStrict(fifoPath, false, 4096, &err).has_value());
+        QVERIFY(err.contains(QStringLiteral("not a regular file")));
+
+        const QString oldMaskDir = tmp.path() + QStringLiteral("/old_mask");
+        const QString newMaskDir = tmp.path() + QStringLiteral("/new_mask");
+        QVERIFY(QDir().mkpath(oldMaskDir));
+        QVERIFY(QDir().mkpath(newMaskDir));
+        const QString writableSrc = oldMaskDir + QStringLiteral("/shared.txt");
+        {
+            QFile wf(writableSrc);
+            QVERIFY(wf.open(QIODevice::WriteOnly));
+            wf.write("data");
+            wf.close();
+            ::chmod(QFile::encodeName(writableSrc).constData(), 0666);
+        }
+        QVERIFY(FsUtil::migrateLegacyFiles(
+            oldMaskDir,
+            newMaskDir,
+            {QStringLiteral("shared.txt")},
+            newMaskDir + QStringLiteral("/.m"),
+            &err
+        ));
+        struct stat maskedSt {};
+        QCOMPARE(::stat(QFile::encodeName(newMaskDir + QStringLiteral("/shared.txt")).constData(), &maskedSt), 0);
+        QCOMPARE(maskedSt.st_mode & 0022, mode_t(0)); // group/world write bits stripped
+
+        const QString evilTarget = tmp.path() + QStringLiteral("/evil_target");
+        QVERIFY(QDir().mkpath(evilTarget));
+        const QString newSymDir = tmp.path() + QStringLiteral("/new_sym");
+        QVERIFY(QDir().mkpath(newSymDir));
+        QCOMPARE(::symlink(QFile::encodeName(evilTarget).constData(),
+                           QFile::encodeName(newSymDir + QStringLiteral("/sub")).constData()), 0);
+        QVERIFY(QDir().mkpath(oldMaskDir + QStringLiteral("/sub")));
+        QVERIFY(FsUtil::writeAtomicFile(oldMaskDir + QStringLiteral("/sub/f.txt"), QByteArrayLiteral("x"), true));
+        QVERIFY(!FsUtil::migrateLegacyFiles(
+            oldMaskDir,
+            newSymDir,
+            {QStringLiteral("sub/f.txt")},
+            newSymDir + QStringLiteral("/.m2"),
+            &err
+        ));
+        QVERIFY(err.contains(QStringLiteral("symlink")));
     }
 
     void testSingleInstanceStaleRecoveryAndNotify() {
@@ -414,6 +461,14 @@ private slots:
         if (QFileInfo::exists(QStringLiteral("/usr/bin/busctl"))) {
             QVERIFY(PeerProvenance::isTrustedUiExePath(QStringLiteral("/usr/bin/busctl"), QStringLiteral("voyager-overlay.service"), false, false));
         }
+
+        // P2-9b: readPidfdTargetPid rejects invalid/non-pidfd descriptors
+        QVERIFY(!PeerProvenance::readPidfdTargetPid(-1).has_value());
+        int dummyPipe[2] = {-1, -1};
+        QCOMPARE(::pipe(dummyPipe), 0);
+        QVERIFY(!PeerProvenance::readPidfdTargetPid(dummyPipe[0]).has_value());
+        ::close(dummyPipe[0]);
+        ::close(dummyPipe[1]);
     }
 
     void testUnixJsonRpcTransportAndPrivacyStatusContract() {
@@ -482,7 +537,7 @@ private slots:
             QVERIFY(callErr.isEmpty());
             QCOMPARE(errResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcInvalidParams);
 
-            // Frame cap rejection test
+            // Frame cap rejection test (client-side)
             const QString huge(8192, QLatin1Char('A'));
             QString capErr;
             const QJsonObject capResp = UnixJsonRpcClient::call(
@@ -495,6 +550,22 @@ private slots:
             );
             QVERIFY(capResp.isEmpty());
             QVERIFY(capErr.contains(QStringLiteral("exceeds cap")));
+
+            // P2-8: Server-side oversized frame rejection without re-entrancy (exact single -32600 error)
+            QLocalSocket rawSock;
+            rawSock.connectToServer(sockPath);
+            QVERIFY(rawSock.waitForConnected(2000));
+            rawSock.write(QByteArray(5000, 'X'));
+            rawSock.write(QByteArrayLiteral("\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"privacy.status\"}\n"));
+            rawSock.flush();
+            QByteArray allResp;
+            while (rawSock.waitForReadyRead(1000)) {
+                allResp.append(rawSock.readAll());
+            }
+            const QList<QByteArray> lines = allResp.trimmed().split('\n');
+            QCOMPARE(lines.size(), 1);
+            const QJsonObject errFrame = QJsonDocument::fromJson(lines.at(0)).object();
+            QCOMPARE(errFrame.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcInvalidRequest);
         });
         clientThread->start();
         while (!clientThread->isFinished()) {

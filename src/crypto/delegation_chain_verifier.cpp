@@ -310,6 +310,15 @@ bool DelegationChainVerifier::assertChainNarrowing(
         return false;
     };
 
+    // 0. Validate COAR assurance rungs in [0, 4] even on direct assertChainNarrowing calls.
+    if (parent.coarAssuranceRung < kMinCoarRung || parent.coarAssuranceRung > kMaxCoarRung
+        || child.coarAssuranceRung < kMinCoarRung || child.coarAssuranceRung > kMaxCoarRung) {
+        return fail(
+            QStringLiteral("invalid_coar_assurance_rung"),
+            QStringLiteral("coar_assurance_rung out of bounds (must be 0..4)")
+        );
+    }
+
     // 1. par_hash_sha256 parent byte-commitment anti-splicing.
     const QString expectedParentHash = parent.fullGrantHashSha256();
     if (!isLowerHex64(child.parHashSha256)
@@ -346,8 +355,32 @@ bool DelegationChainVerifier::assertChainNarrowing(
         );
     }
 
-    // 5. Monotonic expiry: child.expires_at <= parent.expires_at.
-    if (child.expiresAtMs > parent.expiresAtMs) {
+    // 5. Monotonic expiry: prefer parsed RFC 3339 expiresAtIso when present; enforce child <= parent.
+    qint64 parentExpMs = parent.expiresAtMs;
+    if (!parent.expiresAtIso.trimmed().isEmpty()) {
+        if (!AuthorityGrantV1::parseRfc3339UtcMs(parent.expiresAtIso, &parentExpMs)) {
+            return fail(
+                QStringLiteral("malformed_grant"),
+                QStringLiteral("parent expires_at is not a valid RFC 3339 UTC timestamp")
+            );
+        }
+    } else if (parentExpMs <= 0) {
+        return fail(QStringLiteral("malformed_grant"), QStringLiteral("parent expires_at missing"));
+    }
+
+    qint64 childExpMs = child.expiresAtMs;
+    if (!child.expiresAtIso.trimmed().isEmpty()) {
+        if (!AuthorityGrantV1::parseRfc3339UtcMs(child.expiresAtIso, &childExpMs)) {
+            return fail(
+                QStringLiteral("malformed_grant"),
+                QStringLiteral("child expires_at is not a valid RFC 3339 UTC timestamp")
+            );
+        }
+    } else if (childExpMs <= 0) {
+        return fail(QStringLiteral("malformed_grant"), QStringLiteral("child expires_at missing"));
+    }
+
+    if (childExpMs > parentExpMs) {
         return fail(
             QStringLiteral("expiry_extension"),
             QStringLiteral("child expires_at extends beyond parent expires_at")
@@ -405,6 +438,7 @@ DelegationVerifyResult DelegationChainVerifier::verifyChain(
 
     const qint64 now = policy.nowMs > 0 ? policy.nowMs : QDateTime::currentMSecsSinceEpoch();
     int minRung = kMaxCoarRung;
+    std::optional<AuthorityGrantV1> prevValidated;
 
     for (int i = 0; i < chain.size(); ++i) {
         const AuthorityGrantV1 &g = chain.at(i);
@@ -426,7 +460,7 @@ DelegationVerifyResult DelegationChainVerifier::verifyChain(
         if (i > 0) {
             QString narrowCode;
             QString narrowReason;
-            if (!assertChainNarrowing(chain.at(i - 1), vg, &narrowCode, &narrowReason)) {
+            if (!assertChainNarrowing(*prevValidated, vg, &narrowCode, &narrowReason)) {
                 return fail(i, narrowCode, narrowReason);
             }
         }
@@ -472,28 +506,29 @@ DelegationVerifyResult DelegationChainVerifier::verifyChain(
         }
 
         if (policy.requirePqcSignature || !pinned.mlDsa65PubPem.isEmpty()) {
-            if (vg.proof->mldsa65SigB64.isEmpty() || pinned.mlDsa65PubPem.isEmpty()) {
-                if (policy.requirePqcSignature) {
-                    return fail(i, QStringLiteral("pqc_signature_missing"), QStringLiteral("required ML-DSA-65 grant signature missing"));
-                }
-            } else {
-                const QString expectedFp = sha256Hex(pinned.mlDsa65PubPem);
-                if (!vg.proof->mldsa65PubkeyFpSha256.isEmpty()
-                    && !constantTimeEquals(vg.proof->mldsa65PubkeyFpSha256.toUtf8(), expectedFp.toUtf8())) {
-                    return fail(i, QStringLiteral("pqc_fingerprint_mismatch"), QStringLiteral("ML-DSA-65 fingerprint mismatch"));
-                }
-                const auto pqcSig = decodeBase64Strict(vg.proof->mldsa65SigB64);
-                if (!pqcSig.has_value()
-                    || !verifyMlDsa65Pem(pinned.mlDsa65PubPem, *canonicalBody, *pqcSig)) {
-                    return fail(i, QStringLiteral("pqc_signature_mismatch"), QStringLiteral("grant ML-DSA-65 signature verification failed"));
-                }
+            if (pinned.mlDsa65PubPem.isEmpty()) {
+                return fail(i, QStringLiteral("pqc_pubkey_missing"), QStringLiteral("required ML-DSA-65 delegator public key missing"));
+            }
+            if (vg.proof->mldsa65SigB64.isEmpty()) {
+                return fail(i, QStringLiteral("pqc_signature_missing"), QStringLiteral("required ML-DSA-65 grant signature missing"));
+            }
+            const QString expectedFp = sha256Hex(pinned.mlDsa65PubPem);
+            if (!vg.proof->mldsa65PubkeyFpSha256.isEmpty()
+                && !constantTimeEquals(vg.proof->mldsa65PubkeyFpSha256.toUtf8(), expectedFp.toUtf8())) {
+                return fail(i, QStringLiteral("pqc_fingerprint_mismatch"), QStringLiteral("ML-DSA-65 fingerprint mismatch"));
+            }
+            const auto pqcSig = decodeBase64Strict(vg.proof->mldsa65SigB64);
+            if (!pqcSig.has_value()
+                || !verifyMlDsa65Pem(pinned.mlDsa65PubPem, *canonicalBody, *pqcSig)) {
+                return fail(i, QStringLiteral("pqc_signature_mismatch"), QStringLiteral("grant ML-DSA-65 signature verification failed"));
             }
         }
 
         minRung = std::min(minRung, vg.coarAssuranceRung);
+        prevValidated = vg;
     }
 
-    const AuthorityGrantV1 &leaf = chain.last();
+    const AuthorityGrantV1 &leaf = *prevValidated;
     if (!policy.expectedAudience.trimmed().isEmpty() && leaf.audience != policy.expectedAudience.trimmed()) {
         return fail(
             static_cast<int>(chain.size()) - 1,
