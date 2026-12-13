@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "omarchy_kit/core/cancellation_registry.hpp"
+
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -9,7 +11,11 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
 #include <functional>
+#include <memory>
+#include <optional>
+#include <stop_token>
 
 class QIODevice;
 
@@ -54,14 +60,31 @@ public:
         const PermissionRequester &requestPermission,
         std::function<void(bool ok, const QString &stopReasonOrError)> finish
     )>;
+    using CancellablePromptHandler = std::function<void(
+        const AcpSessionState &session,
+        const QJsonArray &promptBlocks,
+        std::stop_token stopToken,
+        const ChunkEmitter &emitChunk,
+        const PermissionRequester &requestPermission,
+        std::function<void(bool ok, const QString &stopReasonOrError)> finish
+    )>;
+    using RichUpdateEmitter = std::function<void(
+        const QString &sessionId,
+        const QString &kind,
+        const QJsonObject &payload
+    )>;
     using OutboundSender = std::function<void(const QJsonObject &msg)>;
 
     explicit AcpServer(const AcpServerInfo &info = {}, QObject *parent = nullptr);
     ~AcpServer() override;
 
     void setPromptHandler(PromptHandler handler);
+    void setCancellablePromptHandler(CancellablePromptHandler handler);
+    void setRichUpdateEmitter(RichUpdateEmitter emitter);
     void setOutboundSender(OutboundSender sender);
     void attachIoDevices(QIODevice *inputDevice, QIODevice *outputDevice);
+
+    Core::CancellationRegistry &cancellationRegistry() { return cancellationRegistry_; }
 
     std::optional<AcpSessionState> session(const QString &sessionId) const;
     int negotiatedProtocolVersion() const { return negotiatedProtocolVersion_; }
@@ -72,6 +95,7 @@ public:
 
     // Server -> Client helpers
     void sendSessionUpdate(const QString &sessionId, const QString &kind, const QJsonObject &fields);
+    bool sendTypedSessionUpdate(const QString &sessionId, const QString &kind, const QJsonObject &payload);
     void requestPermission(
         const QString &sessionId,
         const QJsonObject &toolCall,
@@ -84,8 +108,21 @@ signals:
     void sessionCreated(const QString &sessionId);
     void sessionModeChanged(const QString &sessionId, const QString &modeId);
     void sessionConfigChanged(const QString &sessionId, const QString &configId, const QString &value);
+    void sessionCancelled(const QString &sessionId);
 
 private:
+    struct PendingClientCall {
+        QString sessionId;
+        std::function<void(bool ok, const QJsonValue &result)> callback;
+    };
+    struct ActivePromptTurn {
+        QString turnKey;
+        QString sessionId;
+        QString requestKey;
+        std::shared_ptr<std::atomic<bool>> finished;
+        std::function<void()> cancelFinish;
+    };
+
     void sendJson(const QJsonObject &obj);
     void sendResult(const QJsonValue &id, const QJsonValue &result);
     void sendError(const QJsonValue &id, int code, const QString &message);
@@ -96,17 +133,26 @@ private:
     void handleSessionSetConfigOption(const QJsonValue &id, const QJsonObject &params);
     void handleSessionSetModel(const QJsonValue &id, const QJsonObject &params);
     void handleSessionCancel(const QJsonValue &id, const QJsonObject &params);
+    void handleCancelRequest(const QJsonValue &id, const QJsonObject &params);
+    void cancelActiveTurn(const QString &turnKey);
+    void abortPendingClientCallsForSession(const QString &sessionId);
 
     AcpServerInfo info_;
+    Core::CancellationRegistry cancellationRegistry_;
     PromptHandler promptHandler_;
+    CancellablePromptHandler cancellablePromptHandler_;
+    RichUpdateEmitter richUpdateEmitter_;
     OutboundSender outboundSender_;
     QIODevice *inputDevice_ = nullptr;
     QIODevice *outputDevice_ = nullptr;
     QByteArray readBuf_;
     int negotiatedProtocolVersion_ = 2;
     int nextOutboundId_ = 1;
+    qint64 nextTurnSeq_ = 1;
     QHash<QString, AcpSessionState> sessions_;
-    QHash<int, std::function<void(bool ok, const QJsonValue &result)>> pendingClientCalls_;
+    QHash<int, PendingClientCall> pendingClientCalls_;
+    QHash<QString, ActivePromptTurn> activeTurns_;
+    QHash<QString, QString> requestKeyToTurnKey_;
 };
 
 } // namespace OmarchyKit::AgentMesh

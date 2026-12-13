@@ -830,11 +830,20 @@ private slots:
         }
         QVERIFY(foundFilterOplog);
 
-        // 4. agents.card caching & immediate invalidation when agents.d changes
+        // 4. agents.card caching & immediate invalidation when agents.d changes (A2A v1.0)
         const QJsonObject cardResp1 = daemon.dispatchRpc(QStringLiteral("agents.card"), QJsonObject{}, 9, normalPeer);
         const QJsonObject card1 = cardResp1.value(QStringLiteral("result")).toObject();
         QCOMPARE(card1.value(QStringLiteral("omarchy_agents")).toArray().size(), 1);
         QVERIFY(card1.contains(QStringLiteral("signatures")));
+        QVERIFY(!card1.contains(QStringLiteral("url")));
+        QVERIFY(!card1.contains(QStringLiteral("protocolVersion")));
+        QCOMPARE(card1.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.0"));
+        QCOMPARE(card1.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject().value(QStringLiteral("protocolBinding")).toString(), QStringLiteral("OMARCHY-UNIX"));
+        QCOMPARE(card1.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject().value(QStringLiteral("protocolVersion")).toString(), QStringLiteral("1.0"));
+        QCOMPARE(card1.value(QStringLiteral("capabilities")).toObject().value(QStringLiteral("extendedAgentCard")).toBool(true), false);
+        QVERIFY(!card1.value(QStringLiteral("capabilities")).toObject().contains(QStringLiteral("stateTransitionHistory")));
+        QVERIFY(!card1.value(QStringLiteral("skills")).toArray().first().toObject().value(QStringLiteral("tags")).toArray().isEmpty());
+        QVERIFY(!card1.value(QStringLiteral("skills")).toArray().first().toObject().value(QStringLiteral("examples")).toArray().isEmpty());
 
         // Wait a few ms and call again with unchanged agentsDir -> exact cached signed card returned!
         QTest::qWait(10);

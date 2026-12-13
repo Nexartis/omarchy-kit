@@ -3,7 +3,9 @@
 
 #include "omarchy_kit/agent_mesh/action_gate.hpp"
 #include "omarchy_kit/agent_mesh/sqlite_store.hpp"
+#include "omarchy_kit/agent_mesh/taint_latch.hpp"
 #include "omarchy_kit/core/app_identity.hpp"
+#include "omarchy_kit/core/cancellation_registry.hpp"
 
 #include <QHash>
 #include <QJsonArray>
@@ -15,7 +17,9 @@
 #include <QTcpServer>
 
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <stop_token>
 
 class QTcpSocket;
 
@@ -26,6 +30,8 @@ inline constexpr const char *kMcpVersion2026 = "2026-07-28";
 inline constexpr const char *kMcpMetaProtocolVersion = "io.modelcontextprotocol/protocolVersion";
 inline constexpr const char *kMcpMetaPendingElicitations = "io.modelcontextprotocol/pending-elicitations";
 inline constexpr const char *kMcpMetaInputResponses = "io.modelcontextprotocol/inputResponses";
+inline constexpr const char *kMcpMetaIdempotencyKey = "io.modelcontextprotocol/idempotencyKey";
+inline constexpr const char *kMcpExtensionTasks = "io.modelcontextprotocol/tasks";
 
 struct McpToolSpec {
     QString name;
@@ -38,6 +44,7 @@ struct McpToolSpec {
 
     QJsonObject toJson() const;
 };
+using McpToolDef = McpToolSpec;
 
 struct McpResourceSpec {
     QString uri;
@@ -84,6 +91,9 @@ struct McpTaskRecord {
     qint64 createdAtMs = 0;
     qint64 updatedAtMs = 0;
     qint64 expiresAtMs = 0;
+    QString idempotencyKey;
+    QString parentTaskId;
+    QString groupId;
 
     QJsonObject toTaskStatusJson() const;
 };
@@ -96,6 +106,9 @@ struct McpRequestContext {
     Core::PeerProvenance provenance;
     QHash<QString, McpInputResponse> inputResponses;
     bool isHttp2025Stateful = false;
+    QString transportDefaultProtocolVersion; // Transport-level default (e.g. AF_UNIX/stdio) when header/meta omitted
+    std::shared_ptr<TaintLatch> taintLatch;  // Optional context taint latch escalating non-readonly tools to ExceptionGate
+    std::function<void(double progress, double total, const QString &message)> reportProgress; // Progress callback when _meta.progressToken is set
 };
 
 struct McpToolOutcome {
@@ -131,6 +144,12 @@ public:
         const QJsonObject &arguments,
         const McpRequestContext &ctx
     )>;
+    using AsyncToolHandler = std::function<void(
+        const QJsonObject &args,
+        const McpRequestContext &ctx,
+        std::stop_token stopToken,
+        std::function<void(const QJsonObject &result)> complete
+    )>;
     using ResourceReader = std::function<std::optional<QString>(
         const QString &uri,
         const McpRequestContext &ctx,
@@ -148,10 +167,19 @@ public:
     void setStore(SqliteStore *store);
     void setActionGate(ActionGate *gate);
     void registerTool(const McpToolSpec &spec, ToolHandler handler);
+    void registerAsyncTool(const McpToolDef &def, AsyncToolHandler handler);
     void registerResource(const McpResourceSpec &spec, ResourceReader reader);
+
+    Core::CancellationRegistry &cancellationRegistry() { return cancellationRegistry_; }
 
     // Direct protocol dispatch (usable by UnixJsonRpcServer, HTTP loopback, stdio, or tests).
     QJsonObject handleJsonRpc(const QJsonObject &request, const McpRequestContext &ctx = {});
+    void handleJsonRpcAsync(
+        const QJsonObject &req,
+        const McpRequestContext &ctx,
+        std::function<void(const QJsonObject &resp)> respond,
+        std::function<void(const QString &method, const QJsonObject &params)> notify = {}
+    );
 
     // Task completion/update APIs for async/background execution or external completion.
     bool completeTask(
@@ -193,6 +221,7 @@ private:
     struct RegisteredTool {
         McpToolSpec spec;
         ToolHandler handler;
+        AsyncToolHandler asyncHandler;
     };
     struct RegisteredResource {
         McpResourceSpec spec;
@@ -217,7 +246,8 @@ private:
         const QByteArray &statusText,
         const QByteArray &body,
         const QByteArray &sessionHeader = {},
-        const QByteArray &protocolVersionHeader = {}
+        const QByteArray &protocolVersionHeader = {},
+        const QByteArray &extraHeaders = {}
     );
 
     QString detectProtocolVersion(const QJsonObject &request, const McpRequestContext &ctx) const;
@@ -225,13 +255,23 @@ private:
     QJsonObject handleDiscover(const QJsonValue &id, const QJsonObject &params, const QJsonObject &req, const McpRequestContext &ctx);
     QJsonObject handleToolsList(const QJsonValue &id, const QString &version);
     QJsonObject handleToolsCall(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx, const QString &version);
+    void handleToolsCallAsync(
+        const QJsonValue &id,
+        const QJsonObject &params,
+        const McpRequestContext &ctx,
+        const QString &version,
+        std::function<void(const QJsonObject &resp)> respond,
+        std::function<void(const QString &method, const QJsonObject &params)> notify
+    );
     QJsonObject handleResourcesList(const QJsonValue &id, const QString &version);
     QJsonObject handleResourcesRead(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx);
     QJsonObject handleTasksGet(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx);
     QJsonObject handleTasksResult(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx);
+    QJsonObject handleTasksUpdate(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx, const QString &version);
     QJsonObject handleTasksCancel(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx);
     QJsonObject handleTasksList(const QJsonValue &id, const McpRequestContext &ctx);
-    QJsonObject handleElicitationRespond(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx);
+    QJsonObject handleElicitationRespond(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx, const QString &version);
+    void handleCancelledNotification(const QJsonObject &params);
 
     QString createTaskRow(
         const McpRequestContext &ctx,
@@ -242,18 +282,47 @@ private:
         const QString &statusMessage,
         const QJsonObject &result,
         const QJsonObject &elicitation,
-        qint64 ttlMs
+        qint64 ttlMs,
+        const QString &explicitTaskId = {},
+        const QString &idempotencyKey = {},
+        const QString &parentTaskId = {},
+        const QString &groupId = {}
     );
+    std::optional<McpTaskRecord> findTaskByIdempotencyKeyForCaller(
+        const QString &callerId,
+        const QString &idempotencyKey
+    ) const;
+    bool updateTaskState(
+        const QString &taskId,
+        const QString &callerId,
+        const QString &nextStatus,
+        const QString &statusMessage,
+        const QJsonObject &resultPayload,
+        bool updateResult,
+        const QJsonObject &elicitationPayload,
+        bool updateElicitation,
+        QString *errorOut = nullptr
+    );
+    void persistPendingElicitation(const McpElicitationSpec &spec, const QString &callerId);
     bool consumePendingElicitation(
         const QString &elicitationId,
         const QString &callerId,
         const McpInputResponse &resp,
-        QString *errorOut
+        QString *errorOut,
+        QString *linkedTaskIdOut = nullptr
+    );
+    void advanceTaskAfterElicitation(
+        const QString &taskId,
+        const QString &callerId,
+        const QHash<QString, McpInputResponse> &responses,
+        const McpRequestContext &ctx,
+        const QString &version
     );
 
     Core::AppIdentity identity_;
     SqliteStore *store_ = nullptr;
     ActionGate *actionGate_ = nullptr;
+    Core::CancellationRegistry cancellationRegistry_;
     mutable std::mutex mutex_;
     QVector<RegisteredTool> tools_;
     QHash<QString, int> toolIndexByName_;

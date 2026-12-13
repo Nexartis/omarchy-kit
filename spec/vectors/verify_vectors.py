@@ -11,7 +11,10 @@ import hmac
 import json
 import math
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -418,14 +421,167 @@ def verify_privacy_status_rpc_vectors() -> None:
                 assert "active_locks" not in res
 
 
+def b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def b64url_decode(s: str) -> bytes:
+    pad = "=" * ((4 - len(s) % 4) % 4)
+    return base64.urlsafe_b64decode(s + pad)
+
+
+def validate_a2a_v1_card_shape(card: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    if card.get("schema") != "a2a.agent-card/v1":
+        errors.append("invalid_schema")
+    # Legacy A2A v0.3 fields MUST NOT be present
+    for legacy_key in ("url", "protocolVersion"):
+        if legacy_key in card:
+            errors.append(f"legacy_field_{legacy_key}")
+    caps = card.get("capabilities")
+    if not isinstance(caps, dict):
+        errors.append("missing_capabilities")
+    else:
+        if "stateTransitionHistory" in caps:
+            errors.append("legacy_capability_stateTransitionHistory")
+        for cap_key in ("streaming", "pushNotifications", "extendedAgentCard"):
+            if not isinstance(caps.get(cap_key), bool):
+                errors.append(f"invalid_capability_{cap_key}")
+
+    ifaces = card.get("supportedInterfaces")
+    if not isinstance(ifaces, list) or not ifaces:
+        errors.append("missing_supportedInterfaces")
+    else:
+        for iface in ifaces:
+            if not isinstance(iface, dict):
+                errors.append("invalid_interface_entry")
+                continue
+            url = iface.get("url", "")
+            binding = iface.get("protocolBinding", "")
+            pver = iface.get("protocolVersion", "")
+            if not isinstance(url, str) or not url:
+                errors.append("invalid_interface_url")
+            if binding not in ("OMARCHY-UNIX", "JSONRPC", "HTTP+JSON", "GRPC"):
+                errors.append("invalid_interface_binding")
+            if url.startswith("unix://") and binding != "OMARCHY-UNIX":
+                errors.append("unix_interface_binding_mismatch")
+            if pver != "1.0":
+                errors.append("invalid_interface_protocolVersion")
+
+    for mode_key in ("defaultInputModes", "defaultOutputModes"):
+        modes = card.get(mode_key)
+        if not isinstance(modes, list) or not modes or not all(isinstance(m, str) and m for m in modes):
+            errors.append(f"invalid_{mode_key}")
+
+    skills = card.get("skills")
+    if not isinstance(skills, list) or not skills:
+        errors.append("missing_skills")
+    else:
+        for skill in skills:
+            if not isinstance(skill, dict):
+                errors.append("invalid_skill_entry")
+                continue
+            for req_s in ("id", "name", "description"):
+                if not isinstance(skill.get(req_s), str) or not skill[req_s].strip():
+                    errors.append(f"missing_skill_{req_s}")
+            tags = skill.get("tags")
+            if not isinstance(tags, list) or not tags or not all(isinstance(t, str) and t.strip() for t in tags):
+                errors.append("missing_skill_tags")
+            examples = skill.get("examples")
+            if not isinstance(examples, list) or not examples or not all(isinstance(e, str) and e.strip() for e in examples):
+                errors.append("missing_skill_examples")
+    return errors
+
+
+def verify_a2a_agent_card_v1_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "a2a_agent_card_v1.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "omarchy.test-vectors.a2a-agent-card-v1/v1"
+
+    card = doc["agent_card"]
+    shape_errors = validate_a2a_v1_card_shape(card)
+    assert not shape_errors, f"A2A v1.0 card shape errors: {shape_errors}"
+
+    unsigned = {k: v for k, v in card.items() if k != "signatures"}
+    canon = jcs_canonicalize(unsigned)
+    assert sha256_hex(canon) == doc["canonical_unsigned_sha256"]
+    payload_b64url = b64url_encode(canon)
+
+    ml_pub_bytes = doc["ml_dsa_65_pubkey_pem"].encode("utf-8")
+    expected_ml_fp = sha256_hex(ml_pub_bytes)
+    assert expected_ml_fp == doc["ml_dsa_65_pubkey_fingerprint_sha256"]
+
+    sigs = card.get("signatures", [])
+    assert isinstance(sigs, list) and len(sigs) >= 2
+    seen_algs: set[str] = set()
+    ed_pub_raw = base64.b64decode(doc["ed25519_pubkey_b64"])
+
+    for entry in sigs:
+        prot_b64 = entry["protected"]
+        sig_b64 = entry["signature"]
+        prot_obj = parse_strict_json(b64url_decode(prot_b64).decode("utf-8"))
+        assert prot_obj.get("jcs") is True
+        assert prot_obj.get("typ") == "a2a-agent-card+json"
+        alg = prot_obj["alg"]
+        seen_algs.add(alg)
+        signing_input = f"{prot_b64}.{payload_b64url}".encode("ascii")
+        sig_bytes = b64url_decode(sig_b64)
+
+        if alg == "EdDSA":
+            assert len(sig_bytes) == 64
+            if HAS_CRYPTOGRAPHY:
+                ed_seed = bytes.fromhex(doc["ed25519_seed_hex"])
+                assert ed25519.Ed25519PrivateKey.from_private_bytes(ed_seed).public_key().public_bytes_raw() == ed_pub_raw
+                ed25519.Ed25519PublicKey.from_public_bytes(ed_pub_raw).verify(sig_bytes, signing_input)
+        elif alg == "ML-DSA-65":
+            assert len(sig_bytes) == 3309
+            assert prot_obj.get("pubkey_fingerprint_sha256") == expected_ml_fp
+            if shutil.which("openssl"):
+                with tempfile.TemporaryDirectory() as td:
+                    tdp = Path(td)
+                    pub_f = tdp / "pub.pem"
+                    in_f = tdp / "in.bin"
+                    sig_f = tdp / "sig.bin"
+                    pub_f.write_bytes(ml_pub_bytes)
+                    in_f.write_bytes(signing_input)
+                    sig_f.write_bytes(sig_bytes)
+                    res = subprocess.run(
+                        ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(pub_f), "-rawin", "-in", str(in_f), "-sigfile", str(sig_f)],
+                        capture_output=True,
+                    )
+                    assert res.returncode == 0, f"ML-DSA-65 JWS verify failed: {res.stderr.decode('utf-8', 'replace')}"
+
+    assert {"EdDSA", "ML-DSA-65"}.issubset(seen_algs), f"missing dual JWS algorithms: {seen_algs}"
+
+    # Verify adversarial cases actually fail
+    for adv in doc["adversarial_cases"]:
+        adv_card = adv["agent_card"]
+        if adv["expected_violation"] == "legacy_v03_fields_present":
+            adv_errs = validate_a2a_v1_card_shape(adv_card)
+            assert adv_errs, f"legacy v0.3 adversarial card unexpectedly passed: {adv['name']}"
+        elif adv["expected_violation"] == "jws_signature_invalid" and HAS_CRYPTOGRAPHY:
+            adv_unsigned = {k: v for k, v in adv_card.items() if k != "signatures"}
+            adv_payload = b64url_encode(jcs_canonicalize(adv_unsigned))
+            ed_entry = [s for s in adv_card["signatures"] if s["header"]["alg"] == "EdDSA"][0]
+            adv_input = f"{ed_entry['protected']}.{adv_payload}".encode("ascii")
+            rejected = False
+            try:
+                ed25519.Ed25519PublicKey.from_public_bytes(ed_pub_raw).verify(
+                    b64url_decode(ed_entry["signature"]), adv_input
+                )
+            except Exception:
+                rejected = True
+            assert rejected, f"tampered card unexpectedly passed EdDSA verification: {adv['name']}"
+
+
 def main() -> int:
     verify_xwing_vectors()
     verify_jcs_vectors()
     verify_sealed_box_vectors()
     verify_delegation_vectors()
     verify_privacy_status_rpc_vectors()
+    verify_a2a_agent_card_v1_vectors()
     print(
-        f"PASS: all 5 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
+        f"PASS: all 6 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
     )
     return 0
 

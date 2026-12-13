@@ -2,6 +2,8 @@
 #pragma once
 
 #include "omarchy_kit/core/app_identity.hpp"
+#include "omarchy_kit/core/pidfd_process_guard.hpp"
+#include "omarchy_kit/core/privacy_redactor.hpp"
 
 #include <QHash>
 #include <QJsonObject>
@@ -66,6 +68,14 @@ public:
     void setModel(const QString &modelId);
     void setMode(const QString &modeId);
     void setConfigOption(const QString &configId, const QString &value);
+    void setAllowedHarnesses(const QStringList &harnesses);
+    QStringList allowedHarnesses() const { return allowedHarnesses_; }
+    void setPrivacyPolicy(
+        Core::PrivacyTier tier,
+        const QString &privacyLockDir = {},
+        bool redactContacts = false
+    );
+    void cancel();
     void disconnectClient();
     void sendPrompt(const QString &systemContext, const QString &userMessage);
 
@@ -85,7 +95,11 @@ public:
 signals:
     void connectedChanged();
     void chunkReceived(const QString &delta);
+    void thoughtChunkReceived(const QString &delta);
     void toolCallStarted(const QString &toolTitle);
+    void toolCallUpdated(const QJsonObject &update);
+    void planUpdated(const QJsonObject &plan);
+    void sessionInfoUpdated(const QJsonObject &info);
     void promptCompleted(const QString &fullText);
     void promptFailed(const QString &error);
     void modeChanged(const QString &modeId);
@@ -113,6 +127,17 @@ private:
     Core::AppIdentity identity_;
     QString toolPrefix_;
     QStringList legacyServerNames_;
+    QStringList allowedHarnesses_{
+        QStringLiteral("agy"),
+        QStringLiteral("opencode"),
+        QStringLiteral("claude"),
+        QStringLiteral("codex"),
+        QStringLiteral("pi"),
+    };
+    Core::PrivacyTier privacyTier_ = Core::PrivacyTier::Standard;
+    QString privacyLockDir_;
+    bool redactContacts_ = false;
+    Core::PidfdProcessGuard processGuard_;
     QProcess *proc_ = nullptr;
     OutboundSender customSender_;
     QByteArray readBuf_;

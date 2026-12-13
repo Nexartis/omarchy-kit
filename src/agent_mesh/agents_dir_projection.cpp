@@ -49,6 +49,94 @@ bool isSafeStaticHttpOrUnixUrl(const QString &url) {
     return false;
 }
 
+QString defaultMeshUnixUrl() {
+    return QStringLiteral("unix:///run/user/%1/omarchy/mesh.sock").arg(static_cast<qulonglong>(::getuid()));
+}
+
+QJsonArray buildSupportedInterfaces(const QString &cardUrl) {
+    const QString binding = cardUrl.startsWith(QLatin1String("unix://"))
+        ? QStringLiteral("OMARCHY-UNIX")
+        : QStringLiteral("JSONRPC");
+    return QJsonArray{
+        QJsonObject{
+            {QStringLiteral("url"), cardUrl},
+            {QStringLiteral("protocolBinding"), binding},
+            {QStringLiteral("protocolVersion"), QStringLiteral("1.0")},
+        },
+    };
+}
+
+QJsonObject normalizeA2aSkill(
+    const QJsonObject &rawSkill,
+    const AcpAgentManifest &manifest,
+    const QString &fallbackId,
+    const QString &fallbackName,
+    const QString &fallbackDescription
+) {
+    QJsonObject skill = rawSkill;
+    QString id = skill.value(QStringLiteral("id")).toString().trimmed();
+    if (id.isEmpty()) {
+        id = fallbackId;
+    }
+    QString name = skill.value(QStringLiteral("name")).toString().trimmed();
+    if (name.isEmpty()) {
+        name = fallbackName.isEmpty() ? id : fallbackName;
+    }
+    QString desc = skill.value(QStringLiteral("description")).toString().trimmed();
+    if (desc.isEmpty()) {
+        desc = fallbackDescription.isEmpty() ? name : fallbackDescription;
+    }
+    skill.insert(QStringLiteral("id"), id);
+    skill.insert(QStringLiteral("name"), name);
+    skill.insert(QStringLiteral("description"), desc);
+
+    QStringList cleanTags;
+    for (const QJsonValue &tv : skill.value(QStringLiteral("tags")).toArray()) {
+        const QString t = tv.toString().trimmed();
+        if (!t.isEmpty() && !cleanTags.contains(t)) {
+            cleanTags.append(t);
+        }
+    }
+    if (cleanTags.isEmpty()) {
+        for (const QString &defTag : {manifest.agentId.trimmed(), manifest.transport.trimmed(), QStringLiteral("omarchy")}) {
+            if (!defTag.isEmpty() && !cleanTags.contains(defTag)) {
+                cleanTags.append(defTag);
+            }
+        }
+        if (cleanTags.isEmpty()) {
+            cleanTags.append(QStringLiteral("omarchy"));
+        }
+    }
+    QJsonArray tagsArr;
+    for (const QString &t : cleanTags) {
+        tagsArr.append(t);
+    }
+    skill.insert(QStringLiteral("tags"), tagsArr);
+
+    QStringList cleanExamples;
+    for (const QJsonValue &ev : skill.value(QStringLiteral("examples")).toArray()) {
+        const QString ex = ev.toString().trimmed();
+        if (!ex.isEmpty() && !cleanExamples.contains(ex)) {
+            cleanExamples.append(ex);
+        }
+    }
+    if (cleanExamples.isEmpty()) {
+        const QString agentLabel = manifest.name.trimmed().isEmpty() ? manifest.agentId.trimmed() : manifest.name.trimmed();
+        cleanExamples.append(
+            agentLabel.isEmpty()
+                ? QStringLiteral("Invoke %1").arg(name)
+                : QStringLiteral("Use %1 via %2").arg(name, agentLabel)
+        );
+    }
+    QJsonArray examplesArr;
+    for (const QString &ex : cleanExamples) {
+        examplesArr.append(ex);
+    }
+    skill.insert(QStringLiteral("examples"), examplesArr);
+
+    return skill;
+}
+
 } // namespace
 
 QJsonObject AcpAgentManifest::toManifestJson() const {
@@ -82,17 +170,30 @@ QJsonObject AcpAgentManifest::toUnsignedA2aCard(const QString &baseUrl) const {
         cardUrl = baseUrl;
     }
     if (cardUrl.isEmpty()) {
-        cardUrl = QStringLiteral("unix:///run/user/%1/omarchy/mesh.sock").arg(static_cast<qulonglong>(::getuid()));
+        cardUrl = defaultMeshUnixUrl();
     }
 
-    QJsonArray a2aSkills = skills;
-    if (a2aSkills.isEmpty() && !capabilities.isEmpty()) {
+    QJsonArray a2aSkills;
+    if (!skills.isEmpty()) {
+        int idx = 0;
+        for (const QJsonValue &sv : skills) {
+            if (!sv.isObject()) {
+                continue;
+            }
+            const QString fallbackId = agentId.isEmpty()
+                ? QStringLiteral("skill-%1").arg(idx)
+                : QStringLiteral("%1:skill-%2").arg(agentId).arg(idx);
+            a2aSkills.append(normalizeA2aSkill(sv.toObject(), *this, fallbackId, name, description));
+            ++idx;
+        }
+    } else if (!capabilities.isEmpty()) {
         for (const QString &cap : capabilities) {
-            a2aSkills.append(QJsonObject{
+            const QJsonObject raw{
                 {QStringLiteral("id"), cap},
                 {QStringLiteral("name"), cap},
                 {QStringLiteral("description"), QStringLiteral("Capability: ") + cap},
-            });
+            };
+            a2aSkills.append(normalizeA2aSkill(raw, *this, cap, cap, QStringLiteral("Capability: ") + cap));
         }
     }
 
@@ -100,16 +201,15 @@ QJsonObject AcpAgentManifest::toUnsignedA2aCard(const QString &baseUrl) const {
         {QStringLiteral("schema"), QStringLiteral("a2a.agent-card/v1")},
         {QStringLiteral("name"), name},
         {QStringLiteral("description"), description.isEmpty() ? name : description},
-        {QStringLiteral("url"), cardUrl},
         {QStringLiteral("version"), version},
-        {QStringLiteral("protocolVersion"), QStringLiteral("0.3.0")},
+        {QStringLiteral("supportedInterfaces"), buildSupportedInterfaces(cardUrl)},
         {QStringLiteral("defaultInputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},
         {QStringLiteral("defaultOutputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},
         {QStringLiteral("capabilities"),
          QJsonObject{
              {QStringLiteral("streaming"), false},
              {QStringLiteral("pushNotifications"), false},
-             {QStringLiteral("stateTransitionHistory"), true},
+             {QStringLiteral("extendedAgentCard"), false},
          }},
         {QStringLiteral("skills"), a2aSkills},
         {QStringLiteral("omarchy_agent_id"), agentId},
@@ -385,6 +485,7 @@ QJsonObject AgentsDirProjection::projectCombinedWellKnownCard(
     const QString &keyId,
     qint64 issuedAtMs
 ) {
+    const QString effectiveUrl = serviceUrl.trimmed().isEmpty() ? defaultMeshUnixUrl() : serviceUrl.trimmed();
     const QVector<AcpAgentManifest> manifests = loadAgentsDir(agentsDir);
     QJsonArray skills;
     QJsonArray subAgents;
@@ -402,16 +503,25 @@ QJsonObject AgentsDirProjection::projectCombinedWellKnownCard(
             {QStringLiteral("auth_required"), m.authRequired},
         });
         if (!m.skills.isEmpty()) {
+            int idx = 0;
             for (const QJsonValue &sv : m.skills) {
-                skills.append(sv);
+                if (!sv.isObject()) {
+                    continue;
+                }
+                const QString fallbackId = QStringLiteral("%1:skill-%2").arg(m.agentId).arg(idx);
+                skills.append(normalizeA2aSkill(sv.toObject(), m, fallbackId, m.name, m.description));
+                ++idx;
             }
         } else {
             for (const QString &cap : m.capabilities) {
-                skills.append(QJsonObject{
-                    {QStringLiteral("id"), m.agentId + QLatin1Char(':') + cap},
+                const QString sid = m.agentId + QLatin1Char(':') + cap;
+                const QString desc = m.name + QStringLiteral(" — ") + cap;
+                const QJsonObject raw{
+                    {QStringLiteral("id"), sid},
                     {QStringLiteral("name"), cap},
-                    {QStringLiteral("description"), m.name + QStringLiteral(" — ") + cap},
-                });
+                    {QStringLiteral("description"), desc},
+                };
+                skills.append(normalizeA2aSkill(raw, m, sid, cap, desc));
             }
         }
     }
@@ -420,16 +530,15 @@ QJsonObject AgentsDirProjection::projectCombinedWellKnownCard(
         {QStringLiteral("schema"), QStringLiteral("a2a.agent-card/v1")},
         {QStringLiteral("name"), serviceName},
         {QStringLiteral("description"), QStringLiteral("Omarchy Local Mesh Agent Directory Projection")},
-        {QStringLiteral("url"), serviceUrl},
-        {QStringLiteral("version"), QStringLiteral("0.1.2")},
-        {QStringLiteral("protocolVersion"), QStringLiteral("0.3.0")},
+        {QStringLiteral("version"), QStringLiteral("0.2.0")},
+        {QStringLiteral("supportedInterfaces"), buildSupportedInterfaces(effectiveUrl)},
         {QStringLiteral("defaultInputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},
         {QStringLiteral("defaultOutputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},
         {QStringLiteral("capabilities"),
          QJsonObject{
              {QStringLiteral("streaming"), false},
              {QStringLiteral("pushNotifications"), false},
-             {QStringLiteral("stateTransitionHistory"), true},
+             {QStringLiteral("extendedAgentCard"), false},
          }},
         {QStringLiteral("skills"), skills},
         {QStringLiteral("omarchy_agents"), subAgents},

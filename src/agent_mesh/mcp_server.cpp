@@ -21,6 +21,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -33,6 +34,72 @@ constexpr int kMaxHttpBodyBytes = 2 * 1024 * 1024;
 constexpr int kMaxHttpHeaderBytes = 64 * 1024;
 constexpr int kMaxConcurrentMcpSockets = 32;
 constexpr int kSocketIdleTimeoutMs = 5000;
+constexpr qint64 kDefaultTaskTtlMs = 300000;
+constexpr qint64 kMinTaskTtlMs = 1000;
+constexpr qint64 kMaxTaskTtlMs = 86400000; // 24 hours
+
+QJsonObject buildCapabilitiesJson() {
+    return QJsonObject{
+        {QStringLiteral("tools"), QJsonObject{{QStringLiteral("listChanged"), false}}},
+        {QStringLiteral("resources"), QJsonObject{{QStringLiteral("listChanged"), false}}},
+        {QStringLiteral("elicitation"),
+         QJsonObject{
+             {QStringLiteral("form"), QJsonObject{}},
+             {QStringLiteral("url"), QJsonObject{}},
+         }},
+        {QStringLiteral("extensions"),
+         QJsonObject{
+             {QString::fromLatin1(kMcpExtensionTasks),
+              QJsonObject{
+                  {QStringLiteral("get"), true},
+                  {QStringLiteral("result"), true},
+                  {QStringLiteral("update"), true},
+                  {QStringLiteral("cancel"), true},
+                  {QStringLiteral("list"), true},
+                  {QStringLiteral("requests"),
+                   QJsonObject{{QStringLiteral("tools"), QJsonObject{{QStringLiteral("call"), QJsonObject{}}}}}},
+              }},
+         }},
+    };
+}
+
+QString canonicalRequestCancelKey(const QJsonValue &id) {
+    if (id.isString()) {
+        const QString s = id.toString();
+        return s.isEmpty() ? QString() : (QStringLiteral("req:s:") + s);
+    }
+    if (id.isDouble()) {
+        return QStringLiteral("req:n:") + QString::number(id.toInteger());
+    }
+    return {};
+}
+
+QJsonObject formatAsyncToolResult(const QJsonObject &rawResult, const QString &version, bool *isErrorOut = nullptr) {
+    const bool isErr = rawResult.value(QStringLiteral("isError")).toBool(false);
+    if (isErrorOut) {
+        *isErrorOut = isErr;
+    }
+    QJsonObject res;
+    if (rawResult.value(QStringLiteral("content")).isArray()) {
+        res = rawResult;
+        if (!res.contains(QStringLiteral("isError"))) {
+            res.insert(QStringLiteral("isError"), isErr);
+        }
+    } else {
+        res = QJsonObject{
+            {QStringLiteral("content"),
+             QJsonArray{QJsonObject{
+                 {QStringLiteral("type"), QStringLiteral("text")},
+                 {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(rawResult).toJson(QJsonDocument::Compact))},
+             }}},
+            {QStringLiteral("isError"), isErr},
+        };
+    }
+    if (version == QLatin1String(kMcpVersion2026) && !res.contains(QStringLiteral("resultType"))) {
+        res.insert(QStringLiteral("resultType"), QStringLiteral("complete"));
+    }
+    return res;
+}
 
 bool isLoopbackHttpUrl(const QUrl &u) {
     if (!u.isValid() || u.scheme().toLower() != QLatin1String("http")) {
@@ -174,10 +241,24 @@ void McpServer::registerTool(const McpToolSpec &spec, ToolHandler handler) {
         return;
     }
     if (auto it = toolIndexByName_.constFind(name); it != toolIndexByName_.constEnd()) {
-        tools_[*it] = RegisteredTool{spec, std::move(handler)};
+        tools_[*it] = RegisteredTool{spec, std::move(handler), {}};
     } else {
         toolIndexByName_.insert(name, static_cast<int>(tools_.size()));
-        tools_.append(RegisteredTool{spec, std::move(handler)});
+        tools_.append(RegisteredTool{spec, std::move(handler), {}});
+    }
+}
+
+void McpServer::registerAsyncTool(const McpToolDef &def, AsyncToolHandler handler) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const QString name = def.name.trimmed();
+    if (name.isEmpty()) {
+        return;
+    }
+    if (auto it = toolIndexByName_.constFind(name); it != toolIndexByName_.constEnd()) {
+        tools_[*it] = RegisteredTool{def, {}, std::move(handler)};
+    } else {
+        toolIndexByName_.insert(name, static_cast<int>(tools_.size()));
+        tools_.append(RegisteredTool{def, {}, std::move(handler)});
     }
 }
 
@@ -352,8 +433,8 @@ QString McpServer::detectProtocolVersion(const QJsonObject &request, const McpRe
     }
     const QJsonObject meta = request.value(QStringLiteral("params")).toObject().value(QStringLiteral("_meta")).toObject();
     const QString metaVer = meta.value(QString::fromLatin1(kMcpMetaProtocolVersion)).toString().trimmed();
-    if (metaVer == QLatin1String(kMcpVersion2026)) {
-        return QString::fromLatin1(kMcpVersion2026);
+    if (metaVer == QLatin1String(kMcpVersion2026) || metaVer == QLatin1String(kMcpVersion2025)) {
+        return metaVer;
     }
     if (!ctx.sessionId.trimmed().isEmpty()) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -362,11 +443,52 @@ QString McpServer::detectProtocolVersion(const QJsonObject &request, const McpRe
         }
         return QString::fromLatin1(kMcpVersion2025);
     }
-    // Stateless core 2026-07-28 by default when no legacy session is bound.
-    return QString::fromLatin1(kMcpVersion2026);
+    const QString transportDefault = ctx.transportDefaultProtocolVersion.trimmed();
+    if (transportDefault == QLatin1String(kMcpVersion2026) || transportDefault == QLatin1String(kMcpVersion2025)) {
+        return transportDefault;
+    }
+    // Fail closed to 2025-11-25 (requiring a stateful session) when headerless/sessionless
+    // calls carry neither a transportDefaultProtocolVersion nor a 2026-07-28 claim.
+    return QString::fromLatin1(kMcpVersion2025);
+}
+
+void McpServer::handleCancelledNotification(const QJsonObject &params) {
+    const QJsonValue reqId = params.contains(QStringLiteral("requestId"))
+        ? params.value(QStringLiteral("requestId"))
+        : params.value(QStringLiteral("id"));
+    const QString reqKey = canonicalRequestCancelKey(reqId);
+    if (!reqKey.isEmpty()) {
+        (void)cancellationRegistry_.cancel(reqKey);
+    }
+    const QString taskId = params.value(QStringLiteral("taskId")).toString().trimmed();
+    if (!taskId.isEmpty()) {
+        (void)cancellationRegistry_.cancel(QStringLiteral("task:") + taskId);
+    }
 }
 
 QJsonObject McpServer::handleJsonRpc(const QJsonObject &request, const McpRequestContext &ctx) {
+    QJsonObject syncResp;
+    handleJsonRpcAsync(
+        request,
+        ctx,
+        [&syncResp](const QJsonObject &resp) { syncResp = resp; },
+        {}
+    );
+    return syncResp;
+}
+
+void McpServer::handleJsonRpcAsync(
+    const QJsonObject &request,
+    const McpRequestContext &ctx,
+    std::function<void(const QJsonObject &resp)> respond,
+    std::function<void(const QString &method, const QJsonObject &params)> notify
+) {
+    auto finish = [&](const QJsonObject &resp) {
+        if (respond) {
+            respond(resp);
+        }
+    };
+
     const QJsonValue id = request.value(QStringLiteral("id"));
     const QString method = request.value(QStringLiteral("method")).toString().trimmed();
     const QJsonObject params = request.value(QStringLiteral("params")).toObject();
@@ -378,14 +500,23 @@ QJsonObject McpServer::handleJsonRpc(const QJsonObject &request, const McpReques
                 it->initializedNotificationSeen = true;
             }
         }
-        return {};
+        finish({});
+        return;
+    }
+
+    if (method == QLatin1String("notifications/cancelled")) {
+        handleCancelledNotification(params);
+        finish({});
+        return;
     }
 
     if (method == QLatin1String("initialize")) {
-        return handleInitialize(id, params, ctx);
+        finish(handleInitialize(id, params, ctx));
+        return;
     }
     if (method == QLatin1String("server/discover")) {
-        return handleDiscover(id, params, request, ctx);
+        finish(handleDiscover(id, params, request, ctx));
+        return;
     }
 
     McpRequestContext validatedCtx = ctx;
@@ -394,7 +525,8 @@ QJsonObject McpServer::handleJsonRpc(const QJsonObject &request, const McpReques
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = sessions_.constFind(trimmedSid);
         if (it == sessions_.constEnd()) {
-            return Core::makeJsonRpcError(id, -32001, QStringLiteral("unknown_mcp_session"));
+            finish(Core::makeJsonRpcError(id, -32001, QStringLiteral("unknown_mcp_session")));
+            return;
         }
         if (validatedCtx.callerId.trimmed().isEmpty()) {
             validatedCtx.callerId = it->callerId;
@@ -403,50 +535,65 @@ QJsonObject McpServer::handleJsonRpc(const QJsonObject &request, const McpReques
 
     const QString version = detectProtocolVersion(request, validatedCtx);
     if (version == QLatin1String(kMcpVersion2025) && trimmedSid.isEmpty()) {
-        return Core::makeJsonRpcError(id, -32001, QStringLiteral("mcp_session_required"));
+        finish(Core::makeJsonRpcError(id, -32001, QStringLiteral("mcp_session_required")));
+        return;
     }
 
     if (method == QLatin1String("tools/list")) {
-        return handleToolsList(id, version);
+        finish(handleToolsList(id, version));
+        return;
     }
     if (method == QLatin1String("tools/call")) {
-        return handleToolsCall(id, params, validatedCtx, version);
+        handleToolsCallAsync(id, params, validatedCtx, version, std::move(respond), std::move(notify));
+        return;
     }
     if (method == QLatin1String("resources/list")) {
-        return handleResourcesList(id, version);
+        finish(handleResourcesList(id, version));
+        return;
     }
     if (method == QLatin1String("resources/read")) {
-        return handleResourcesRead(id, params, validatedCtx);
+        finish(handleResourcesRead(id, params, validatedCtx));
+        return;
     }
     if (method == QLatin1String("tasks/get")) {
-        return handleTasksGet(id, params, validatedCtx);
+        finish(handleTasksGet(id, params, validatedCtx));
+        return;
     }
     if (method == QLatin1String("tasks/result")) {
-        return handleTasksResult(id, params, validatedCtx);
+        finish(handleTasksResult(id, params, validatedCtx));
+        return;
+    }
+    if (method == QLatin1String("tasks/update")) {
+        finish(handleTasksUpdate(id, params, validatedCtx, version));
+        return;
     }
     if (method == QLatin1String("tasks/cancel")) {
-        return handleTasksCancel(id, params, validatedCtx);
+        finish(handleTasksCancel(id, params, validatedCtx));
+        return;
     }
     if (method == QLatin1String("tasks/list")) {
-        return handleTasksList(id, validatedCtx);
+        finish(handleTasksList(id, validatedCtx));
+        return;
     }
     if (method == QLatin1String("elicitation/respond")) {
-        return handleElicitationRespond(id, params, validatedCtx);
+        finish(handleElicitationRespond(id, params, validatedCtx, version));
+        return;
     }
 
-    return Core::makeJsonRpcError(id, Core::kJsonRpcMethodNotFound, QStringLiteral("Method not found: ") + method);
+    finish(Core::makeJsonRpcError(id, Core::kJsonRpcMethodNotFound, QStringLiteral("Method not found: ") + method));
 }
 
 QJsonObject McpServer::handleInitialize(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx) {
     const QString requested = params.value(QStringLiteral("protocolVersion")).toString().trimmed();
     // Dual-negotiation:
-    // - Current hosts (`agy`, `claude`, `codex`) calling `initialize` get stateful 2025-11-25
-    //   unless explicitly requesting 2026-07-28 via Mcp-Protocol-Version / _meta.
+    // Honor params.protocolVersion == "2026-07-28" directly on stdio/AF_UNIX/HTTP without
+    // requiring redundant Mcp-Protocol-Version header or _meta claim; otherwise negotiate 2025-11-25.
     QString negotiated = QString::fromLatin1(kMcpVersion2025);
     if (requested == QLatin1String(kMcpVersion2026)
-        && (ctx.protocolVersion == QLatin1String(kMcpVersion2026)
-            || params.value(QStringLiteral("_meta")).toObject().value(QString::fromLatin1(kMcpMetaProtocolVersion)).toString()
-                   == QLatin1String(kMcpVersion2026))) {
+        || (requested.isEmpty()
+            && (ctx.protocolVersion.trimmed() == QLatin1String(kMcpVersion2026)
+                || params.value(QStringLiteral("_meta")).toObject().value(QString::fromLatin1(kMcpMetaProtocolVersion)).toString()
+                       == QLatin1String(kMcpVersion2026)))) {
         negotiated = QString::fromLatin1(kMcpVersion2026);
     }
 
@@ -462,21 +609,9 @@ QJsonObject McpServer::handleInitialize(const QJsonValue &id, const QJsonObject 
         sessions_.insert(sid, s);
     }
 
-    QJsonObject capabilities{
-        {QStringLiteral("tools"), QJsonObject{{QStringLiteral("listChanged"), false}}},
-        {QStringLiteral("resources"), QJsonObject{{QStringLiteral("listChanged"), false}}},
-        {QStringLiteral("elicitation"), QJsonObject{{QStringLiteral("form"), QJsonObject{}}, {QStringLiteral("url"), QJsonObject{}}}},
-        {QStringLiteral("tasks"),
-         QJsonObject{
-             {QStringLiteral("list"), QJsonObject{}},
-             {QStringLiteral("cancel"), QJsonObject{}},
-             {QStringLiteral("requests"), QJsonObject{{QStringLiteral("tools"), QJsonObject{{QStringLiteral("call"), QJsonObject{}}}}}},
-         }},
-    };
-
     QJsonObject res{
         {QStringLiteral("protocolVersion"), negotiated},
-        {QStringLiteral("capabilities"), capabilities},
+        {QStringLiteral("capabilities"), buildCapabilitiesJson()},
         {QStringLiteral("serverInfo"),
          QJsonObject{
              {QStringLiteral("name"), identity_.appId},
@@ -495,29 +630,14 @@ QJsonObject McpServer::handleDiscover(
     const QJsonObject &req,
     const McpRequestContext &ctx
 ) {
+    (void)params;
     (void)req;
-    const QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
-    const bool hasModernClaim = (ctx.protocolVersion == QLatin1String(kMcpVersion2026))
-        || (meta.value(QString::fromLatin1(kMcpMetaProtocolVersion)).toString() == QLatin1String(kMcpVersion2026));
-    if (!hasModernClaim) {
-        return Core::makeJsonRpcError(id, Core::kJsonRpcMethodNotFound, QStringLiteral("server/discover requires 2026-07-28 claim"));
-    }
+    (void)ctx;
 
     return Core::makeJsonRpcResult(id, QJsonObject{
         {QStringLiteral("resultType"), QStringLiteral("complete")},
         {QStringLiteral("supportedVersions"), QJsonArray{QString::fromLatin1(kMcpVersion2026), QString::fromLatin1(kMcpVersion2025)}},
-        {QStringLiteral("capabilities"),
-         QJsonObject{
-             {QStringLiteral("tools"), QJsonObject{{QStringLiteral("listChanged"), false}}},
-             {QStringLiteral("resources"), QJsonObject{{QStringLiteral("listChanged"), false}}},
-             {QStringLiteral("elicitation"), QJsonObject{{QStringLiteral("form"), QJsonObject{}}, {QStringLiteral("url"), QJsonObject{}}}},
-             {QStringLiteral("tasks"),
-              QJsonObject{
-                  {QStringLiteral("list"), QJsonObject{}},
-                  {QStringLiteral("cancel"), QJsonObject{}},
-                  {QStringLiteral("requests"), QJsonObject{{QStringLiteral("tools"), QJsonObject{{QStringLiteral("call"), QJsonObject{}}}}}},
-              }},
-         }},
+        {QStringLiteral("capabilities"), buildCapabilitiesJson()},
         {QStringLiteral("serverInfo"),
          QJsonObject{
              {QStringLiteral("name"), identity_.appId},
@@ -596,11 +716,17 @@ QString McpServer::createTaskRow(
     const QString &statusMessage,
     const QJsonObject &result,
     const QJsonObject &elicitation,
-    qint64 ttlMs
+    qint64 ttlMs,
+    const QString &explicitTaskId,
+    const QString &idempotencyKey,
+    const QString &parentTaskId,
+    const QString &groupId
 ) {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const qint64 boundedTtl = std::clamp(ttlMs > 0 ? ttlMs : qint64(300000), qint64(1000), qint64(3600000));
-    const QString tid = QStringLiteral("tsk_") + QString::fromLatin1(Crypto::randomBytes(12).toHex());
+    const qint64 boundedTtl = std::clamp(ttlMs > 0 ? ttlMs : kDefaultTaskTtlMs, kMinTaskTtlMs, kMaxTaskTtlMs);
+    const QString tid = explicitTaskId.trimmed().isEmpty()
+        ? (QStringLiteral("tsk_") + QString::fromLatin1(Crypto::randomBytes(12).toHex()))
+        : explicitTaskId.trimmed();
     const QString caller = normalizeCallerId(ctx);
 
     McpTaskRecord rec;
@@ -619,6 +745,9 @@ QString McpServer::createTaskRow(
     rec.createdAtMs = now;
     rec.updatedAtMs = now;
     rec.expiresAtMs = now + boundedTtl;
+    rec.idempotencyKey = idempotencyKey.trimmed();
+    rec.parentTaskId = parentTaskId.trimmed();
+    rec.groupId = groupId.trimmed();
 
     if (store_ && store_->isOpen()) {
         std::lock_guard<std::recursive_mutex> dbLock(store_->mutex());
@@ -629,8 +758,9 @@ QString McpServer::createTaskRow(
                 INSERT INTO mcp_tasks(
                     task_id, caller_id, caller_pid, method, tool_name, status, status_message,
                     request_json, result_json, elicitation_json, ttl_ms, poll_interval_ms,
+                    idempotency_key, parent_task_id, group_id,
                     hlc_wall_ms, hlc_logical, hlc_node_id, created_at_ms, updated_at_ms, expires_at_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18);
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21);
             )SQL");
             st.bindText(1, rec.taskId);
             st.bindText(2, rec.callerId);
@@ -644,12 +774,15 @@ QString McpServer::createTaskRow(
             st.bindText(10, QString::fromUtf8(QJsonDocument(rec.elicitation).toJson(QJsonDocument::Compact)));
             st.bindInt64(11, rec.ttlMs);
             st.bindInt(12, rec.pollIntervalMs);
-            st.bindInt64(13, hlc.wallMs);
-            st.bindInt64(14, hlc.logical);
-            st.bindText(15, hlc.nodeId);
-            st.bindInt64(16, rec.createdAtMs);
-            st.bindInt64(17, rec.updatedAtMs);
-            st.bindInt64(18, rec.expiresAtMs);
+            st.bindText(13, rec.idempotencyKey);
+            st.bindText(14, rec.parentTaskId);
+            st.bindText(15, rec.groupId);
+            st.bindInt64(16, hlc.wallMs);
+            st.bindInt64(17, hlc.logical);
+            st.bindText(18, hlc.nodeId);
+            st.bindInt64(19, rec.createdAtMs);
+            st.bindInt64(20, rec.updatedAtMs);
+            st.bindInt64(21, rec.expiresAtMs);
             st.execDone();
             tx.commit();
             return tid;
@@ -660,6 +793,133 @@ QString McpServer::createTaskRow(
     std::lock_guard<std::mutex> lock(mutex_);
     memoryTasks_.insert(tid, rec);
     return tid;
+}
+
+std::optional<McpTaskRecord> McpServer::findTaskByIdempotencyKeyForCaller(
+    const QString &callerId,
+    const QString &idempotencyKey
+) const {
+    const QString caller = callerId.trimmed();
+    const QString key = idempotencyKey.trimmed();
+    if (caller.isEmpty() || key.isEmpty()) {
+        return std::nullopt;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (store_ && store_->isOpen()) {
+        const auto row = store_->findTaskByIdempotencyKey(caller, key, now);
+        if (!row.has_value()) {
+            return std::nullopt;
+        }
+        McpTaskRecord rec;
+        rec.taskId = row->taskId;
+        rec.callerId = row->callerId;
+        rec.callerPid = row->callerPid;
+        rec.method = row->method;
+        rec.toolName = row->toolName;
+        rec.status = row->status;
+        rec.statusMessage = row->statusMessage;
+        rec.request = row->request;
+        rec.result = row->result;
+        rec.elicitation = row->elicitation;
+        rec.ttlMs = row->ttlMs;
+        rec.pollIntervalMs = row->pollIntervalMs;
+        rec.createdAtMs = row->createdAtMs;
+        rec.updatedAtMs = row->updatedAtMs;
+        rec.expiresAtMs = row->expiresAtMs;
+        rec.idempotencyKey = row->idempotencyKey;
+        rec.parentTaskId = row->parentTaskId;
+        rec.groupId = row->groupId;
+        return rec;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto &rec : memoryTasks_) {
+        if (rec.callerId == caller && rec.idempotencyKey == key && (rec.expiresAtMs <= 0 || now < rec.expiresAtMs)) {
+            return rec;
+        }
+    }
+    return std::nullopt;
+}
+
+bool McpServer::updateTaskState(
+    const QString &taskId,
+    const QString &callerId,
+    const QString &nextStatus,
+    const QString &statusMessage,
+    const QJsonObject &resultPayload,
+    bool updateResult,
+    const QJsonObject &elicitationPayload,
+    bool updateElicitation,
+    QString *errorOut
+) {
+    const QString tid = taskId.trimmed();
+    const QString caller = callerId.trimmed();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    if (store_ && store_->isOpen()) {
+        std::lock_guard<std::recursive_mutex> dbLock(store_->mutex());
+        try {
+            SqliteTransaction tx(store_->rawDb());
+            const HlcTimestamp hlc = store_->tickHlc();
+            SqliteStatement st(store_->rawDb(), R"SQL(
+                UPDATE mcp_tasks
+                SET status = ?3,
+                    status_message = ?4,
+                    result_json = CASE WHEN ?5 != 0 THEN ?6 ELSE result_json END,
+                    elicitation_json = CASE WHEN ?7 != 0 THEN ?8 ELSE elicitation_json END,
+                    updated_at_ms = ?9,
+                    hlc_wall_ms = ?10,
+                    hlc_logical = ?11,
+                    hlc_node_id = ?12
+                WHERE task_id = ?1
+                  AND caller_id = ?2
+                  AND status IN ('working', 'input_required')
+                  AND (expires_at_ms <= 0 OR expires_at_ms > ?9);
+            )SQL");
+            st.bindText(1, tid);
+            st.bindText(2, caller);
+            st.bindText(3, nextStatus);
+            st.bindText(4, statusMessage);
+            st.bindInt(5, updateResult ? 1 : 0);
+            st.bindText(6, QString::fromUtf8(QJsonDocument(resultPayload).toJson(QJsonDocument::Compact)));
+            st.bindInt(7, updateElicitation ? 1 : 0);
+            st.bindText(8, QString::fromUtf8(QJsonDocument(elicitationPayload).toJson(QJsonDocument::Compact)));
+            st.bindInt64(9, now);
+            st.bindInt64(10, hlc.wallMs);
+            st.bindInt64(11, hlc.logical);
+            st.bindText(12, hlc.nodeId);
+            st.execDone();
+            const int changed = store_->changes();
+            tx.commit();
+            if (changed == 0 && errorOut) {
+                *errorOut = QStringLiteral("task_not_found_or_terminal");
+            }
+            return changed > 0;
+        } catch (const std::exception &ex) {
+            if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+            return false;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = memoryTasks_.find(tid);
+    if (it == memoryTasks_.end()
+        || it->callerId != caller
+        || (it->status != QLatin1String("working") && it->status != QLatin1String("input_required"))
+        || (it->expiresAtMs > 0 && now >= it->expiresAtMs)) {
+        if (errorOut) *errorOut = QStringLiteral("task_not_found_or_terminal");
+        return false;
+    }
+    it->status = nextStatus;
+    it->statusMessage = statusMessage;
+    if (updateResult) {
+        it->result = resultPayload;
+    }
+    if (updateElicitation) {
+        it->elicitation = elicitationPayload;
+    }
+    it->updatedAtMs = now;
+    return true;
 }
 
 bool McpServer::completeTask(
@@ -678,7 +938,7 @@ bool McpServer::completeTask(
             const HlcTimestamp hlc = store_->tickHlc();
             SqliteStatement st(store_->rawDb(), R"SQL(
                 UPDATE mcp_tasks
-                SET status = ?2, result_json = ?3, updated_at_ms = ?4,
+                SET status = ?2, result_json = ?3, elicitation_json = '{}', updated_at_ms = ?4,
                     hlc_wall_ms = ?5, hlc_logical = ?6, hlc_node_id = ?7
                 WHERE task_id = ?1
                   AND status IN ('working', 'input_required')
@@ -714,6 +974,7 @@ bool McpServer::completeTask(
     }
     it->status = nextStatus;
     it->result = resultPayload;
+    it->elicitation = QJsonObject{};
     it->updatedAtMs = now;
     return true;
 }
@@ -833,15 +1094,83 @@ QVector<McpTaskRecord> McpServer::listTasksForCaller(const QString &callerId, in
     return out;
 }
 
+void McpServer::persistPendingElicitation(const McpElicitationSpec &spec, const QString &callerId) {
+    if (store_ && store_->isOpen()) {
+        PendingElicitationRow row;
+        row.elicitationId = spec.elicitationId;
+        row.taskId = spec.taskId;
+        row.callerId = callerId;
+        row.mode = spec.mode;
+        row.message = spec.message;
+        row.requestedSchema = spec.requestedSchema;
+        row.url = spec.url;
+        row.status = QStringLiteral("pending");
+        row.createdAtMs = QDateTime::currentMSecsSinceEpoch();
+        row.updatedAtMs = row.createdAtMs;
+        row.expiresAtMs = spec.expiresAtMs;
+        (void)store_->upsertPendingElicitation(row);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    pendingElicitations_.insert(spec.elicitationId, spec);
+    elicitationOwners_.insert(spec.elicitationId, callerId);
+}
+
 bool McpServer::consumePendingElicitation(
     const QString &elicitationId,
     const QString &callerId,
     const McpInputResponse &resp,
-    QString *errorOut
+    QString *errorOut,
+    QString *linkedTaskIdOut
 ) {
-    (void)resp;
-    std::lock_guard<std::mutex> lock(mutex_);
     const QString eid = elicitationId.trimmed();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    auto mapActionToStatus = [](const QString &action) -> QString {
+        if (action == QLatin1String("accept")) return QStringLiteral("accepted");
+        if (action == QLatin1String("decline")) return QStringLiteral("declined");
+        return QStringLiteral("cancelled");
+    };
+
+    if (store_ && store_->isOpen()) {
+        const auto row = store_->getPendingElicitation(eid);
+        if (row.has_value()) {
+            if (row->status != QLatin1String("pending")) {
+                if (errorOut) *errorOut = QStringLiteral("elicitation_already_consumed");
+                return false;
+            }
+            if (row->callerId != callerId) {
+                if (errorOut) *errorOut = QStringLiteral("elicitation_not_found");
+                return false;
+            }
+            if (row->expiresAtMs > 0 && now >= row->expiresAtMs) {
+                (void)store_->resolvePendingElicitation(eid, QStringLiteral("expired"));
+                std::lock_guard<std::mutex> lock(mutex_);
+                pendingElicitations_.remove(eid);
+                elicitationOwners_.remove(eid);
+                consumedElicitations_.insert(eid);
+                if (errorOut) *errorOut = QStringLiteral("elicitation_expired");
+                return false;
+            }
+            const QJsonObject respDoc{
+                {QStringLiteral("action"), resp.action},
+                {QStringLiteral("content"), resp.content},
+            };
+            if (!store_->resolvePendingElicitation(eid, mapActionToStatus(resp.action), respDoc, errorOut)) {
+                return false;
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                pendingElicitations_.remove(eid);
+                elicitationOwners_.remove(eid);
+                consumedElicitations_.insert(eid);
+            }
+            if (linkedTaskIdOut) {
+                *linkedTaskIdOut = row->taskId;
+            }
+            return true;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
     if (consumedElicitations_.contains(eid)) {
         if (errorOut) *errorOut = QStringLiteral("elicitation_already_consumed");
         return false;
@@ -855,7 +1184,7 @@ bool McpServer::consumePendingElicitation(
         return false;
     }
     const McpElicitationSpec spec = pendingElicitations_.value(eid);
-    if (spec.expiresAtMs > 0 && QDateTime::currentMSecsSinceEpoch() >= spec.expiresAtMs) {
+    if (spec.expiresAtMs > 0 && now >= spec.expiresAtMs) {
         pendingElicitations_.remove(eid);
         elicitationOwners_.remove(eid);
         consumedElicitations_.insert(eid);
@@ -865,7 +1194,149 @@ bool McpServer::consumePendingElicitation(
     pendingElicitations_.remove(eid);
     elicitationOwners_.remove(eid);
     consumedElicitations_.insert(eid);
+    if (linkedTaskIdOut) {
+        *linkedTaskIdOut = spec.taskId;
+    }
     return true;
+}
+
+void McpServer::advanceTaskAfterElicitation(
+    const QString &taskId,
+    const QString &callerId,
+    const QHash<QString, McpInputResponse> &responses,
+    const McpRequestContext &ctx,
+    const QString &version
+) {
+    const QString tid = taskId.trimmed();
+    if (tid.isEmpty()) {
+        return;
+    }
+    const auto rec = getTaskForCaller(tid, callerId);
+    if (!rec.has_value()) {
+        return;
+    }
+    if (rec->status == QLatin1String("completed")
+        || rec->status == QLatin1String("failed")
+        || rec->status == QLatin1String("cancelled")) {
+        return;
+    }
+
+    bool declinedOrCancelled = false;
+    for (auto it = responses.constBegin(); it != responses.constEnd(); ++it) {
+        if (it.value().action == QLatin1String("decline") || it.value().action == QLatin1String("cancel")) {
+            declinedOrCancelled = true;
+            break;
+        }
+    }
+
+    if (declinedOrCancelled) {
+        (void)updateTaskState(
+            tid,
+            callerId,
+            QStringLiteral("cancelled"),
+            QStringLiteral("Cancelled via elicitation response"),
+            QJsonObject{},
+            /*updateResult=*/false,
+            QJsonObject{},
+            /*updateElicitation=*/true
+        );
+        (void)cancellationRegistry_.cancel(QStringLiteral("task:") + tid);
+        return;
+    }
+
+    // All responses accepted: clear stale pending-elicitations and advance to working.
+    (void)updateTaskState(
+        tid,
+        callerId,
+        QStringLiteral("working"),
+        QStringLiteral("Elicitation accepted"),
+        QJsonObject{},
+        /*updateResult=*/false,
+        QJsonObject{},
+        /*updateElicitation=*/true
+    );
+
+    // If the task's tool has a registered handler, resume it with the accepted inputResponses.
+    RegisteredTool tool;
+    bool hasTool = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto it = toolIndexByName_.constFind(rec->toolName); it != toolIndexByName_.constEnd()) {
+            tool = tools_.at(*it);
+            hasTool = true;
+        }
+    }
+    if (!hasTool) {
+        return;
+    }
+
+    McpRequestContext resumeCtx = ctx;
+    resumeCtx.callerId = callerId;
+    resumeCtx.inputResponses = responses;
+    const QJsonObject args = rec->request.value(QStringLiteral("arguments")).toObject();
+
+    if (tool.handler) {
+        const McpToolOutcome outcome = tool.handler(rec->toolName, args, resumeCtx);
+        if (outcome.kind == McpToolOutcome::Kind::Completed || outcome.kind == McpToolOutcome::Kind::Error) {
+            const bool isErr = outcome.isError || outcome.kind == McpToolOutcome::Kind::Error;
+            QJsonObject finalRes{
+                {QStringLiteral("content"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("type"), QStringLiteral("text")},
+                     {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(outcome.payload).toJson(QJsonDocument::Compact))},
+                 }}},
+                {QStringLiteral("isError"), isErr},
+            };
+            if (version == QLatin1String(kMcpVersion2026)) {
+                finalRes.insert(QStringLiteral("resultType"), QStringLiteral("complete"));
+            }
+            (void)updateTaskState(
+                tid,
+                callerId,
+                isErr ? QStringLiteral("failed") : QStringLiteral("completed"),
+                outcome.statusMessage.isEmpty() ? QStringLiteral("Task completed") : outcome.statusMessage,
+                finalRes,
+                /*updateResult=*/true,
+                QJsonObject{},
+                /*updateElicitation=*/true
+            );
+        } else if (outcome.kind == McpToolOutcome::Kind::InputRequired) {
+            McpElicitationSpec nextEl = outcome.elicitation;
+            nextEl.taskId = tid;
+            if (nextEl.expiresAtMs <= 0) {
+                nextEl.expiresAtMs = QDateTime::currentMSecsSinceEpoch() + 300000;
+            }
+            persistPendingElicitation(nextEl, callerId);
+            (void)updateTaskState(
+                tid,
+                callerId,
+                QStringLiteral("input_required"),
+                nextEl.message,
+                QJsonObject{},
+                /*updateResult=*/false,
+                nextEl.toJson(),
+                /*updateElicitation=*/true
+            );
+        }
+    } else if (tool.asyncHandler) {
+        const QString taskCancelKey = QStringLiteral("task:") + tid;
+        const std::stop_token tok = cancellationRegistry_.registerToken(taskCancelKey);
+        auto completed = std::make_shared<std::atomic<bool>>(false);
+        tool.asyncHandler(
+            args,
+            resumeCtx,
+            tok,
+            [this, tid, taskCancelKey, version, completed](const QJsonObject &rawResult) {
+                if (completed->exchange(true)) {
+                    return;
+                }
+                cancellationRegistry_.unregister(taskCancelKey);
+                bool isErr = false;
+                const QJsonObject finalRes = formatAsyncToolResult(rawResult, version, &isErr);
+                (void)completeTask(tid, finalRes, isErr);
+            }
+        );
+    }
 }
 
 QJsonObject McpServer::handleToolsCall(
@@ -874,6 +1345,32 @@ QJsonObject McpServer::handleToolsCall(
     const McpRequestContext &ctx,
     const QString &version
 ) {
+    QJsonObject syncResp;
+    handleToolsCallAsync(
+        id,
+        params,
+        ctx,
+        version,
+        [&syncResp](const QJsonObject &resp) { syncResp = resp; },
+        {}
+    );
+    return syncResp;
+}
+
+void McpServer::handleToolsCallAsync(
+    const QJsonValue &id,
+    const QJsonObject &params,
+    const McpRequestContext &ctx,
+    const QString &version,
+    std::function<void(const QJsonObject &resp)> respond,
+    std::function<void(const QString &method, const QJsonObject &params)> notify
+) {
+    auto finish = [&](const QJsonObject &resp) {
+        if (respond) {
+            respond(resp);
+        }
+    };
+
     const QString toolName = params.value(QStringLiteral("name")).toString().trimmed();
     const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
 
@@ -882,15 +1379,34 @@ QJsonObject McpServer::handleToolsCall(
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = toolIndexByName_.constFind(toolName);
         if (it == toolIndexByName_.constEnd()) {
-            return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("Unknown tool: ") + toolName);
+            finish(Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("Unknown tool: ") + toolName));
+            return;
         }
         tool = tools_.at(*it);
     }
 
-    // Build enriched request context with MRTR inputResponses from params or _meta
+    // Build enriched request context with MRTR inputResponses + progress callback from params/_meta
     McpRequestContext enrichedCtx = ctx;
     enrichedCtx.callerId = normalizeCallerId(ctx);
     const QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
+
+    const QJsonValue progressToken = meta.value(QStringLiteral("progressToken"));
+    if (notify && !progressToken.isUndefined() && !progressToken.isNull()) {
+        enrichedCtx.reportProgress = [notify, progressToken](double progress, double total, const QString &message) {
+            QJsonObject progressParams{
+                {QStringLiteral("progressToken"), progressToken},
+                {QStringLiteral("progress"), progress},
+            };
+            if (total > 0.0) {
+                progressParams.insert(QStringLiteral("total"), total);
+            }
+            if (!message.isEmpty()) {
+                progressParams.insert(QStringLiteral("message"), message);
+            }
+            notify(QStringLiteral("notifications/progress"), progressParams);
+        };
+    }
+
     const QJsonValue inputRespVal = meta.contains(QString::fromLatin1(kMcpMetaInputResponses))
         ? meta.value(QString::fromLatin1(kMcpMetaInputResponses))
         : params.value(QStringLiteral("inputResponses"));
@@ -902,7 +1418,8 @@ QJsonObject McpServer::handleToolsCall(
             if (parsed.has_value()) {
                 QString consumeErr;
                 if (!consumePendingElicitation(parsed->elicitationId, enrichedCtx.callerId, *parsed, &consumeErr)) {
-                    return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, consumeErr);
+                    finish(Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, consumeErr));
+                    return;
                 }
                 enrichedCtx.inputResponses.insert(parsed->elicitationId, *parsed);
             }
@@ -913,19 +1430,30 @@ QJsonObject McpServer::handleToolsCall(
             if (parsed.has_value()) {
                 QString consumeErr;
                 if (!consumePendingElicitation(parsed->elicitationId, enrichedCtx.callerId, *parsed, &consumeErr)) {
-                    return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, consumeErr);
+                    finish(Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, consumeErr));
+                    return;
                 }
                 enrichedCtx.inputResponses.insert(parsed->elicitationId, *parsed);
             }
         }
     }
 
-    // Enforce ActionGate non-spoofable ExceptionGate tiering (fail closed if actionGate_ is absent!)
-    if (tool.spec.gateTier == GateTier::ExceptionGate) {
+    // Enforce ActionGate non-spoofable ExceptionGate tiering (fail closed if actionGate_ is absent!),
+    // including automatic TaintLatch escalation for any non-read-only tool.
+    GateTier effectiveGateTier = tool.spec.gateTier;
+    const bool taintEscalated = enrichedCtx.taintLatch
+        && enrichedCtx.taintLatch->forcesExceptionGateForMutation()
+        && !tool.spec.readOnlyHint;
+    if (taintEscalated) {
+        effectiveGateTier = GateTier::ExceptionGate;
+    }
+
+    if (effectiveGateTier == GateTier::ExceptionGate) {
         if (!actionGate_) {
             const QJsonObject payload{
                 {QStringLiteral("ok"), false},
                 {QStringLiteral("error"), QStringLiteral("exception_gate_unavailable")},
+                {QStringLiteral("taint_escalated"), taintEscalated},
                 {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
             };
             QJsonObject res{
@@ -939,7 +1467,8 @@ QJsonObject McpServer::handleToolsCall(
             if (version == QLatin1String(kMcpVersion2026)) {
                 res.insert(QStringLiteral("resultType"), QStringLiteral("complete"));
             }
-            return Core::makeJsonRpcResult(id, res);
+            finish(Core::makeJsonRpcResult(id, res));
+            return;
         }
         const GateVerdict spoofCheck = actionGate_->checkMcpToolCallSpoofGuard(
             GateTier::ExceptionGate,
@@ -954,13 +1483,16 @@ QJsonObject McpServer::handleToolsCall(
                 tool.spec.destructiveHint ? QStringLiteral("destructive") : QStringLiteral("egress"),
                 QStringLiteral("personal"),
                 QStringLiteral("mcp.tool:") + toolName,
-                QStringLiteral("Trusted UI approval required for tool ") + toolName,
+                taintEscalated
+                    ? (QStringLiteral("Tainted context requires trusted UI approval for tool ") + toolName)
+                    : (QStringLiteral("Trusted UI approval required for tool ") + toolName),
                 args,
             });
             const QJsonObject payload{
                 {QStringLiteral("ok"), false},
                 {QStringLiteral("error"), QStringLiteral("exception_gate_required")},
                 {QStringLiteral("challenge_id"), ch.challengeId},
+                {QStringLiteral("taint_escalated"), taintEscalated},
                 {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
             };
             QJsonObject res{
@@ -974,8 +1506,100 @@ QJsonObject McpServer::handleToolsCall(
             if (version == QLatin1String(kMcpVersion2026)) {
                 res.insert(QStringLiteral("resultType"), QStringLiteral("complete"));
             }
-            return Core::makeJsonRpcResult(id, res);
+            finish(Core::makeJsonRpcResult(id, res));
+            return;
         }
+    }
+
+    const QString idempotencyKey = meta.value(QString::fromLatin1(kMcpMetaIdempotencyKey)).toString().trimmed();
+    const QString parentTaskId = meta.value(QStringLiteral("io.modelcontextprotocol/parentTaskId")).toString().trimmed();
+    const QString groupId = meta.value(QStringLiteral("io.modelcontextprotocol/groupId")).toString().trimmed();
+
+    // Optional idempotencyKey deduplication for task-backed tool calls
+    if (!idempotencyKey.isEmpty() && params.contains(QStringLiteral("task"))) {
+        if (const auto existing = findTaskByIdempotencyKeyForCaller(enrichedCtx.callerId, idempotencyKey); existing.has_value()) {
+            QJsonObject res{
+                {QStringLiteral("task"), existing->toTaskStatusJson()},
+            };
+            if (version == QLatin1String(kMcpVersion2026)) {
+                res.insert(QStringLiteral("resultType"), QStringLiteral("task"));
+            }
+            finish(Core::makeJsonRpcResult(id, res));
+            return;
+        }
+    }
+
+    // Async tool handler path
+    if (tool.asyncHandler) {
+        if (params.contains(QStringLiteral("task"))) {
+            const qint64 ttl = params.value(QStringLiteral("task")).toObject().value(QStringLiteral("ttl")).toInteger(kDefaultTaskTtlMs);
+            const QString taskId = createTaskRow(
+                enrichedCtx,
+                QStringLiteral("tools/call"),
+                toolName,
+                params,
+                QStringLiteral("working"),
+                QStringLiteral("Async task started"),
+                QJsonObject{},
+                QJsonObject{},
+                ttl,
+                {},
+                idempotencyKey,
+                parentTaskId,
+                groupId
+            );
+            const QString taskCancelKey = QStringLiteral("task:") + taskId;
+            const std::stop_token tok = cancellationRegistry_.registerToken(taskCancelKey);
+            const auto rec = getTaskForCaller(taskId, enrichedCtx.callerId);
+            QJsonObject res{
+                {QStringLiteral("task"), rec.has_value() ? rec->toTaskStatusJson() : QJsonObject{{QStringLiteral("taskId"), taskId}, {QStringLiteral("status"), QStringLiteral("working")}}},
+            };
+            if (version == QLatin1String(kMcpVersion2026)) {
+                res.insert(QStringLiteral("resultType"), QStringLiteral("task"));
+            }
+            finish(Core::makeJsonRpcResult(id, res));
+
+            auto completed = std::make_shared<std::atomic<bool>>(false);
+            tool.asyncHandler(
+                args,
+                enrichedCtx,
+                tok,
+                [this, taskId, taskCancelKey, version, completed](const QJsonObject &rawResult) {
+                    if (completed->exchange(true)) {
+                        return;
+                    }
+                    cancellationRegistry_.unregister(taskCancelKey);
+                    bool isErr = false;
+                    const QJsonObject finalRes = formatAsyncToolResult(rawResult, version, &isErr);
+                    (void)completeTask(taskId, finalRes, isErr);
+                }
+            );
+            return;
+        }
+
+        const QString reqKey = canonicalRequestCancelKey(id);
+        const QString cancelKey = reqKey.isEmpty()
+            ? (QStringLiteral("req:anon:") + QString::fromLatin1(Crypto::randomBytes(8).toHex()))
+            : reqKey;
+        const std::stop_token tok = cancellationRegistry_.registerToken(cancelKey);
+        auto completed = std::make_shared<std::atomic<bool>>(false);
+        tool.asyncHandler(
+            args,
+            enrichedCtx,
+            tok,
+            [this, id, cancelKey, version, respond = std::move(respond), completed](const QJsonObject &rawResult) {
+                if (completed->exchange(true)) {
+                    return;
+                }
+                cancellationRegistry_.unregister(cancelKey);
+                if (!respond) {
+                    return;
+                }
+                const QJsonObject formatted = formatAsyncToolResult(rawResult, version);
+                respond(Core::makeJsonRpcResult(id, formatted));
+            }
+        );
+        return;
     }
 
     const McpToolOutcome outcome = tool.handler
@@ -987,30 +1611,34 @@ QJsonObject McpServer::handleToolsCall(
         if (el.mode == QLatin1String("form")) {
             QString reason;
             if (!isSafeFormSchema(el.requestedSchema, &reason)) {
-                return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, reason);
+                finish(Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, reason));
+                return;
             }
         } else if (el.mode == QLatin1String("url")) {
             if (!isSafeElicitationUrl(el.url)) {
-                return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("Unsafe URL elicitation target"));
+                finish(Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("Unsafe URL elicitation target")));
+                return;
             }
         } else {
-            return Core::makeJsonRpcError(id, Core::kJsonRpcInternalError, QStringLiteral("Unsupported elicitation mode"));
+            finish(Core::makeJsonRpcError(id, Core::kJsonRpcInternalError, QStringLiteral("Unsupported elicitation mode")));
+            return;
         }
 
         if (el.expiresAtMs <= 0) {
             el.expiresAtMs = QDateTime::currentMSecsSinceEpoch() + 300000;
         }
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            pendingElicitations_.insert(el.elicitationId, el);
-            elicitationOwners_.insert(el.elicitationId, enrichedCtx.callerId);
-        }
 
-        const QJsonObject elJson = el.toJson();
         QString taskId;
         if (params.contains(QStringLiteral("task"))) {
-            const qint64 ttl = params.value(QStringLiteral("task")).toObject().value(QStringLiteral("ttl")).toInteger(300000);
-            taskId = createTaskRow(
+            taskId = QStringLiteral("tsk_") + QString::fromLatin1(Crypto::randomBytes(12).toHex());
+            el.taskId = taskId;
+        }
+        persistPendingElicitation(el, enrichedCtx.callerId);
+
+        const QJsonObject elJson = el.toJson();
+        if (!taskId.isEmpty()) {
+            const qint64 ttl = params.value(QStringLiteral("task")).toObject().value(QStringLiteral("ttl")).toInteger(kDefaultTaskTtlMs);
+            (void)createTaskRow(
                 enrichedCtx,
                 QStringLiteral("tools/call"),
                 toolName,
@@ -1019,7 +1647,11 @@ QJsonObject McpServer::handleToolsCall(
                 el.message,
                 QJsonObject{},
                 elJson,
-                ttl
+                ttl,
+                taskId,
+                idempotencyKey,
+                parentTaskId,
+                groupId
             );
         }
 
@@ -1046,11 +1678,12 @@ QJsonObject McpServer::handleToolsCall(
         if (!taskId.isEmpty()) {
             res.insert(QStringLiteral("task"), QJsonObject{{QStringLiteral("taskId"), taskId}, {QStringLiteral("status"), QStringLiteral("input_required")}});
         }
-        return Core::makeJsonRpcResult(id, res);
+        finish(Core::makeJsonRpcResult(id, res));
+        return;
     }
 
     if (outcome.kind == McpToolOutcome::Kind::AsyncTaskStarted || params.contains(QStringLiteral("task"))) {
-        const qint64 ttl = params.value(QStringLiteral("task")).toObject().value(QStringLiteral("ttl")).toInteger(300000);
+        const qint64 ttl = params.value(QStringLiteral("task")).toObject().value(QStringLiteral("ttl")).toInteger(kDefaultTaskTtlMs);
         const bool alreadyDone = (outcome.kind == McpToolOutcome::Kind::Completed);
         const QJsonObject finalRes{
             {QStringLiteral("content"),
@@ -1069,7 +1702,11 @@ QJsonObject McpServer::handleToolsCall(
             outcome.statusMessage.isEmpty() ? QStringLiteral("Task accepted") : outcome.statusMessage,
             alreadyDone ? finalRes : QJsonObject{},
             QJsonObject{},
-            ttl
+            ttl,
+            {},
+            idempotencyKey,
+            parentTaskId,
+            groupId
         );
         const auto rec = getTaskForCaller(taskId, enrichedCtx.callerId);
         QJsonObject res{
@@ -1078,7 +1715,8 @@ QJsonObject McpServer::handleToolsCall(
         if (version == QLatin1String(kMcpVersion2026)) {
             res.insert(QStringLiteral("resultType"), QStringLiteral("task"));
         }
-        return Core::makeJsonRpcResult(id, res);
+        finish(Core::makeJsonRpcResult(id, res));
+        return;
     }
 
     QJsonObject res{
@@ -1092,7 +1730,7 @@ QJsonObject McpServer::handleToolsCall(
     if (version == QLatin1String(kMcpVersion2026)) {
         res.insert(QStringLiteral("resultType"), QStringLiteral("complete"));
     }
-    return Core::makeJsonRpcResult(id, res);
+    finish(Core::makeJsonRpcResult(id, res));
 }
 
 QJsonObject McpServer::handleTasksGet(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx) {
@@ -1126,6 +1764,84 @@ QJsonObject McpServer::handleTasksResult(const QJsonValue &id, const QJsonObject
     return Core::makeJsonRpcResult(id, rec->result);
 }
 
+QJsonObject McpServer::handleTasksUpdate(
+    const QJsonValue &id,
+    const QJsonObject &params,
+    const McpRequestContext &ctx,
+    const QString &version
+) {
+    const QString tid = params.value(QStringLiteral("taskId")).toString().trimmed();
+    const QString caller = normalizeCallerId(ctx);
+    const auto rec = getTaskForCaller(tid, caller);
+    if (!rec.has_value()) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("task_not_found"));
+    }
+    if (rec->status == QLatin1String("completed")
+        || rec->status == QLatin1String("failed")
+        || rec->status == QLatin1String("cancelled")) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("task_already_terminal"));
+    }
+
+    QVector<McpInputResponse> parsedResponses;
+    const QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
+    const QJsonValue inputRespVal = params.contains(QStringLiteral("inputResponses"))
+        ? params.value(QStringLiteral("inputResponses"))
+        : meta.value(QString::fromLatin1(kMcpMetaInputResponses));
+
+    if (inputRespVal.isObject()) {
+        const QJsonObject obj = inputRespVal.toObject();
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            const auto parsed = McpInputResponse::fromJson(it.value().toObject(), it.key());
+            if (!parsed.has_value()) {
+                return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid_input_response"));
+            }
+            parsedResponses.append(*parsed);
+        }
+    } else if (inputRespVal.isArray()) {
+        for (const QJsonValue &v : inputRespVal.toArray()) {
+            const auto parsed = McpInputResponse::fromJson(v.toObject());
+            if (!parsed.has_value()) {
+                return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid_input_response"));
+            }
+            parsedResponses.append(*parsed);
+        }
+    } else if (params.contains(QStringLiteral("action"))) {
+        const QString fallbackEid = rec->elicitation.value(QStringLiteral("elicitationId")).toString().trimmed();
+        const auto parsed = McpInputResponse::fromJson(params, fallbackEid);
+        if (!parsed.has_value()) {
+            return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid_input_response"));
+        }
+        parsedResponses.append(*parsed);
+    }
+
+    if (parsedResponses.isEmpty()) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("input_responses_required"));
+    }
+
+    QHash<QString, McpInputResponse> consumedMap;
+    for (const McpInputResponse &r : parsedResponses) {
+        QString err;
+        QString linkedTid;
+        if (!consumePendingElicitation(r.elicitationId, caller, r, &err, &linkedTid)) {
+            return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, err);
+        }
+        if (!linkedTid.isEmpty() && linkedTid != tid) {
+            return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("elicitation_task_mismatch"));
+        }
+        consumedMap.insert(r.elicitationId, r);
+    }
+
+    advanceTaskAfterElicitation(tid, caller, consumedMap, ctx, version);
+
+    const auto updated = getTaskForCaller(tid, caller);
+    return Core::makeJsonRpcResult(
+        id,
+        updated.has_value()
+            ? updated->toTaskStatusJson()
+            : QJsonObject{{QStringLiteral("taskId"), tid}, {QStringLiteral("status"), QStringLiteral("working")}}
+    );
+}
+
 QJsonObject McpServer::handleTasksCancel(const QJsonValue &id, const QJsonObject &params, const McpRequestContext &ctx) {
     const QString tid = params.value(QStringLiteral("taskId")).toString().trimmed();
     const QString caller = normalizeCallerId(ctx);
@@ -1137,6 +1853,8 @@ QJsonObject McpServer::handleTasksCancel(const QJsonValue &id, const QJsonObject
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("task_already_terminal"));
     }
 
+    (void)cancellationRegistry_.cancel(QStringLiteral("task:") + tid);
+
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (store_ && store_->isOpen()) {
         std::lock_guard<std::recursive_mutex> dbLock(store_->mutex());
@@ -1146,6 +1864,7 @@ QJsonObject McpServer::handleTasksCancel(const QJsonValue &id, const QJsonObject
             SqliteStatement st(store_->rawDb(), R"SQL(
                 UPDATE mcp_tasks
                 SET status = 'cancelled', status_message = 'Cancelled by caller',
+                    elicitation_json = '{}',
                     updated_at_ms = ?3, hlc_wall_ms = ?4, hlc_logical = ?5, hlc_node_id = ?6
                 WHERE task_id = ?1 AND caller_id = ?2;
             )SQL");
@@ -1165,6 +1884,7 @@ QJsonObject McpServer::handleTasksCancel(const QJsonValue &id, const QJsonObject
         if (auto it = memoryTasks_.find(tid); it != memoryTasks_.end() && it->callerId == caller) {
             it->status = QStringLiteral("cancelled");
             it->statusMessage = QStringLiteral("Cancelled by caller");
+            it->elicitation = QJsonObject{};
             it->updatedAtMs = now;
         }
     }
@@ -1173,7 +1893,15 @@ QJsonObject McpServer::handleTasksCancel(const QJsonValue &id, const QJsonObject
 }
 
 QJsonObject McpServer::handleTasksList(const QJsonValue &id, const McpRequestContext &ctx) {
-    const QVector<McpTaskRecord> list = listTasksForCaller(normalizeCallerId(ctx), 100);
+    const QString caller = normalizeCallerId(ctx);
+    const bool hasStatefulSession = !ctx.sessionId.trimmed().isEmpty();
+    const bool isSharedAmbiguousCaller =
+        (caller == QLatin1String("local") || caller == QLatin1String("http-bearer"));
+    if (isSharedAmbiguousCaller && !hasStatefulSession) {
+        return Core::makeJsonRpcError(id, -32001, QStringLiteral("tasks_list_requires_scoped_caller"));
+    }
+
+    const QVector<McpTaskRecord> list = listTasksForCaller(caller, 100);
     QJsonArray arr;
     for (const auto &r : list) {
         arr.append(r.toTaskStatusJson());
@@ -1184,21 +1912,34 @@ QJsonObject McpServer::handleTasksList(const QJsonValue &id, const McpRequestCon
 QJsonObject McpServer::handleElicitationRespond(
     const QJsonValue &id,
     const QJsonObject &params,
-    const McpRequestContext &ctx
+    const McpRequestContext &ctx,
+    const QString &version
 ) {
     const auto parsed = McpInputResponse::fromJson(params);
     if (!parsed.has_value()) {
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("Invalid elicitation response"));
     }
+    const QString caller = normalizeCallerId(ctx);
     QString err;
-    if (!consumePendingElicitation(parsed->elicitationId, normalizeCallerId(ctx), *parsed, &err)) {
+    QString linkedTaskId;
+    if (!consumePendingElicitation(parsed->elicitationId, caller, *parsed, &err, &linkedTaskId)) {
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, err);
     }
-    return Core::makeJsonRpcResult(id, QJsonObject{
+
+    QJsonObject respObj{
         {QStringLiteral("ok"), true},
         {QStringLiteral("elicitationId"), parsed->elicitationId},
         {QStringLiteral("action"), parsed->action},
-    });
+    };
+    if (!linkedTaskId.isEmpty()) {
+        QHash<QString, McpInputResponse> oneResp;
+        oneResp.insert(parsed->elicitationId, *parsed);
+        advanceTaskAfterElicitation(linkedTaskId, caller, oneResp, ctx, version);
+        if (const auto updatedTask = getTaskForCaller(linkedTaskId, caller); updatedTask.has_value()) {
+            respObj.insert(QStringLiteral("task"), updatedTask->toTaskStatusJson());
+        }
+    }
+    return Core::makeJsonRpcResult(id, respObj);
 }
 
 // ----------------------------------------------------------------------------
@@ -1285,8 +2026,16 @@ void McpServer::removeRuntimeJson(const QString &stateDir) const {
 
 void McpServer::handleHttpConnection(QTcpSocket *socket) {
     if (httpServer_.findChildren<QTcpSocket *>().size() > kMaxConcurrentMcpSockets) {
-        socket->disconnectFromHost();
-        socket->deleteLater();
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        sendHttpJson(
+            socket,
+            503,
+            "Service Unavailable",
+            R"({"error":"service_unavailable","retry_after":1})",
+            {},
+            {},
+            "Retry-After: 1\r\n"
+        );
         return;
     }
     auto buf = std::make_shared<QByteArray>();
@@ -1409,6 +2158,25 @@ void McpServer::processHttpRequest(QTcpSocket *socket, const QByteArray &rawRequ
         return;
     }
 
+    if (method == "DELETE" && (path == "/mcp" || path == "/api/mcp")) {
+        const QString sid = QString::fromUtf8(sessionHeader).trimmed();
+        if (sid.isEmpty()) {
+            sendHttpJson(socket, 400, "Bad Request", R"({"error":"missing_mcp_session_id"})");
+            return;
+        }
+        bool removed = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            removed = sessions_.remove(sid) > 0;
+        }
+        if (!removed) {
+            sendHttpJson(socket, 404, "Not Found", R"({"error":"unknown_mcp_session"})");
+            return;
+        }
+        sendHttpJson(socket, 200, "OK", R"({"ok":true,"session_terminated":true})");
+        return;
+    }
+
     if (method != "POST" || (path != "/mcp" && path != "/api/mcp")) {
         sendHttpJson(socket, 404, "Not Found", R"({"error":"not_found"})");
         return;
@@ -1427,22 +2195,38 @@ void McpServer::processHttpRequest(QTcpSocket *socket, const QByteArray &rawRequ
     ctx.sessionId = QString::fromUtf8(sessionHeader);
     ctx.callerId = ctx.sessionId.isEmpty() ? QStringLiteral("http-bearer") : (QStringLiteral("session:") + ctx.sessionId);
 
-    const QJsonObject resp = handleJsonRpc(req, ctx);
-    if (!req.contains(QStringLiteral("id")) || resp.isEmpty()) {
-        sendHttpJson(socket, 202, "Accepted", "");
-        return;
+    const bool hasId = req.contains(QStringLiteral("id"));
+    QPointer<QTcpSocket> sockPtr(socket);
+    const QString reqCancelKey = canonicalRequestCancelKey(req.value(QStringLiteral("id")));
+    if (!reqCancelKey.isEmpty()) {
+        connect(socket, &QTcpSocket::disconnected, this, [this, reqCancelKey] {
+            (void)cancellationRegistry_.cancel(reqCancelKey);
+        });
     }
 
-    const QJsonObject resObj = resp.value(QStringLiteral("result")).toObject();
-    const QByteArray outSess = resObj.value(QStringLiteral("sessionId")).toString().toUtf8();
-    const QByteArray outProto = resObj.value(QStringLiteral("protocolVersion")).toString().toUtf8();
-    sendHttpJson(
-        socket,
-        200,
-        "OK",
-        QJsonDocument(resp).toJson(QJsonDocument::Compact),
-        outSess.isEmpty() ? sessionHeader : outSess,
-        outProto.isEmpty() ? protoHeader : outProto
+    handleJsonRpcAsync(
+        req,
+        ctx,
+        [this, sockPtr, hasId, sessionHeader, protoHeader](const QJsonObject &resp) {
+            if (!sockPtr) {
+                return;
+            }
+            if (!hasId || resp.isEmpty()) {
+                sendHttpJson(sockPtr, 202, "Accepted", "");
+                return;
+            }
+            const QJsonObject resObj = resp.value(QStringLiteral("result")).toObject();
+            const QByteArray outSess = resObj.value(QStringLiteral("sessionId")).toString().toUtf8();
+            const QByteArray outProto = resObj.value(QStringLiteral("protocolVersion")).toString().toUtf8();
+            sendHttpJson(
+                sockPtr,
+                200,
+                "OK",
+                QJsonDocument(resp).toJson(QJsonDocument::Compact),
+                outSess.isEmpty() ? sessionHeader : outSess,
+                outProto.isEmpty() ? protoHeader : outProto
+            );
+        }
     );
 }
 
@@ -1452,7 +2236,8 @@ void McpServer::sendHttpJson(
     const QByteArray &statusText,
     const QByteArray &body,
     const QByteArray &sessionHeader,
-    const QByteArray &protocolVersionHeader
+    const QByteArray &protocolVersionHeader,
+    const QByteArray &extraHeaders
 ) {
     QByteArray resp;
     resp += "HTTP/1.1 " + QByteArray::number(statusCode) + " " + statusText + "\r\n";
@@ -1463,6 +2248,12 @@ void McpServer::sendHttpJson(
     }
     if (!protocolVersionHeader.isEmpty()) {
         resp += "Mcp-Protocol-Version: " + protocolVersionHeader + "\r\n";
+    }
+    if (!extraHeaders.isEmpty()) {
+        resp += extraHeaders;
+        if (!extraHeaders.endsWith("\r\n")) {
+            resp += "\r\n";
+        }
     }
     resp += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
     resp += "Connection: close\r\n\r\n";
@@ -1504,6 +2295,7 @@ int McpServer::runStdioBridge(const Core::AppIdentity &identity) {
     QNetworkAccessManager nam;
     std::string line;
     QByteArray currentSessionId;
+    QByteArray currentProtocolVersion;
     while (std::getline(std::cin, line)) {
         const QByteArray trimmed = QByteArray::fromStdString(line).trimmed();
         if (trimmed.isEmpty()) {
@@ -1538,6 +2330,9 @@ int McpServer::runStdioBridge(const Core::AppIdentity &identity) {
         if (!currentSessionId.isEmpty()) {
             req.setRawHeader("Mcp-Session-Id", currentSessionId);
         }
+        if (!currentProtocolVersion.isEmpty()) {
+            req.setRawHeader("Mcp-Protocol-Version", currentProtocolVersion);
+        }
         req.setTransferTimeout(20000);
 
         QEventLoop loop;
@@ -1546,13 +2341,32 @@ int McpServer::runStdioBridge(const Core::AppIdentity &identity) {
         loop.exec();
 
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QByteArray sessHdr = reply->rawHeader("Mcp-Session-Id");
-        if (!sessHdr.isEmpty()) {
-            currentSessionId = sessHdr.trimmed();
-        }
+        const QByteArray sessHdr = reply->rawHeader("Mcp-Session-Id").trimmed();
+        const QByteArray protoHdr = reply->rawHeader("Mcp-Protocol-Version").trimmed();
         const QByteArray respBody = reply->readAll().trimmed();
         const QString netErr = reply->error() == QNetworkReply::NoError ? QString() : reply->errorString();
         reply->deleteLater();
+
+        if (!protoHdr.isEmpty()) {
+            currentProtocolVersion = protoHdr;
+            if (currentProtocolVersion == kMcpVersion2026 && sessHdr.isEmpty()) {
+                currentSessionId.clear();
+            }
+        }
+        if (!sessHdr.isEmpty()) {
+            currentSessionId = sessHdr;
+        }
+        if (currentProtocolVersion.isEmpty() && !respBody.isEmpty()) {
+            const QJsonObject parsedResp = QJsonDocument::fromJson(respBody).object();
+            const QString negotiated = parsedResp.value(QStringLiteral("result"))
+                                           .toObject()
+                                           .value(QStringLiteral("protocolVersion"))
+                                           .toString()
+                                           .trimmed();
+            if (!negotiated.isEmpty()) {
+                currentProtocolVersion = negotiated.toUtf8();
+            }
+        }
 
         if (isNotification || status == 202) {
             continue;

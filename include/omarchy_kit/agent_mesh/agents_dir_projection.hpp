@@ -71,7 +71,7 @@ public:
         const QString &agentsDir,
         const Crypto::ReceiptSigner &signer,
         const QString &serviceName = QStringLiteral("Omarchy Mesh Agent"),
-        const QString &serviceUrl = QStringLiteral("unix:///run/user/1000/omarchy/mesh.sock"),
+        const QString &serviceUrl = {},
         const QString &keyId = {},
         qint64 issuedAtMs = 0
     );

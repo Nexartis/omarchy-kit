@@ -1886,10 +1886,10 @@
         </div>
 
         <div class="code-grid-2x2">
-          <div class="code-box reveal-box">QLocalServer (AF_UNIX 0600)</div>
-          <div class="code-box reveal-box">PosixListenFds (LISTEN_FDNAMES)</div>
+          <div class="code-box reveal-box">UnixJsonRpcServer (Async AF_UNIX 0600)</div>
+          <div class="code-box reveal-box">PidfdProcessGuard (PIDFD_SIGNAL_PROCESS_GROUP)</div>
           <div class="code-box reveal-box">SO_PEERCRED / SO_PEERPIDFD</div>
-          <div class="code-box reveal-box">systemd Socket Activation</div>
+          <div class="code-box reveal-box">PosixListenFds · systemd Activation</div>
         </div>
 
         <div class="dashed-frame">ZERO TRUST NETWORK BOUNDARY</div>
@@ -1943,9 +1943,9 @@
 
           <div class="layer2-col">
             <div class="code-box reveal-box">Delegated Admission (Depth-10)</div>
-            <div class="code-box reveal-box">par_hash_sha256</div>
-            <div class="code-box reveal-box">WIMSE txn_context_hash</div>
-            <div class="code-box reveal-box">SHA3-256 (FIPS 202)</div>
+            <div class="code-box reveal-box">TaintLatch · Zero-Trust Context-In</div>
+            <div class="code-box reveal-box">InboundSchemaFilter &amp; par_hash_sha256</div>
+            <div class="code-box reveal-box">WIMSE txn_context_hash · SHA3-256</div>
           </div>
         </div>
 
@@ -2004,14 +2004,14 @@
               <line x1="15" y1="20" x2="15" y2="23"/>
             </svg>
           </span>
-          <span class="title-strip-text">Dual-Stack Agent Interface</span>
+          <span class="title-strip-text">4-Plane Protocol Convergence</span>
         </div>
 
         <div class="layer3-body">
-          <div class="code-box reveal-box">MCP 2025-11-25 &amp; 2026-07-28 (Tasks + MRTR)</div>
-          <div class="code-box reveal-box">ACP · PeerProvenance &amp; Tool Allowlists</div>
-          <div class="code-box reveal-box">rg_ Attenuated Runtime Grants</div>
-          <div class="code-box reveal-box">agents.d · RFC 8785 Signed A2A Cards</div>
+          <div class="code-box reveal-box">MCP 2025-11-25 &amp; 2026-07-28 (SEP-2663 Tasks)</div>
+          <div class="code-box reveal-box">Zed ACP v1/v2 · Cancel, Demux &amp; Rich Updates</div>
+          <div class="code-box reveal-box">A2A v1.0 · Dual EdDSA + ML-DSA-65 Agent Cards</div>
+          <div class="code-box reveal-box">TaskGroupCoordinator + CancellationRegistry</div>
         </div>
 
         <div class="layer3-nodes">
@@ -2022,7 +2022,7 @@
               <rect x="3" y="13" width="8" height="8" rx="4"/>
               <rect x="13" y="13" width="8" height="8" rx="4"/>
             </svg>
-            <span>MCP</span>
+            <span>MCP · SEP-2663</span>
           </div>
           <div class="protocol-node">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#777777" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -2030,7 +2030,7 @@
               <path d="M6 21v-2a6 6 0 0 1 12 0v2"/>
               <line x1="9" y1="21" x2="15" y2="21"/>
             </svg>
-            <span>ACP</span>
+            <span>ACP · A2A v1.0</span>
           </div>
         </div>
       </div>
@@ -2065,10 +2065,10 @@
             <span class="title-strip-text">Omarchy.UI 1.0</span>
           </div>
 
-          <div class="layer4-sub">Liquid Glass Engine</div>
+          <div class="layer4-sub">AG-UI &amp; Liquid Glass Engine</div>
           <div class="layer4-meta">
             QML + C++20<br>
-            Qt 6 Quick
+            Qt 6 Quick · Trusted UI
           </div>
         </div>
 
@@ -2326,12 +2326,12 @@
           <div><span class="term-prompt">$</span> cd omarchy-kit</div>
           <div><span class="term-prompt">$</span> cmake --build build -j &amp;&amp; ctest --test-dir build --output-on-failure</div>
           <div>&nbsp;</div>
-          <div><span class="term-prompt">✓</span> OmarchyKit v0.1.2 Ready.</div>
+          <div><span class="term-prompt">✓</span> OmarchyKit v0.2.0 Ready.</div>
         </div>
       </div>
 
       <div class="quickstart-closing">
-        <p style="max-width: 780px;">Scope Note: <code>omarchy-meshd</code> handles local <code>AF_UNIX</code> IPC, kernel-backed Privacy Shield locks, runtime grants, action gates, and A2A Signed Agent Cards today. <code>RelayEnvelopeV1</code>, <code>XWingKem</code>, and <code>PeerKeyStore</code> in <code>OmarchyKit::Crypto</code> provide the verified post-quantum wire primitives for cross-machine blind relay transport.</p>
+        <p style="max-width: 780px;">Scope Note: <code>omarchy-meshd</code> handles local <code>AF_UNIX</code> IPC, kernel-backed Privacy Shield locks, runtime grants, action gates, and A2A v1.0 Signed Agent Cards today. <code>RelayEnvelopeV1</code>, <code>XWingKem</code>, and <code>PeerKeyStore</code> in <code>OmarchyKit::Crypto</code> provide the verified post-quantum wire primitives for cross-machine blind relay transport.</p>
         <a href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
           <span>View on GitHub</span>
           <svg class="icon-ext-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

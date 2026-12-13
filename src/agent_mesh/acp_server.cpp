@@ -10,6 +10,30 @@
 
 namespace OmarchyKit::AgentMesh {
 
+namespace {
+
+QString canonicalAcpRequestKey(const QJsonValue &id) {
+    if (id.isString()) {
+        const QString s = id.toString();
+        return s.isEmpty() ? QString() : (QStringLiteral("s:") + s);
+    }
+    if (id.isDouble()) {
+        return QStringLiteral("n:") + QString::number(id.toInteger());
+    }
+    return {};
+}
+
+bool isSupportedTypedSessionUpdateKind(const QString &kind) {
+    return kind == QLatin1String("agent_message_chunk")
+        || kind == QLatin1String("agent_thought_chunk")
+        || kind == QLatin1String("tool_call")
+        || kind == QLatin1String("tool_call_update")
+        || kind == QLatin1String("plan")
+        || kind == QLatin1String("session_info_update");
+}
+
+} // namespace
+
 AcpServer::AcpServer(const AcpServerInfo &info, QObject *parent)
     : QObject(parent), info_(info) {}
 
@@ -17,6 +41,16 @@ AcpServer::~AcpServer() = default;
 
 void AcpServer::setPromptHandler(PromptHandler handler) {
     promptHandler_ = std::move(handler);
+    cancellablePromptHandler_ = nullptr;
+}
+
+void AcpServer::setCancellablePromptHandler(CancellablePromptHandler handler) {
+    cancellablePromptHandler_ = std::move(handler);
+    promptHandler_ = nullptr;
+}
+
+void AcpServer::setRichUpdateEmitter(RichUpdateEmitter emitter) {
+    richUpdateEmitter_ = std::move(emitter);
 }
 
 void AcpServer::setOutboundSender(OutboundSender sender) {
@@ -104,7 +138,7 @@ void AcpServer::handleMessage(const QJsonObject &msg) {
     if (method.isEmpty() && hasId && id.isDouble()) {
         const int callId = id.toInt();
         if (auto it = pendingClientCalls_.find(callId); it != pendingClientCalls_.end()) {
-            auto cb = std::move(it.value());
+            auto cb = std::move(it->callback);
             pendingClientCalls_.erase(it);
             if (msg.contains(QStringLiteral("error"))) {
                 cb(false, msg.value(QStringLiteral("error")));
@@ -130,6 +164,8 @@ void AcpServer::handleMessage(const QJsonObject &msg) {
         handleSessionSetModel(id, params);
     } else if (method == QLatin1String("session/cancel")) {
         handleSessionCancel(id, params);
+    } else if (method == QLatin1String("$/cancel_request")) {
+        handleCancelRequest(id, params);
     } else if (hasId) {
         sendError(id, -32601, QStringLiteral("Method not found: ") + method);
     }
@@ -212,7 +248,7 @@ void AcpServer::handleSessionPrompt(const QJsonValue &id, const QJsonObject &par
     }
 
     const QJsonArray promptBlocks = params.value(QStringLiteral("prompt")).toArray();
-    if (!promptHandler_) {
+    if (!promptHandler_ && !cancellablePromptHandler_) {
         sendSessionUpdate(sid, QStringLiteral("agent_message_chunk"), QJsonObject{
             {QStringLiteral("content"), QJsonObject{{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), QStringLiteral("ACP ready.")}}},
         });
@@ -220,22 +256,24 @@ void AcpServer::handleSessionPrompt(const QJsonValue &id, const QJsonObject &par
         return;
     }
 
-    auto emitChunk = [this, sid](const QString &chunk) {
-        sendSessionUpdate(sid, QStringLiteral("agent_message_chunk"), QJsonObject{
-            {QStringLiteral("content"), QJsonObject{
-                {QStringLiteral("type"), QStringLiteral("text")},
-                {QStringLiteral("text"), chunk},
-            }},
-        });
+    const QString turnKey = QStringLiteral("acp_turn_%1").arg(nextTurnSeq_++);
+    const QString reqKey = canonicalAcpRequestKey(id);
+    const std::stop_token stopToken = cancellationRegistry_.registerToken(turnKey);
+    auto finished = std::make_shared<std::atomic<bool>>(false);
+
+    auto cleanupTurn = [this, turnKey, reqKey]() {
+        activeTurns_.remove(turnKey);
+        if (!reqKey.isEmpty() && requestKeyToTurnKey_.value(reqKey) == turnKey) {
+            requestKeyToTurnKey_.remove(reqKey);
+        }
+        cancellationRegistry_.unregister(turnKey);
     };
-    auto reqPerm = [this, sid](
-                       const QJsonObject &toolCall,
-                       const QJsonArray &options,
-                       std::function<void(bool granted, const QString &optionId)> cb
-                   ) {
-        requestPermission(sid, toolCall, options, std::move(cb));
-    };
-    auto finish = [this, id](bool ok, const QString &stopReasonOrErr) {
+
+    auto finish = [this, id, finished, cleanupTurn](bool ok, const QString &stopReasonOrErr) {
+        if (finished->exchange(true)) {
+            return;
+        }
+        cleanupTurn();
         if (ok) {
             sendResult(id, QJsonObject{
                 {QStringLiteral("stopReason"), stopReasonOrErr.isEmpty() ? QStringLiteral("end_turn") : stopReasonOrErr},
@@ -245,7 +283,47 @@ void AcpServer::handleSessionPrompt(const QJsonValue &id, const QJsonObject &par
         }
     };
 
-    promptHandler_(*it, promptBlocks, emitChunk, reqPerm, finish);
+    ActivePromptTurn turn;
+    turn.turnKey = turnKey;
+    turn.sessionId = sid;
+    turn.requestKey = reqKey;
+    turn.finished = finished;
+    turn.cancelFinish = [finish]() {
+        finish(true, QStringLiteral("cancelled"));
+    };
+    activeTurns_.insert(turnKey, turn);
+    if (!reqKey.isEmpty()) {
+        requestKeyToTurnKey_.insert(reqKey, turnKey);
+    }
+
+    auto emitChunk = [this, sid, finished](const QString &chunk) {
+        if (finished->load()) {
+            return;
+        }
+        sendSessionUpdate(sid, QStringLiteral("agent_message_chunk"), QJsonObject{
+            {QStringLiteral("content"), QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("text")},
+                {QStringLiteral("text"), chunk},
+            }},
+        });
+    };
+    auto reqPerm = [this, sid, finished](
+                       const QJsonObject &toolCall,
+                       const QJsonArray &options,
+                       std::function<void(bool granted, const QString &optionId)> cb
+                   ) {
+        if (finished->load()) {
+            if (cb) cb(false, {});
+            return;
+        }
+        requestPermission(sid, toolCall, options, std::move(cb));
+    };
+
+    if (cancellablePromptHandler_) {
+        cancellablePromptHandler_(*it, promptBlocks, stopToken, emitChunk, reqPerm, finish);
+    } else {
+        promptHandler_(*it, promptBlocks, emitChunk, reqPerm, finish);
+    }
 }
 
 void AcpServer::handleSessionSetMode(const QJsonValue &id, const QJsonObject &params) {
@@ -294,16 +372,82 @@ void AcpServer::handleSessionSetModel(const QJsonValue &id, const QJsonObject &p
     sendResult(id, QJsonObject{{QStringLiteral("modelId"), modelId}});
 }
 
+void AcpServer::abortPendingClientCallsForSession(const QString &sessionId) {
+    QList<int> toAbort;
+    for (auto it = pendingClientCalls_.constBegin(); it != pendingClientCalls_.constEnd(); ++it) {
+        if (it->sessionId == sessionId) {
+            toAbort.append(it.key());
+        }
+    }
+    for (int callId : toAbort) {
+        if (auto it = pendingClientCalls_.find(callId); it != pendingClientCalls_.end()) {
+            auto cb = std::move(it->callback);
+            pendingClientCalls_.erase(it);
+            if (cb) {
+                cb(false, {});
+            }
+        }
+    }
+}
+
+void AcpServer::cancelActiveTurn(const QString &turnKey) {
+    auto it = activeTurns_.find(turnKey);
+    if (it == activeTurns_.end()) {
+        return;
+    }
+    const ActivePromptTurn turn = it.value();
+    // Signal stop_token first so cooperative handlers observe cancellation immediately.
+    (void)cancellationRegistry_.cancel(turn.turnKey);
+    // Abort any pending permission prompts for this turn's session.
+    abortPendingClientCallsForSession(turn.sessionId);
+    // Complete the pending session/prompt request with stopReason: "cancelled" if not already finished.
+    if (turn.cancelFinish) {
+        turn.cancelFinish();
+    }
+}
+
 void AcpServer::handleSessionCancel(const QJsonValue &id, const QJsonObject &params) {
     const QString sid = params.value(QStringLiteral("sessionId")).toString().trimmed();
+    const bool isRequest = !id.isUndefined() && !id.isNull();
     if (!sessions_.contains(sid)) {
-        if (!id.isUndefined() && !id.isNull()) {
+        if (isRequest) {
             sendError(id, -32602, QStringLiteral("Unknown sessionId"));
         }
         return;
     }
+
+    QStringList matchingTurns;
+    for (auto it = activeTurns_.constBegin(); it != activeTurns_.constEnd(); ++it) {
+        if (it->sessionId == sid) {
+            matchingTurns.append(it.key());
+        }
+    }
+    for (const QString &turnKey : matchingTurns) {
+        cancelActiveTurn(turnKey);
+    }
+    abortPendingClientCallsForSession(sid);
+    emit sessionCancelled(sid);
+
+    if (isRequest) {
+        sendResult(id, QJsonObject{{QStringLiteral("cancelled"), true}, {QStringLiteral("stopReason"), QStringLiteral("cancelled")}});
+    }
+}
+
+void AcpServer::handleCancelRequest(const QJsonValue &id, const QJsonObject &params) {
+    const QJsonValue targetId = params.contains(QStringLiteral("id"))
+        ? params.value(QStringLiteral("id"))
+        : params.value(QStringLiteral("requestId"));
+    const QString reqKey = canonicalAcpRequestKey(targetId);
+    bool cancelled = false;
+    if (!reqKey.isEmpty()) {
+        const QString turnKey = requestKeyToTurnKey_.value(reqKey);
+        if (!turnKey.isEmpty()) {
+            cancelActiveTurn(turnKey);
+            cancelled = true;
+        }
+    }
     if (!id.isUndefined() && !id.isNull()) {
-        sendResult(id, QJsonObject{{QStringLiteral("cancelled"), true}});
+        sendResult(id, QJsonObject{{QStringLiteral("cancelled"), cancelled}});
     }
 }
 
@@ -319,6 +463,18 @@ void AcpServer::sendSessionUpdate(const QString &sessionId, const QString &kind,
              {QStringLiteral("update"), update},
          }},
     });
+}
+
+bool AcpServer::sendTypedSessionUpdate(const QString &sessionId, const QString &kind, const QJsonObject &payload) {
+    const QString trimmedKind = kind.trimmed();
+    if (!isSupportedTypedSessionUpdateKind(trimmedKind)) {
+        return false;
+    }
+    sendSessionUpdate(sessionId, trimmedKind, payload);
+    if (richUpdateEmitter_) {
+        richUpdateEmitter_(sessionId, trimmedKind, payload);
+    }
+    return true;
 }
 
 void AcpServer::requestPermission(
@@ -338,19 +494,25 @@ void AcpServer::requestPermission(
     }
 
     const int callId = nextOutboundId_++;
-    pendingClientCalls_.insert(callId, [cb = std::move(callback), allowOptionIds](bool ok, const QJsonValue &res) {
-        if (!ok) {
-            if (cb) cb(false, {});
-            return;
+    pendingClientCalls_.insert(
+        callId,
+        PendingClientCall{
+            sessionId,
+            [cb = std::move(callback), allowOptionIds](bool ok, const QJsonValue &res) {
+                if (!ok) {
+                    if (cb) cb(false, {});
+                    return;
+                }
+                const QJsonObject outcome = res.toObject().value(QStringLiteral("outcome")).toObject();
+                const QString status = outcome.value(QStringLiteral("outcome")).toString();
+                const QString optionId = outcome.value(QStringLiteral("optionId")).toString().trimmed();
+                const bool granted = (status == QLatin1String("selected"))
+                    && !optionId.isEmpty()
+                    && allowOptionIds.contains(optionId);
+                if (cb) cb(granted, optionId);
+            },
         }
-        const QJsonObject outcome = res.toObject().value(QStringLiteral("outcome")).toObject();
-        const QString status = outcome.value(QStringLiteral("outcome")).toString();
-        const QString optionId = outcome.value(QStringLiteral("optionId")).toString().trimmed();
-        const bool granted = (status == QLatin1String("selected"))
-            && !optionId.isEmpty()
-            && allowOptionIds.contains(optionId);
-        if (cb) cb(granted, optionId);
-    });
+    );
 
     sendJson(QJsonObject{
         {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},

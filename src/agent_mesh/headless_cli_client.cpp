@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "omarchy_kit/agent_mesh/headless_cli_client.hpp"
 
+#include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
 #include "omarchy_kit/core/fs_util.hpp"
 
 #include <QDir>
@@ -37,19 +38,43 @@ HeadlessCliClient::~HeadlessCliClient() {
     cancel();
 }
 
+void HeadlessCliClient::setPrivacyPolicy(
+    Core::PrivacyTier tier,
+    const QString &privacyLockDir,
+    bool redactContacts
+) {
+    privacyTier_ = tier;
+    privacyLockDir_ = privacyLockDir.trimmed();
+    redactContacts_ = redactContacts;
+}
+
 void HeadlessCliClient::cancel() {
     timeout_.stop();
     if (proc_) {
-        proc_->disconnect();
-        if (proc_->state() != QProcess::NotRunning) {
-            proc_->terminate();
-            if (!proc_->waitForFinished(600)) {
-                proc_->kill();
-            }
-        }
-        proc_->deleteLater();
+        QProcess *oldProc = proc_;
         proc_ = nullptr;
+        oldProc->disconnect();
+        if (oldProc->state() != QProcess::NotRunning) {
+            if (!processGuard_.isAttached() && oldProc->processId() > 0) {
+                (void)processGuard_.attach(oldProc->processId());
+            }
+            if (processGuard_.isAttached()) {
+                (void)processGuard_.terminateGroupGracefully(nullptr, 500);
+            } else {
+                oldProc->terminate();
+            }
+            connect(oldProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), oldProc, &QObject::deleteLater);
+            QTimer::singleShot(1500, oldProc, [oldProc]() {
+                if (oldProc->state() != QProcess::NotRunning) {
+                    oldProc->kill();
+                }
+                oldProc->deleteLater();
+            });
+        } else {
+            oldProc->deleteLater();
+        }
     }
+    processGuard_.reset();
     tempConfigDir_.reset();
 }
 
@@ -161,6 +186,18 @@ void HeadlessCliClient::runPrompt(
     const QString &userMessage
 ) {
     cancel();
+
+    const LockDirInspection shield = PrivacyShieldLock::inspectLockDir(privacyLockDir_, /*unlinkStale=*/false);
+    const Core::PrivacyRedactor redactor;
+    const Core::LlmGuardResult sysGuard = redactor.guardForLlm(systemContext, privacyTier_, redactContacts_, shield.shieldActive);
+    const Core::LlmGuardResult usrGuard = redactor.guardForLlm(userMessage, privacyTier_, redactContacts_, shield.shieldActive);
+    if (sysGuard.blocked || usrGuard.blocked) {
+        emit failed(QStringLiteral("privacy_egress_blocked"));
+        return;
+    }
+    const QString safeSystem = sysGuard.text;
+    const QString safeUser = usrGuard.text;
+
     Core::FsUtil::ensurePrivateDir0700(workspaceDir);
 
     const QString normHarness = harnessId.trimmed().toLower();
@@ -190,8 +227,8 @@ void HeadlessCliClient::runPrompt(
         harnessId,
         modelId,
         mcpCfg,
-        systemContext,
-        userMessage,
+        safeSystem,
+        safeUser,
         identity_,
         mcpServerName_,
         toolPrefix_
@@ -210,6 +247,7 @@ void HeadlessCliClient::runPrompt(
     }
 
     proc_ = new QProcess(this);
+    Core::PidfdProcessGuard::installChildModifier(*proc_, /*killOnParentDeath=*/true);
     proc_->setWorkingDirectory(workspaceDir);
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     if (mcpEnabledHarness) {
@@ -222,9 +260,15 @@ void HeadlessCliClient::runPrompt(
     }
     proc_->setProcessEnvironment(env);
 
+    connect(proc_, &QProcess::started, this, [this]() {
+        if (proc_ && proc_->processId() > 0) {
+            (void)processGuard_.attach(proc_->processId());
+        }
+    });
     connect(proc_, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus status) {
                 timeout_.stop();
+                processGuard_.reset();
                 const QString out = proc_ ? QString::fromUtf8(proc_->readAllStandardOutput()).trimmed() : QString();
                 const QString err = proc_ ? QString::fromUtf8(proc_->readAllStandardError()).trimmed() : QString();
                 if (proc_) {
@@ -245,6 +289,9 @@ void HeadlessCliClient::runPrompt(
 
     timeout_.start();
     proc_->start(bin, spec.args);
+    if (proc_ && proc_->processId() > 0) {
+        (void)processGuard_.attach(proc_->processId());
+    }
 }
 
 } // namespace OmarchyKit::AgentMesh

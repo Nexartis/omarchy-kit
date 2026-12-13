@@ -2,6 +2,8 @@
 #pragma once
 
 #include "omarchy_kit/core/app_identity.hpp"
+#include "omarchy_kit/core/pidfd_process_guard.hpp"
+#include "omarchy_kit/core/privacy_redactor.hpp"
 
 #include <QObject>
 #include <QProcess>
@@ -33,6 +35,11 @@ public:
     ~HeadlessCliClient() override;
 
     bool isBusy() const { return proc_ != nullptr; }
+    void setPrivacyPolicy(
+        Core::PrivacyTier tier,
+        const QString &privacyLockDir = {},
+        bool redactContacts = false
+    );
     void cancel();
     void runPrompt(
         const QString &harnessId,
@@ -71,6 +78,10 @@ private:
     Core::AppIdentity identity_;
     QString mcpServerName_;
     QString toolPrefix_;
+    Core::PrivacyTier privacyTier_ = Core::PrivacyTier::Standard;
+    QString privacyLockDir_;
+    bool redactContacts_ = false;
+    Core::PidfdProcessGuard processGuard_;
     std::unique_ptr<QTemporaryDir> tempConfigDir_;
     QProcess *proc_ = nullptr;
     QTimer timeout_;

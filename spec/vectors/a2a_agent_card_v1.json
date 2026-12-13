@@ -1,0 +1,242 @@
+{
+  "schema": "omarchy.test-vectors.a2a-agent-card-v1/v1",
+  "description": "A2A v1.0 signed Agent Card golden vector with supportedInterfaces[], capabilities.extendedAgentCard, non-empty skills[].tags[] & examples[], and dual EdDSA + ML-DSA-65 RFC 8785 JCS JWS signatures.",
+  "signer_did": "did:omarchy:meshd:vec01",
+  "key_id": "omarchy:meshd:v1",
+  "issued_at_ms": 1797120000000,
+  "ed25519_seed_hex": "2b7e151628aed2a6abf7158809cf4f3c762e7160f38b4da56a784d9045190cfe",
+  "ed25519_pubkey_b64": "s8LC5nwj8d8XUoN91L8AIWr/7JB3cbv6J8wVS/wKgto=",
+  "ml_dsa_65_pubkey_pem": "-----BEGIN PUBLIC KEY-----\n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\npoIj8eII\n-----END PUBLIC KEY-----\n",
+  "ml_dsa_65_pubkey_fingerprint_sha256": "dae28163c2ba1ecb54042a1f73abf6f806e011989a980df913c3a64c9597b10e",
+  "canonical_unsigned_sha256": "c028a43202d383c0074e1be85382cb8141b5b7a9fce6c84b280319cd4f1d11a5",
+  "agent_card": {
+    "schema": "a2a.agent-card/v1",
+    "name": "Omarchy Mesh",
+    "description": "Omarchy Local Mesh Agent Directory Projection",
+    "version": "0.2.0",
+    "supportedInterfaces": [
+      {
+        "url": "unix:///run/user/1000/omarchy/mesh.sock",
+        "protocolBinding": "OMARCHY-UNIX",
+        "protocolVersion": "1.0"
+      },
+      {
+        "url": "https://mesh.omarchy.local/a2a",
+        "protocolBinding": "JSONRPC",
+        "protocolVersion": "1.0"
+      }
+    ],
+    "defaultInputModes": [
+      "text/plain",
+      "application/json"
+    ],
+    "defaultOutputModes": [
+      "text/plain",
+      "application/json"
+    ],
+    "capabilities": {
+      "streaming": false,
+      "pushNotifications": false,
+      "extendedAgentCard": false
+    },
+    "skills": [
+      {
+        "id": "bezz:curate",
+        "name": "Curate Channels",
+        "description": "Discover and tune OCME live channels and VoD playlists",
+        "tags": [
+          "bezz",
+          "unix",
+          "omarchy",
+          "media"
+        ],
+        "examples": [
+          "Tune to chill synthwave on Omarchy Rocks"
+        ]
+      },
+      {
+        "id": "auris:triage",
+        "name": "Inbox Triage",
+        "description": "Summarize and draft local-first sovereign communications",
+        "tags": [
+          "auris",
+          "acp",
+          "omarchy"
+        ],
+        "examples": [
+          "Use Inbox Triage via Auris Co-Pilot"
+        ]
+      }
+    ],
+    "omarchy_agents": [
+      {
+        "agent_id": "bezz",
+        "name": "Bezz Curator",
+        "version": "2.1.0",
+        "transport": "unix",
+        "auth_required": false
+      },
+      {
+        "agent_id": "auris",
+        "name": "Auris Co-Pilot",
+        "version": "1.0.0",
+        "transport": "acp",
+        "auth_required": true
+      }
+    ],
+    "auth_state": "TASK_STATE_AUTH_REQUIRED",
+    "signatures": [
+      {
+        "protected": "eyJhbGciOiJFZERTQSIsImlzc3VlZF9hdF9tcyI6MTc5NzEyMDAwMDAwMCwiamNzIjp0cnVlLCJraWQiOiJvbWFyY2h5Om1lc2hkOnYxIiwic2lnbmVyX2RpZCI6ImRpZDpvbWFyY2h5Om1lc2hkOnZlYzAxIiwidHlwIjoiYTJhLWFnZW50LWNhcmQranNvbiJ9",
+        "signature": "cVPCNSR5OM5zVZlCqh2RXW99ifBL3J9uovoLlGN9O56btfQhLk8iSZGGLUk2vJNrJvHtFjGnlR9iPLVRFgjyBw",
+        "header": {
+          "alg": "EdDSA",
+          "kid": "omarchy:meshd:v1",
+          "signer_pubkey_b64": "s8LC5nwj8d8XUoN91L8AIWr/7JB3cbv6J8wVS/wKgto="
+        }
+      },
+      {
+        "protected": "eyJhbGciOiJNTC1EU0EtNjUiLCJpc3N1ZWRfYXRfbXMiOjE3OTcxMjAwMDAwMDAsImpjcyI6dHJ1ZSwia2lkIjoib21hcmNoeTptZXNoZDp2MSIsInB1YmtleV9maW5nZXJwcmludF9zaGEyNTYiOiJkYWUyODE2M2MyYmExZWNiNTQwNDJhMWY3M2FiZjZmODA2ZTAxMTk4OWE5ODBkZjkxM2MzYTY0Yzk1OTdiMTBlIiwic2lnbmVyX2RpZCI6ImRpZDpvbWFyY2h5Om1lc2hkOnZlYzAxIiwidHlwIjoiYTJhLWFnZW50LWNhcmQranNvbiJ9",
+        "signature": "xhBOrrNWuX0oGP6cwgJLZPiHSjC4LnwEPTSgbOZRa87rEFFfOzCiDkxWAOS_UfPMxcUstUu2r3-UqqniSnBHeyg3E0FkIt9Dc2EueBFSZ-dzTECrzXLfDyb-fLm7bqXE-opjLQG-9qBjjW7DxNo1salZrtdeH0jPj15kdDPX1QZohiOOj54Yd1ajfdPmAal6-3bruj8FxbD1XfzkXLtkdLZicygT_fyLzLM1p39Uds_MyTHkyGeaYn0Ve3_DaosYOESkwgowtldL1PrOHL-pSM6f6Ng4b-m7riVdBpJ6aETGivKBRMPfeUZgsldNHZR_emTUV4tL7UhLuiGL1OJfnPVkDV8jp24XdtnqhNCwUUL9o3rfAEsgGwD3Wc4jvwlGu1xCCWfV75OOg5rPY4CgpV3FwFP2MKc4etmL57fY_cjlv9hZLrbwk0R2dzxQi7hVpu4LCssOYklyjJV9T4MMU6lejBbgdMOT-Dkn2y3LTqD5AzW8VLX7Jtn3TgI6C4DqSzLc4AcNZj6sYMgYTvrMOp3RBcrb4RzB_F_CH-LiQpqk-8bIxqERtbpuUXLX2lui9R3o_o2kJUSKHjvYlXF7eKnFi22MFged2qCpv_SoQLUzihj5IJRDrQE0A7DRG6yv2mmOlHmqpbBnv8_ibSRhQMXDWe4r6z7D4_CL8IpaPdJRpIT6O2Zw1zChkK0u85YqW-LBnaoqiZDYbeNCyxh02pPVxWj0GPwAagjlGNlSavkn07fIis3no1sSGRlOrVmiiH8a62nO-mOxdry0dQDjl6qdaaUgf3Nb6lW3P5AdqPbtlc1NoK7fdgyic5NyQ4fIsXyQh4lxvXwOqiXHp8rSXysjVnhhPIhi1JjPWT-yhtwAtcrW0w1ZYoowPZsDFbGdxS37Jzwtmk3807V2xV2UAHBDGC_6f27nQZrRtBMA98kNb0HsDb83Zmi0ABQwVP4ZvH2rpMGCMbWGKtPEm54RlhXKcbqe_ecpTWcJK3B1mrcFtgjkuA1X-5vxQj1POyQMoMLDgbNBRqHDqXky92QjrPXPKXW-i9Nc3AFyc_gmHk1Gz_yFb0cz5b7evx8GyRkH-y-0FPMljfNQaP4soS87FS2qBm2p70OM7o1HSCv0NQZlp5R30XXu1hOmYasZURSFQ58_R2RsG2W3MzqXycYawayV6-ZPLMP_gtqg7OmcsfdgVNNh3ODXQ_LhUlYTiTlElGKOIqYDxZnZZH1BIuejuH_MtM6DOJ_1xVRo5VRMAZektMOgcLhmPqWKHW3WYTTUBkPpkoY6WAvflbPWu_XJwyr29FoUSrTOeX8ISFT3QCZU74sHPoPzc73ymvVXS-5f1bM9KNIr4IF3_KZt0o2Qkuah71rtOmvs8x6yyY8Gr3BC9AbFsQB3qa4Ouz0g6uAb_G-HKNKpRn3WdefLLTu16vigAS4pJUKaMnQQe_1of5zpfSdVQd0qeo2uB87AWnUwpUd-inW8C2BnLfaJgdTa7Km-igKq-uMorTqW-LFQ-C1Rv7piBO-88-AfxYliIIX47ZVQzDdcfNo2kfW43tMIdLDOkla5pEzMtkBNKN01cgvY9-r9DL7Bm-L9U94vZikggjydWxe2oF_2MuQloyxCwP-jL6yMmTiMUoOhJ9zG73LwvQwHe3TjOXXIha139oTbZ7y3jRHruQRRhBGck-d4iwE51ZzGAG_AtP0QoZVpdcmE6gdWAoLhEuuLdcdQZ6KVNUBpaQtwLxed0TMo_yaT4doOeOC5kJ_Ji1nMHjQhigfWZz3gNreJZTya5PxzBqfiCgdSLKyb_98pKIGDdWsmSOKaQZr775w1a6PG_Gyg4f0TpgJRa2EIF3_mN_-ZlwN-_SnMvGcf8oa3dDyiJseOhQK3qjiDnctQLYusk9ZYWI0CwLPG5nAXIIQLgga4FM0IE6PGwY4NtuJn-qXwMT7fTtpbcgHnY7iIvCG7_rW0nTuDo3fglL66BDKWCyhJL--f1B76d_pHu56elgcD_xHZ8FBjZEi18h-onIHw3zCXCdj0nUg9CbhnwZRCehCs1SxNEQGyV_k_THcNJCicqDl4K19jtS4EcVKBnDPLCHTSNHpY5DPtb92F4c0bJO0FAobc-Af2zM0WU46j6DlSZzejujwmxuYD6WpXROCtVl4ZJiOUNfXcnngDYWjlGUCENc3OzcVnBf2NxnZ6PLl0BgMfHHD5bjShVb96LUUBf4WXNUXJE1nVTapOVjOZU93DvIV9Ygq_faCK-E6vXRM6JhyXxYlXWp1o66jDhzcFNpvO4B4lncldxI-VSgxvUd4MpWJdReYF6D1TQgRqr-ufIVCXh2Z_ftxNC4t_jW1VpmFxY48G0BF0RGugV9Ue0gdug6ZUbt9Ww0cIkYlCNd3q31c8n1wtPyRrMzXeKLm2Z9bQuMm4Hv5Dej-kaJfMk6diFbo9WbAHQquQtdta_FC8J2QcLxAELAmAM98Ln_erN2F5agq4TPf2NfFxtTI4l_NflljPHWRGfEgp4mxmsN0h1LHeafB-JlRKrBLBeCQpy060CGQ6pMQoOaSRKjZMrORhqDwwySv5osV1SWOpYILUpgSzk8tCdhzLzpclebFJvHPFurrMngS12IpOFCDbZrL17jNpE3WgWD7FCx26yKn7cAbUzL0WZHcgNUS-CCeA2tA6kagOYIaoS_vYC-kwxtir3D1eykdhLV_yW-b37ioUegTXck4ZnkgFEomKAixtkvylW4qNuiqnPIBzDYLibMni5ZJGk6pVhcwGqfEFsP5n2ljWJHec1o1HO68Wr4ryldjvidK7yJrrTMoeFyvfZUC9kaY9RSEmhNouxjQFw9vVxLZy7U7exu-f-s-1bMsmzkiLddNKnGJHoNWdR4xCKbt-ExKfCqKmgdJUKuFQwpKqnZ0KzCZmBvG6XWXhuMuuRZaHUs-O95Ei9mHNQjoolnCb3xEDCbxaVYFehqQ2JGR7PFN7fYzgjLP1mC2A-IGbxqvnsuWorGTEanA09rF__RMktSfKxQNlK3qKqlAIrbqlB0BNEa5Z36V5df3PDOsmHpKflFYpPEiY5todOntT5jG4BLSeVIQsl2CHNSCy9-3Ra1N56k07UgukgCKyuTr2MGY78mcTG6eqaKJlbh7SPugD_2IaZSR_lOlJvaxyN2vU5i8F0XsAWFB9KoRY-IBeMNnLjHjzngsPJyC-DdvdxTh2_UIuW0C34p_YS7kvZzQ1t2Q-7CPXt3cRe_j4ae54aR4M_TdD-bRfVnPOlhatPtv22K8IgxNC24RLBQZ4iL887RKo73OSTctShQD1WLoeAmvORQKFH7NXuydlanlVHsDqGYLgy3h_Gjj6982F2MEgUh9BZNV2L3GMmHey6HD3pCdxUavB0iPvo6YQ1SMX9gwJQuusUY2yo8rKoHEK6J11gg4IYsixfJeUVujZdKYeuV6-vyKkx9zoS0HJ3_kIGKFUWPE_j3AbKw5h11u4mkidiBAXjQrwKPDwnrKNTwlr1Zvb0tPtBqsDJ061Fb79SkQBSaPJjZVhWIoDDqnldKJEp8Wd44oW1K9uz2RxthBnmJdrFzTCFGbKFqfoIBGaFDGSRNl1TKv6A_ZTTs54cP8hXtaQxl4sm9U9jLPyjAtFxoljL2cwyEkaNa9QsEYYf6ye6st2ws0maWQPA1XI4KkxPiaX4sqv9GXNme0-qWAViylyA041DKYj9R2s56ORGFzgdDpjsbvwMEkXJ2myYdvbAFMzMYWTQbC4rLi-QVUtiHnUiSWU6-8x8mKghDbNUkMGL2JyRPFljsvJpwkqcbpTOVvZ-9jSGE9FlyWEVWqDVl3Hc3TiU0vG8SyQUhTjAtZUbWsAceFkFtWxKCRwnpr4tKZvvLx9q6KD2o7XtZqEnVFub8ODvBVd865UxsvXDjEr0SlZuXEj0c76MAOHjTqls4yPTQagwIE_wxEefrk_i8yuPtB7rAGYxurQMUt6ScLT2uIUNi8_TW_XB03qPBUelkFK2cQ7QemBcQDqmY6yJUTYifsDStDP27_6xYFA3w757LhLbRWWIPb-PLqUTxKMzWzL8VdcRoMHYYf98GWrCyvWQC49NTDukczTTySZIieQqGPmI-UaVh1kfNUrUL0ZgGIbRD7Jkul68F0qKE8JqtTAE5lZEkKYwr_XVZlho8_I6CrLEdhQByJiEPyKRhjL35ga-3grXPbuARnsoxJsmtveDKMssnNEMNWYVFFqU0NDijE2gNsRa0NGRU3tnROSFgHKAoemUROk9tItZQCJg3IlU_a1BjHLwKi9eOk0EVi4Jp-b1zXdE5ycu9UF6s175dvUbefET0JNMfpOxfaDv9uTsYMdLzN-h5gcLWdsf56nu83PHKXOGRvK9foUNGCfqwEySnqVpbIAAAAAAAAAAAAAAAAAAAAAAAAABhATGB0k",
+        "header": {
+          "alg": "ML-DSA-65",
+          "kid": "omarchy:meshd:v1",
+          "pubkey_fingerprint_sha256": "dae28163c2ba1ecb54042a1f73abf6f806e011989a980df913c3a64c9597b10e"
+        }
+      }
+    ]
+  },
+  "adversarial_cases": [
+    {
+      "name": "legacy_v03_fields_rejected",
+      "expected_violation": "legacy_v03_fields_present",
+      "agent_card": {
+        "schema": "a2a.agent-card/v1",
+        "name": "Legacy Card",
+        "description": "Legacy A2A 0.3.0 card rejected by v1.0 lock",
+        "url": "unix:///run/user/1000/omarchy/mesh.sock",
+        "protocolVersion": "0.3.0",
+        "version": "0.1.2",
+        "defaultInputModes": [
+          "text/plain"
+        ],
+        "defaultOutputModes": [
+          "text/plain"
+        ],
+        "capabilities": {
+          "streaming": false,
+          "pushNotifications": false,
+          "stateTransitionHistory": true
+        },
+        "skills": [
+          {
+            "id": "s1",
+            "name": "s1",
+            "description": "no tags"
+          }
+        ]
+      }
+    },
+    {
+      "name": "tampered_version_signature_mismatch",
+      "expected_violation": "jws_signature_invalid",
+      "agent_card": {
+        "schema": "a2a.agent-card/v1",
+        "name": "Omarchy Mesh",
+        "description": "Omarchy Local Mesh Agent Directory Projection",
+        "version": "9.9.9",
+        "supportedInterfaces": [
+          {
+            "url": "unix:///run/user/1000/omarchy/mesh.sock",
+            "protocolBinding": "OMARCHY-UNIX",
+            "protocolVersion": "1.0"
+          },
+          {
+            "url": "https://mesh.omarchy.local/a2a",
+            "protocolBinding": "JSONRPC",
+            "protocolVersion": "1.0"
+          }
+        ],
+        "defaultInputModes": [
+          "text/plain",
+          "application/json"
+        ],
+        "defaultOutputModes": [
+          "text/plain",
+          "application/json"
+        ],
+        "capabilities": {
+          "streaming": false,
+          "pushNotifications": false,
+          "extendedAgentCard": false
+        },
+        "skills": [
+          {
+            "id": "bezz:curate",
+            "name": "Curate Channels",
+            "description": "Discover and tune OCME live channels and VoD playlists",
+            "tags": [
+              "bezz",
+              "unix",
+              "omarchy",
+              "media"
+            ],
+            "examples": [
+              "Tune to chill synthwave on Omarchy Rocks"
+            ]
+          },
+          {
+            "id": "auris:triage",
+            "name": "Inbox Triage",
+            "description": "Summarize and draft local-first sovereign communications",
+            "tags": [
+              "auris",
+              "acp",
+              "omarchy"
+            ],
+            "examples": [
+              "Use Inbox Triage via Auris Co-Pilot"
+            ]
+          }
+        ],
+        "omarchy_agents": [
+          {
+            "agent_id": "bezz",
+            "name": "Bezz Curator",
+            "version": "2.1.0",
+            "transport": "unix",
+            "auth_required": false
+          },
+          {
+            "agent_id": "auris",
+            "name": "Auris Co-Pilot",
+            "version": "1.0.0",
+            "transport": "acp",
+            "auth_required": true
+          }
+        ],
+        "auth_state": "TASK_STATE_AUTH_REQUIRED",
+        "signatures": [
+          {
+            "protected": "eyJhbGciOiJFZERTQSIsImlzc3VlZF9hdF9tcyI6MTc5NzEyMDAwMDAwMCwiamNzIjp0cnVlLCJraWQiOiJvbWFyY2h5Om1lc2hkOnYxIiwic2lnbmVyX2RpZCI6ImRpZDpvbWFyY2h5Om1lc2hkOnZlYzAxIiwidHlwIjoiYTJhLWFnZW50LWNhcmQranNvbiJ9",
+            "signature": "cVPCNSR5OM5zVZlCqh2RXW99ifBL3J9uovoLlGN9O56btfQhLk8iSZGGLUk2vJNrJvHtFjGnlR9iPLVRFgjyBw",
+            "header": {
+              "alg": "EdDSA",
+              "kid": "omarchy:meshd:v1",
+              "signer_pubkey_b64": "s8LC5nwj8d8XUoN91L8AIWr/7JB3cbv6J8wVS/wKgto="
+            }
+          },
+          {
+            "protected": "eyJhbGciOiJNTC1EU0EtNjUiLCJpc3N1ZWRfYXRfbXMiOjE3OTcxMjAwMDAwMDAsImpjcyI6dHJ1ZSwia2lkIjoib21hcmNoeTptZXNoZDp2MSIsInB1YmtleV9maW5nZXJwcmludF9zaGEyNTYiOiJkYWUyODE2M2MyYmExZWNiNTQwNDJhMWY3M2FiZjZmODA2ZTAxMTk4OWE5ODBkZjkxM2MzYTY0Yzk1OTdiMTBlIiwic2lnbmVyX2RpZCI6ImRpZDpvbWFyY2h5Om1lc2hkOnZlYzAxIiwidHlwIjoiYTJhLWFnZW50LWNhcmQranNvbiJ9",
+            "signature": "xhBOrrNWuX0oGP6cwgJLZPiHSjC4LnwEPTSgbOZRa87rEFFfOzCiDkxWAOS_UfPMxcUstUu2r3-UqqniSnBHeyg3E0FkIt9Dc2EueBFSZ-dzTECrzXLfDyb-fLm7bqXE-opjLQG-9qBjjW7DxNo1salZrtdeH0jPj15kdDPX1QZohiOOj54Yd1ajfdPmAal6-3bruj8FxbD1XfzkXLtkdLZicygT_fyLzLM1p39Uds_MyTHkyGeaYn0Ve3_DaosYOESkwgowtldL1PrOHL-pSM6f6Ng4b-m7riVdBpJ6aETGivKBRMPfeUZgsldNHZR_emTUV4tL7UhLuiGL1OJfnPVkDV8jp24XdtnqhNCwUUL9o3rfAEsgGwD3Wc4jvwlGu1xCCWfV75OOg5rPY4CgpV3FwFP2MKc4etmL57fY_cjlv9hZLrbwk0R2dzxQi7hVpu4LCssOYklyjJV9T4MMU6lejBbgdMOT-Dkn2y3LTqD5AzW8VLX7Jtn3TgI6C4DqSzLc4AcNZj6sYMgYTvrMOp3RBcrb4RzB_F_CH-LiQpqk-8bIxqERtbpuUXLX2lui9R3o_o2kJUSKHjvYlXF7eKnFi22MFged2qCpv_SoQLUzihj5IJRDrQE0A7DRG6yv2mmOlHmqpbBnv8_ibSRhQMXDWe4r6z7D4_CL8IpaPdJRpIT6O2Zw1zChkK0u85YqW-LBnaoqiZDYbeNCyxh02pPVxWj0GPwAagjlGNlSavkn07fIis3no1sSGRlOrVmiiH8a62nO-mOxdry0dQDjl6qdaaUgf3Nb6lW3P5AdqPbtlc1NoK7fdgyic5NyQ4fIsXyQh4lxvXwOqiXHp8rSXysjVnhhPIhi1JjPWT-yhtwAtcrW0w1ZYoowPZsDFbGdxS37Jzwtmk3807V2xV2UAHBDGC_6f27nQZrRtBMA98kNb0HsDb83Zmi0ABQwVP4ZvH2rpMGCMbWGKtPEm54RlhXKcbqe_ecpTWcJK3B1mrcFtgjkuA1X-5vxQj1POyQMoMLDgbNBRqHDqXky92QjrPXPKXW-i9Nc3AFyc_gmHk1Gz_yFb0cz5b7evx8GyRkH-y-0FPMljfNQaP4soS87FS2qBm2p70OM7o1HSCv0NQZlp5R30XXu1hOmYasZURSFQ58_R2RsG2W3MzqXycYawayV6-ZPLMP_gtqg7OmcsfdgVNNh3ODXQ_LhUlYTiTlElGKOIqYDxZnZZH1BIuejuH_MtM6DOJ_1xVRo5VRMAZektMOgcLhmPqWKHW3WYTTUBkPpkoY6WAvflbPWu_XJwyr29FoUSrTOeX8ISFT3QCZU74sHPoPzc73ymvVXS-5f1bM9KNIr4IF3_KZt0o2Qkuah71rtOmvs8x6yyY8Gr3BC9AbFsQB3qa4Ouz0g6uAb_G-HKNKpRn3WdefLLTu16vigAS4pJUKaMnQQe_1of5zpfSdVQd0qeo2uB87AWnUwpUd-inW8C2BnLfaJgdTa7Km-igKq-uMorTqW-LFQ-C1Rv7piBO-88-AfxYliIIX47ZVQzDdcfNo2kfW43tMIdLDOkla5pEzMtkBNKN01cgvY9-r9DL7Bm-L9U94vZikggjydWxe2oF_2MuQloyxCwP-jL6yMmTiMUoOhJ9zG73LwvQwHe3TjOXXIha139oTbZ7y3jRHruQRRhBGck-d4iwE51ZzGAG_AtP0QoZVpdcmE6gdWAoLhEuuLdcdQZ6KVNUBpaQtwLxed0TMo_yaT4doOeOC5kJ_Ji1nMHjQhigfWZz3gNreJZTya5PxzBqfiCgdSLKyb_98pKIGDdWsmSOKaQZr775w1a6PG_Gyg4f0TpgJRa2EIF3_mN_-ZlwN-_SnMvGcf8oa3dDyiJseOhQK3qjiDnctQLYusk9ZYWI0CwLPG5nAXIIQLgga4FM0IE6PGwY4NtuJn-qXwMT7fTtpbcgHnY7iIvCG7_rW0nTuDo3fglL66BDKWCyhJL--f1B76d_pHu56elgcD_xHZ8FBjZEi18h-onIHw3zCXCdj0nUg9CbhnwZRCehCs1SxNEQGyV_k_THcNJCicqDl4K19jtS4EcVKBnDPLCHTSNHpY5DPtb92F4c0bJO0FAobc-Af2zM0WU46j6DlSZzejujwmxuYD6WpXROCtVl4ZJiOUNfXcnngDYWjlGUCENc3OzcVnBf2NxnZ6PLl0BgMfHHD5bjShVb96LUUBf4WXNUXJE1nVTapOVjOZU93DvIV9Ygq_faCK-E6vXRM6JhyXxYlXWp1o66jDhzcFNpvO4B4lncldxI-VSgxvUd4MpWJdReYF6D1TQgRqr-ufIVCXh2Z_ftxNC4t_jW1VpmFxY48G0BF0RGugV9Ue0gdug6ZUbt9Ww0cIkYlCNd3q31c8n1wtPyRrMzXeKLm2Z9bQuMm4Hv5Dej-kaJfMk6diFbo9WbAHQquQtdta_FC8J2QcLxAELAmAM98Ln_erN2F5agq4TPf2NfFxtTI4l_NflljPHWRGfEgp4mxmsN0h1LHeafB-JlRKrBLBeCQpy060CGQ6pMQoOaSRKjZMrORhqDwwySv5osV1SWOpYILUpgSzk8tCdhzLzpclebFJvHPFurrMngS12IpOFCDbZrL17jNpE3WgWD7FCx26yKn7cAbUzL0WZHcgNUS-CCeA2tA6kagOYIaoS_vYC-kwxtir3D1eykdhLV_yW-b37ioUegTXck4ZnkgFEomKAixtkvylW4qNuiqnPIBzDYLibMni5ZJGk6pVhcwGqfEFsP5n2ljWJHec1o1HO68Wr4ryldjvidK7yJrrTMoeFyvfZUC9kaY9RSEmhNouxjQFw9vVxLZy7U7exu-f-s-1bMsmzkiLddNKnGJHoNWdR4xCKbt-ExKfCqKmgdJUKuFQwpKqnZ0KzCZmBvG6XWXhuMuuRZaHUs-O95Ei9mHNQjoolnCb3xEDCbxaVYFehqQ2JGR7PFN7fYzgjLP1mC2A-IGbxqvnsuWorGTEanA09rF__RMktSfKxQNlK3qKqlAIrbqlB0BNEa5Z36V5df3PDOsmHpKflFYpPEiY5todOntT5jG4BLSeVIQsl2CHNSCy9-3Ra1N56k07UgukgCKyuTr2MGY78mcTG6eqaKJlbh7SPugD_2IaZSR_lOlJvaxyN2vU5i8F0XsAWFB9KoRY-IBeMNnLjHjzngsPJyC-DdvdxTh2_UIuW0C34p_YS7kvZzQ1t2Q-7CPXt3cRe_j4ae54aR4M_TdD-bRfVnPOlhatPtv22K8IgxNC24RLBQZ4iL887RKo73OSTctShQD1WLoeAmvORQKFH7NXuydlanlVHsDqGYLgy3h_Gjj6982F2MEgUh9BZNV2L3GMmHey6HD3pCdxUavB0iPvo6YQ1SMX9gwJQuusUY2yo8rKoHEK6J11gg4IYsixfJeUVujZdKYeuV6-vyKkx9zoS0HJ3_kIGKFUWPE_j3AbKw5h11u4mkidiBAXjQrwKPDwnrKNTwlr1Zvb0tPtBqsDJ061Fb79SkQBSaPJjZVhWIoDDqnldKJEp8Wd44oW1K9uz2RxthBnmJdrFzTCFGbKFqfoIBGaFDGSRNl1TKv6A_ZTTs54cP8hXtaQxl4sm9U9jLPyjAtFxoljL2cwyEkaNa9QsEYYf6ye6st2ws0maWQPA1XI4KkxPiaX4sqv9GXNme0-qWAViylyA041DKYj9R2s56ORGFzgdDpjsbvwMEkXJ2myYdvbAFMzMYWTQbC4rLi-QVUtiHnUiSWU6-8x8mKghDbNUkMGL2JyRPFljsvJpwkqcbpTOVvZ-9jSGE9FlyWEVWqDVl3Hc3TiU0vG8SyQUhTjAtZUbWsAceFkFtWxKCRwnpr4tKZvvLx9q6KD2o7XtZqEnVFub8ODvBVd865UxsvXDjEr0SlZuXEj0c76MAOHjTqls4yPTQagwIE_wxEefrk_i8yuPtB7rAGYxurQMUt6ScLT2uIUNi8_TW_XB03qPBUelkFK2cQ7QemBcQDqmY6yJUTYifsDStDP27_6xYFA3w757LhLbRWWIPb-PLqUTxKMzWzL8VdcRoMHYYf98GWrCyvWQC49NTDukczTTySZIieQqGPmI-UaVh1kfNUrUL0ZgGIbRD7Jkul68F0qKE8JqtTAE5lZEkKYwr_XVZlho8_I6CrLEdhQByJiEPyKRhjL35ga-3grXPbuARnsoxJsmtveDKMssnNEMNWYVFFqU0NDijE2gNsRa0NGRU3tnROSFgHKAoemUROk9tItZQCJg3IlU_a1BjHLwKi9eOk0EVi4Jp-b1zXdE5ycu9UF6s175dvUbefET0JNMfpOxfaDv9uTsYMdLzN-h5gcLWdsf56nu83PHKXOGRvK9foUNGCfqwEySnqVpbIAAAAAAAAAAAAAAAAAAAAAAAAABhATGB0k",
+            "header": {
+              "alg": "ML-DSA-65",
+              "kid": "omarchy:meshd:v1",
+              "pubkey_fingerprint_sha256": "dae28163c2ba1ecb54042a1f73abf6f806e011989a980df913c3a64c9597b10e"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

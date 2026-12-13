@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "omarchy_kit/agent_mesh/acp_client.hpp"
 
+#include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -238,6 +240,41 @@ void AcpClient::connectTransport(
     performInitialize(workspaceDir, {}, {}, {}, true, {}, preferredProtocolVersion);
 }
 
+void AcpClient::setAllowedHarnesses(const QStringList &harnesses) {
+    QStringList clean;
+    for (const QString &raw : harnesses) {
+        const QString h = raw.trimmed().toLower();
+        if (h.isEmpty() || h.contains(QLatin1Char('/')) || h.contains(QLatin1Char('\\')) || h.contains(QLatin1String(".."))) {
+            continue;
+        }
+        if (!clean.contains(h)) {
+            clean.append(h);
+        }
+    }
+    allowedHarnesses_ = clean;
+}
+
+void AcpClient::setPrivacyPolicy(
+    Core::PrivacyTier tier,
+    const QString &privacyLockDir,
+    bool redactContacts
+) {
+    privacyTier_ = tier;
+    privacyLockDir_ = privacyLockDir.trimmed();
+    redactContacts_ = redactContacts;
+}
+
+void AcpClient::cancel() {
+    if (!connected_ || sessionId_.isEmpty() || (!proc_ && !customSender_)) {
+        return;
+    }
+    writeJsonObject(QJsonObject{
+        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+        {QStringLiteral("method"), QStringLiteral("session/cancel")},
+        {QStringLiteral("params"), QJsonObject{{QStringLiteral("sessionId"), sessionId_}}},
+    });
+}
+
 void AcpClient::connectAsync(
     const QString &harness,
     const QString &workspaceDir,
@@ -249,7 +286,7 @@ void AcpClient::connectAsync(
     bool mockMode
 ) {
     const QString targetHarness = harness.trimmed().isEmpty() ? QStringLiteral("agy") : harness.trimmed().toLower();
-    if (targetHarness != QLatin1String("agy") && targetHarness != QLatin1String("opencode")) {
+    if (!allowedHarnesses_.contains(targetHarness)) {
         disconnectClient();
         return;
     }
@@ -288,6 +325,7 @@ void AcpClient::connectAsync(
     QDir().mkpath(workspaceDir);
 
     proc_ = new QProcess(this);
+    Core::PidfdProcessGuard::installChildModifier(*proc_, /*killOnParentDeath=*/true);
     proc_->setWorkingDirectory(workspaceDir);
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     if (!bearerToken.isEmpty()) {
@@ -300,6 +338,7 @@ void AcpClient::connectAsync(
 
     connect(proc_, &QProcess::readyReadStandardOutput, this, &AcpClient::handleStdout);
     connect(proc_, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this] {
+        processGuard_.reset();
         const auto callbacks = pending_;
         pending_.clear();
         for (const auto &cb : callbacks) {
@@ -318,6 +357,7 @@ void AcpClient::connectAsync(
         emit promptFailed(QStringLiteral("Failed to start %1 acp").arg(targetHarness));
         return;
     }
+    (void)processGuard_.attach(proc_->processId());
 
     performInitialize(workspaceDir, selfExePath, liveOrigin, bearerToken, mcpAlreadyRegistered, preferredModel, 2);
 }
@@ -495,21 +535,38 @@ void AcpClient::setConfigOption(const QString &configId, const QString &value) {
 }
 
 void AcpClient::disconnectClient() {
+    if (connected_ && !sessionId_.isEmpty() && (proc_ || customSender_)) {
+        cancel();
+    }
     pending_.clear();
     readBuf_.clear();
     sessionId_.clear();
     customSender_ = nullptr;
     if (proc_) {
-        proc_->disconnect();
-        if (proc_->state() != QProcess::NotRunning) {
-            proc_->terminate();
-            if (!proc_->waitForFinished(800)) {
-                proc_->kill();
-            }
-        }
-        proc_->deleteLater();
+        QProcess *oldProc = proc_;
         proc_ = nullptr;
+        oldProc->disconnect();
+        if (oldProc->state() != QProcess::NotRunning) {
+            if (!processGuard_.isAttached() && oldProc->processId() > 0) {
+                (void)processGuard_.attach(oldProc->processId());
+            }
+            if (processGuard_.isAttached()) {
+                (void)processGuard_.terminateGroupGracefully(nullptr, 500);
+            } else {
+                oldProc->terminate();
+            }
+            connect(oldProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), oldProc, &QObject::deleteLater);
+            QTimer::singleShot(1500, oldProc, [oldProc]() {
+                if (oldProc->state() != QProcess::NotRunning) {
+                    oldProc->kill();
+                }
+                oldProc->deleteLater();
+            });
+        } else {
+            oldProc->deleteLater();
+        }
     }
+    processGuard_.reset();
     if (connected_) {
         connected_ = false;
         emit connectedChanged();
@@ -517,9 +574,20 @@ void AcpClient::disconnectClient() {
 }
 
 void AcpClient::sendPrompt(const QString &systemContext, const QString &userMessage) {
+    const LockDirInspection shield = PrivacyShieldLock::inspectLockDir(privacyLockDir_, /*unlinkStale=*/false);
+    const Core::PrivacyRedactor redactor;
+    const Core::LlmGuardResult sysGuard = redactor.guardForLlm(systemContext, privacyTier_, redactContacts_, shield.shieldActive);
+    const Core::LlmGuardResult usrGuard = redactor.guardForLlm(userMessage, privacyTier_, redactContacts_, shield.shieldActive);
+    if (sysGuard.blocked || usrGuard.blocked) {
+        emit promptFailed(QStringLiteral("privacy_egress_blocked"));
+        return;
+    }
+    const QString safeSystem = sysGuard.text;
+    const QString safeUser = usrGuard.text;
+
     if (mockMode_ && connected_) {
-        QTimer::singleShot(40, this, [this, userMessage] {
-            const QString reply = QStringLiteral("OS Agent ready: \"%1\".").arg(userMessage);
+        QTimer::singleShot(40, this, [this, safeUser] {
+            const QString reply = QStringLiteral("OS Agent ready: \"%1\".").arg(safeUser);
             emit chunkReceived(reply);
             emit promptCompleted(reply);
         });
@@ -531,9 +599,9 @@ void AcpClient::sendPrompt(const QString &systemContext, const QString &userMess
     }
 
     accumulatedText_.clear();
-    const QString fullPrompt = systemContext.isEmpty()
-        ? userMessage
-        : (systemContext + QStringLiteral("\n\nOperator request: ") + userMessage);
+    const QString fullPrompt = safeSystem.isEmpty()
+        ? safeUser
+        : (safeSystem + QStringLiteral("\n\nOperator request: ") + safeUser);
     QJsonArray content;
     content.append(QJsonObject{
         {QStringLiteral("type"), QStringLiteral("text")},
@@ -645,6 +713,11 @@ void AcpClient::handleMessage(const QJsonObject &msg) {
 }
 
 void AcpClient::handleSessionUpdate(const QJsonObject &params) {
+    const QString msgSid = params.value(QStringLiteral("sessionId")).toString().trimmed();
+    if (!sessionId_.isEmpty() && msgSid != sessionId_) {
+        return;
+    }
+
     const QJsonObject update = params.contains(QStringLiteral("update"))
         ? params.value(QStringLiteral("update")).toObject()
         : params;
@@ -660,6 +733,14 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
             accumulatedText_ += text;
             emit chunkReceived(text);
         }
+    } else if (kind == QLatin1String("agent_thought_chunk")) {
+        QString text = update.value(QStringLiteral("content")).toObject().value(QStringLiteral("text")).toString();
+        if (text.isEmpty()) {
+            text = update.value(QStringLiteral("text")).toString();
+        }
+        if (!text.isEmpty()) {
+            emit thoughtChunkReceived(text);
+        }
     } else if (kind == QLatin1String("tool_call")) {
         const QString name = update.value(QStringLiteral("name")).toString();
         QString label = update.value(QStringLiteral("title")).toString();
@@ -670,10 +751,26 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
             label = QStringLiteral("Running tool...");
         }
         emit toolCallStarted(label);
+    } else if (kind == QLatin1String("tool_call_update")) {
+        emit toolCallUpdated(update);
+    } else if (kind == QLatin1String("plan")) {
+        emit planUpdated(update);
+    } else if (kind == QLatin1String("session_info_update")) {
+        emit sessionInfoUpdated(update);
     }
 }
 
 void AcpClient::handlePermissionRequest(const QJsonValue &id, const QJsonObject &params) {
+    const QString msgSid = params.value(QStringLiteral("sessionId")).toString().trimmed();
+    if (!sessionId_.isEmpty() && msgSid != sessionId_) {
+        writeJsonObject(QJsonObject{
+            {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+            {QStringLiteral("id"), id},
+            {QStringLiteral("result"),
+             QJsonObject{{QStringLiteral("outcome"), QJsonObject{{QStringLiteral("outcome"), QStringLiteral("cancelled")}}}}},
+        });
+        return;
+    }
     const QJsonObject toolCall = params.value(QStringLiteral("toolCall")).toObject();
     const QJsonArray options = params.value(QStringLiteral("options")).toArray();
 
