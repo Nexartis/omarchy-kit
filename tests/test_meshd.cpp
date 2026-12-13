@@ -412,15 +412,49 @@ private slots:
         QCOMPARE(statusAfterReject.value(QStringLiteral("result")).toObject().value(QStringLiteral("effective_tier")).toString(), QStringLiteral("local_only"));
         QCOMPARE(statusAfterReject.value(QStringLiteral("result")).toObject().value(QStringLiteral("egress_blocked")).toBool(), true);
 
-        // Trusted UI caller IS permitted to downgrade active shield from local_only -> confidential
+        // Non-UI peer MUST NOT overwrite context_id on an active held shield lock!
+        const QJsonObject ctxMutateDenied = daemon.dispatchRpc(
+            QStringLiteral("privacy.shield.enable"),
+            QJsonObject{
+                {QStringLiteral("shield_id"), QStringLiteral("s1")},
+                {QStringLiteral("context_id"), QStringLiteral("healthcare")},
+                {QStringLiteral("tier"), QStringLiteral("local_only")},
+            },
+            1031,
+            normalPeer
+        );
+        QCOMPARE(ctxMutateDenied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+        const QJsonObject statusAfterCtxReject = daemon.dispatchRpc(QStringLiteral("privacy.status"), QJsonObject{}, 1032, trustedUi);
+        const QJsonArray locksAfterCtxReject = statusAfterCtxReject.value(QStringLiteral("result")).toObject().value(QStringLiteral("active_locks")).toArray();
+        QCOMPARE(locksAfterCtxReject.size(), 1);
+        QCOMPARE(locksAfterCtxReject.first().toObject().value(QStringLiteral("context_id")).toString(), QStringLiteral("personal"));
+
+        // Trusted UI caller IS permitted to change context_id and downgrade active shield from local_only -> confidential
         const QJsonObject uiDowngrade = daemon.dispatchRpc(
             QStringLiteral("privacy.shield.enable"),
-            QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s1")}, {QStringLiteral("tier"), QStringLiteral("confidential")}},
+            QJsonObject{
+                {QStringLiteral("shield_id"), QStringLiteral("s1")},
+                {QStringLiteral("context_id"), QStringLiteral("healthcare")},
+                {QStringLiteral("tier"), QStringLiteral("confidential")},
+            },
             104,
             trustedUi
         );
         QVERIFY(uiDowngrade.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
         QCOMPARE(uiDowngrade.value(QStringLiteral("result")).toObject().value(QStringLiteral("lock")).toObject().value(QStringLiteral("tier")).toString(), QStringLiteral("confidential"));
+        QCOMPARE(uiDowngrade.value(QStringLiteral("result")).toObject().value(QStringLiteral("lock")).toObject().value(QStringLiteral("context_id")).toString(), QStringLiteral("healthcare"));
+
+        // Non-UI peer omitting context_id (defaults to activeContextId "personal") MUST NOT overwrite "healthcare" on s1!
+        const QJsonObject implicitCtxMutateDenied = daemon.dispatchRpc(
+            QStringLiteral("privacy.shield.enable"),
+            QJsonObject{
+                {QStringLiteral("shield_id"), QStringLiteral("s1")},
+                {QStringLiteral("tier"), QStringLiteral("local_only")},
+            },
+            1041,
+            normalPeer
+        );
+        QCOMPARE(implicitCtxMutateDenied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
 
         // P0 #1: Sandboxed and browser peers denied on all privileged state/inbox methods!
         const QList<QPair<QString, QJsonObject>> privilegedCalls{

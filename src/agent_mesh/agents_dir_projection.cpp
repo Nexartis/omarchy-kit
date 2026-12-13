@@ -4,12 +4,16 @@
 #include "omarchy_kit/core/fs_util.hpp"
 
 #include <QDir>
-#include <QFileInfo>
+#include <QFile>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QUrl>
 
+#include <algorithm>
 #include <cerrno>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -188,52 +192,172 @@ QVector<AcpAgentManifest> AgentsDirProjection::loadAgentsDir(
     QStringList *warningsOut
 ) {
     QVector<AcpAgentManifest> out;
-    const QString dirPath = agentsDir.trimmed().isEmpty() ? defaultAgentsDir() : agentsDir.trimmed();
-    struct stat dirSt {};
-    const QByteArray rawDir = QFile::encodeName(dirPath);
-    if (::lstat(rawDir.constData(), &dirSt) != 0) {
-        if (errno != ENOENT && warningsOut) {
-            warningsOut->append(QStringLiteral("agents.d lstat failed: ") + dirPath);
+    const QString rawInput = agentsDir.trimmed().isEmpty() ? defaultAgentsDir() : agentsDir.trimmed();
+    if (rawInput.contains(QChar(u'\0'))) {
+        if (warningsOut) {
+            warningsOut->append(QStringLiteral("agents.d path contains NUL byte"));
         }
         return out;
     }
-    if (!S_ISDIR(dirSt.st_mode)
-        || S_ISLNK(dirSt.st_mode)
+    const QString dirPath = QDir::cleanPath(rawInput);
+    if (dirPath.isEmpty() || !QDir::isAbsolutePath(dirPath) || dirPath == QLatin1String("/")) {
+        if (warningsOut) {
+            warningsOut->append(QStringLiteral("agents.d path must be a non-root absolute directory: ") + rawInput);
+        }
+        return out;
+    }
+
+    const QByteArray rawDir = QFile::encodeName(dirPath);
+    const int dirFd = ::open(rawDir.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dirFd < 0) {
+        if (errno != ENOENT && warningsOut) {
+            warningsOut->append(
+                QStringLiteral("agents.d open failed (%1): %2")
+                    .arg(QString::fromLocal8Bit(std::strerror(errno)), dirPath)
+            );
+        }
+        return out;
+    }
+
+    struct stat dirSt {};
+    if (::fstat(dirFd, &dirSt) != 0
+        || !S_ISDIR(dirSt.st_mode)
         || dirSt.st_uid != ::geteuid()
         || (dirSt.st_mode & 0022) != 0) {
+        ::close(dirFd);
         if (warningsOut) {
             warningsOut->append(QStringLiteral("agents.d failed directory/symlink/ownership/mode check: ") + dirPath);
         }
         return out;
     }
-    const QDir dir(dirPath);
-    if (!dir.exists()) {
+
+    DIR *dirStream = ::fdopendir(dirFd);
+    if (!dirStream) {
+        const int errNo = errno;
+        ::close(dirFd);
+        if (warningsOut) {
+            warningsOut->append(
+                QStringLiteral("agents.d fdopendir failed (%1): %2")
+                    .arg(QString::fromLocal8Bit(std::strerror(errNo)), dirPath)
+            );
+        }
         return out;
     }
+    struct DirGuard {
+        DIR *ptr = nullptr;
+        ~DirGuard() {
+            if (ptr) {
+                ::closedir(ptr);
+            }
+        }
+    } dirGuard{dirStream};
 
-    // Pure static file reading (O_NOFOLLOW + fstat) with ZERO subprocess execution.
-    const QStringList files = dir.entryList({QStringLiteral("*.json")}, QDir::Files | QDir::NoSymLinks, QDir::Name);
-    for (const QString &fileName : files) {
-        const QString fullPath = dir.filePath(fileName);
-        QString readErr;
-        const auto raw = Core::FsUtil::readOwnedFileStrict(fullPath, /*requireOwnerOnlyMode=*/false, kMaxManifestBytes, &readErr);
-        if (!raw.has_value()) {
-            if (warningsOut) warningsOut->append(fileName + QStringLiteral(": ") + readErr);
+    struct EntryName {
+        QByteArray raw;
+        QString decoded;
+    };
+    QVector<EntryName> entries;
+    while (dirent *ent = ::readdir(dirStream)) {
+        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) {
             continue;
         }
+        const QByteArray rawName(ent->d_name);
+        if (!rawName.endsWith(".json")) {
+            continue;
+        }
+        entries.append(EntryName{rawName, QFile::decodeName(rawName)});
+    }
+    std::sort(entries.begin(), entries.end(), [](const EntryName &a, const EntryName &b) {
+        return a.decoded < b.decoded;
+    });
+
+    const int verifiedDirFd = ::dirfd(dirStream);
+    // Pure static fd-based reading (openat + O_NOFOLLOW + fstat) with ZERO subprocess execution.
+    for (const EntryName &entry : entries) {
+        const int fileFd = ::openat(
+            verifiedDirFd,
+            entry.raw.constData(),
+            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        );
+        if (fileFd < 0) {
+            if (warningsOut) {
+                warningsOut->append(
+                    entry.decoded + QStringLiteral(": openat failed: ")
+                    + QString::fromLocal8Bit(std::strerror(errno))
+                );
+            }
+            continue;
+        }
+        struct FdGuard {
+            int fd = -1;
+            ~FdGuard() {
+                if (fd >= 0) {
+                    ::close(fd);
+                }
+            }
+        } fileGuard{fileFd};
+
+        QString readErr;
+        if (!Core::FsUtil::verifyOwnedRegularFileFd(
+                fileFd,
+                ::geteuid(),
+                /*requireOwnerOnlyMode=*/false,
+                kMaxManifestBytes,
+                &readErr)) {
+            if (warningsOut) {
+                warningsOut->append(entry.decoded + QStringLiteral(": ") + readErr);
+            }
+            continue;
+        }
+
+        QByteArray raw;
+        char buf[8192];
+        bool readOk = true;
+        for (;;) {
+            const ssize_t n = ::read(fileFd, buf, sizeof(buf));
+            if (n > 0) {
+                if (static_cast<qint64>(raw.size() + n) > kMaxManifestBytes) {
+                    readErr = QStringLiteral("file exceeded maximum read cap");
+                    readOk = false;
+                    break;
+                }
+                raw.append(buf, static_cast<qsizetype>(n));
+                continue;
+            }
+            if (n == 0) {
+                break;
+            }
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                continue;
+            }
+            readErr = QStringLiteral("read failed: ") + QString::fromLocal8Bit(std::strerror(errno));
+            readOk = false;
+            break;
+        }
+        if (!readOk) {
+            if (warningsOut) {
+                warningsOut->append(entry.decoded + QStringLiteral(": ") + readErr);
+            }
+            continue;
+        }
+
         QJsonParseError jErr;
-        const QJsonDocument doc = QJsonDocument::fromJson(*raw, &jErr);
+        const QJsonDocument doc = QJsonDocument::fromJson(raw, &jErr);
         if (jErr.error != QJsonParseError::NoError || !doc.isObject()) {
-            if (warningsOut) warningsOut->append(fileName + QStringLiteral(": invalid JSON"));
+            if (warningsOut) {
+                warningsOut->append(entry.decoded + QStringLiteral(": invalid JSON"));
+            }
             continue;
         }
         QString parseErr;
         auto parsed = AcpAgentManifest::fromJson(doc.object(), &parseErr);
         if (!parsed.has_value()) {
-            if (warningsOut) warningsOut->append(fileName + QStringLiteral(": ") + parseErr);
+            if (warningsOut) {
+                warningsOut->append(entry.decoded + QStringLiteral(": ") + parseErr);
+            }
             continue;
         }
-        parsed->sourceFile = fullPath;
+        parsed->sourceFile = dirPath + QLatin1Char('/') + entry.decoded;
         out.append(*parsed);
     }
     return out;
@@ -297,7 +421,7 @@ QJsonObject AgentsDirProjection::projectCombinedWellKnownCard(
         {QStringLiteral("name"), serviceName},
         {QStringLiteral("description"), QStringLiteral("Omarchy Local Mesh Agent Directory Projection")},
         {QStringLiteral("url"), serviceUrl},
-        {QStringLiteral("version"), QStringLiteral("0.1.1")},
+        {QStringLiteral("version"), QStringLiteral("0.1.2")},
         {QStringLiteral("protocolVersion"), QStringLiteral("0.3.0")},
         {QStringLiteral("defaultInputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},
         {QStringLiteral("defaultOutputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},

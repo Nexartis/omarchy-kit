@@ -208,7 +208,7 @@ QString MeshDaemon::socketPath() const {
 Core::HealthV2Report MeshDaemon::healthReport() const {
     Core::HealthV2Report rep;
     rep.service = QStringLiteral("omarchy-meshd");
-    rep.version = QStringLiteral("0.1.1");
+    rep.version = QStringLiteral("0.1.2");
     rep.bootId = bootId_;
     rep.epoch = 1;
     rep.activeContextId = options_.activeContextId;
@@ -444,12 +444,20 @@ QJsonObject MeshDaemon::handlePrivacyShieldEnable(
 
     ActiveShieldLockInfo info;
     if (auto it = heldLocks_.find(shieldId); it != heldLocks_.end() && it->second && it->second->isHeld()) {
-        const Core::PrivacyTier existingTier = Core::parsePrivacyTier(it->second->info().tier);
+        const ActiveShieldLockInfo existingInfo = it->second->info();
+        const Core::PrivacyTier existingTier = Core::parsePrivacyTier(existingInfo.tier);
         if (privacyTierRank(tier) < privacyTierRank(existingTier) && !peer.isTrustedUiScope) {
             return Core::makeJsonRpcError(
                 id,
                 Core::kJsonRpcAccessDenied,
                 QStringLiteral("trusted UI scope required to downgrade active privacy shield tier")
+            );
+        }
+        if (ctxId != existingInfo.contextId && !peer.isTrustedUiScope) {
+            return Core::makeJsonRpcError(
+                id,
+                Core::kJsonRpcAccessDenied,
+                QStringLiteral("trusted UI scope required to change context_id on active privacy shield lock")
             );
         }
         QString err;

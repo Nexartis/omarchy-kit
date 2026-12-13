@@ -4,6 +4,13 @@ All notable changes to Nexartis OmarchyKit are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-13
+
+### Security
+- **Restored `PeerProvenance` Kernel Verification Under `systemd --user` (`systemd/omarchy-meshd.service.in`):** Removed `PrivateTmp=yes` (which forces a child user+mount namespace under unprivileged `systemd --user`, breaking kernel `/proc/<pid>/exe` and `/proc/<pid>/ns/*` `PeerProvenance` checks against host desktop callers) while retaining `UMask=0077`, `NoNewPrivileges=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`, `RestrictSUIDSGID=yes`, `LimitCORE=0`, `MemoryDenyWriteExecute=yes`, `RestrictNamespaces=yes`, `RestrictAddressFamilies=AF_UNIX`, and `SystemCallArchitectures=native`.
+- **Blocked Non-UI `context_id` Mutation on Active Shield Locks (`MeshDaemon::handlePrivacyShieldEnable`):** When `heldLocks_` already holds `shield_id`, non-trusted-UI callers are refused (`kJsonRpcAccessDenied`) if the requested `context_id` differs from the active lock's `context_id`, in addition to tier-downgrade refusal.
+- **Eliminated Trailing-Slash Symlink & Directory TOCTOU in `AgentsDirProjection::loadAgentsDir()`:** Normalized paths with `QDir::cleanPath()`, refused empty/relative/`"/"` paths, opened the directory with `open(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` + `fstat()` (`S_ISDIR`, `st_uid == geteuid()`, `(st_mode & 0022) == 0`) + `fdopendir()`/`readdir()`, and read manifest files strictly via `openat(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)` + `verifyOwnedRegularFileFd()`.
+
 ## [0.1.1] - 2026-12-13
 
 ### Security

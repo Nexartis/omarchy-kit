@@ -12,7 +12,7 @@
 int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("minimal-daemon"));
-    app.setApplicationVersion(QStringLiteral("0.1.1"));
+    app.setApplicationVersion(QStringLiteral("0.1.2"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral(

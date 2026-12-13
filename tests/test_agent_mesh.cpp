@@ -1085,6 +1085,22 @@ private slots:
             QVERIFY(AgentsDirProjection::loadAgentsDir(symAgentsDir, &symWarnings).isEmpty());
             QVERIFY(!symWarnings.isEmpty());
 
+            // Symlink with trailing slash(es) MUST ALSO be rejected (POSIX lstat trailing-slash bypass regression)
+            QStringList trailingSymWarnings;
+            QVERIFY(AgentsDirProjection::loadAgentsDir(symAgentsDir + QStringLiteral("/"), &trailingSymWarnings).isEmpty());
+            QVERIFY(!trailingSymWarnings.isEmpty());
+            QStringList multiSlashSymWarnings;
+            QVERIFY(AgentsDirProjection::loadAgentsDir(symAgentsDir + QStringLiteral("///"), &multiSlashSymWarnings).isEmpty());
+            QVERIFY(!multiSlashSymWarnings.isEmpty());
+
+            // Relative and root paths MUST be rejected fail-closed
+            QStringList relWarnings;
+            QVERIFY(AgentsDirProjection::loadAgentsDir(QStringLiteral("relative/agents.d"), &relWarnings).isEmpty());
+            QVERIFY(!relWarnings.isEmpty());
+            QStringList rootWarnings;
+            QVERIFY(AgentsDirProjection::loadAgentsDir(QStringLiteral("/"), &rootWarnings).isEmpty());
+            QVERIFY(!rootWarnings.isEmpty());
+
             const QString badModeDir = tmp.path() + QStringLiteral("/agents_world_writable");
             QVERIFY(FsUtil::ensurePrivateDir0700(badModeDir));
             QCOMPARE(::chmod(QFile::encodeName(badModeDir).constData(), 0777), 0);
