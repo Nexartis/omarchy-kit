@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QVector>
 
+#include <array>
 #include <optional>
 
 namespace OmarchyKit::AgentMesh {
@@ -71,13 +72,53 @@ struct InboundAdmissionDecision {
     QJsonObject toJson() const;
 };
 
+// Explicit safe read-only message kinds permitted to enter a `local_only` context
+// (still downgraded to `quarantine_untrusted` memory mode). All other/mutation kinds
+// (e.g. "patch_config", "execute_tool", "delete", "upsert") are rejected fail-closed.
+inline constexpr std::array<const char *, 7> kLocalOnlySafeReadKinds = {
+    "message",
+    "notification",
+    "status",
+    "note",
+    "ack",
+    "summary",
+    "presence",
+};
+
+// Strict inbound mesh payload schema filter:
+// - Enforces per-kind allowed keys, stripping all unknown keys into `strippedKeysOut`.
+// - Enforces payload byte size (`maxBytes`) and per-string length limits.
+// - Sanitizes all string values through Core::PrivacyRedactor::escapeUntrustedTags()
+//   (stripping invisible/BiDi/Unicode Tag smuggling controls and escaping `<untrusted>` tags).
+class InboundSchemaFilter {
+public:
+    static constexpr int kDefaultMaxPayloadBytes = 16384;
+    static constexpr int kMinMaxPayloadBytes = 256;
+    static constexpr int kMaxAllowedPayloadBytes = 262144;
+    static constexpr int kMaxStringChars = 4096;
+    static constexpr int kMaxMetadataStringChars = 512;
+    static constexpr int kMaxMetadataKeys = 16;
+    static constexpr int kMaxArrayItems = 32;
+
+    static QStringList allowedKeysForKind(const QString &kind);
+
+    static QJsonObject filterPayload(
+        const QString &kind,
+        const QJsonObject &payload,
+        QStringList *strippedKeysOut = nullptr,
+        int maxBytes = kDefaultMaxPayloadBytes
+    );
+};
+
 // Per-peer, per-context inbound shaping backed by `peer_admission_policies`
 // with closed refusal taxonomy logged to `oplog`.
-// SECURITY INVARIANT: `local_only` contexts NEVER admit remote write or override.
+// SECURITY INVARIANT: `local_only` contexts NEVER admit remote write or override,
+// and ONLY permit kinds listed in `kLocalOnlySafeReadKinds`.
 class PeerAdmissionPolicyStore {
 public:
     explicit PeerAdmissionPolicyStore(SqliteStore *store);
 
+    static bool isLocalOnlySafeReadKind(const QString &kind);
     static bool isRemoteWriteOrOverrideKind(const QString &kind);
     static bool isValidContextSlug(const QString &contextId);
 

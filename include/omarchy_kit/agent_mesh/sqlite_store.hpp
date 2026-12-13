@@ -169,6 +169,86 @@ struct OplogRecord {
     QJsonObject toJson() const;
 };
 
+struct PendingElicitationRow {
+    QString elicitationId;
+    QString taskId;
+    QString callerId;
+    QString mode = QStringLiteral("form");
+    QString message;
+    QJsonObject requestedSchema;
+    QString url;
+    QString status = QStringLiteral("pending"); // pending | accepted | declined | cancelled | expired
+    QJsonObject response;
+    qint64 createdAtMs = 0;
+    qint64 updatedAtMs = 0;
+    qint64 expiresAtMs = 0;
+    HlcTimestamp hlc;
+
+    QJsonObject toJson() const;
+};
+
+struct GateChallengeRow {
+    QString challengeId;
+    QString nonce;
+    QString tier = QStringLiteral("exception_gate");
+    QString actionKind;
+    QString riskClass = QStringLiteral("destructive");
+    QString contextId = QStringLiteral("personal");
+    QString scope;
+    QString summary;
+    QString proposalDigest;
+    qint64 createdAtMs = 0;
+    qint64 armedAtMs = 0;
+    qint64 expiresAtMs = 0;
+    QString status = QStringLiteral("pending");
+    QString authMethod;
+    HlcTimestamp hlc;
+
+    QJsonObject toJson() const;
+};
+
+struct TaskGroupRow {
+    QString groupId;
+    QString parentTaskId;
+    QString policy = QStringLiteral("collect_all");
+    int maxConcurrency = 4;
+    int totalItems = 0;
+    int completedItems = 0;
+    int failedItems = 0;
+    int cancelledItems = 0;
+    QString status = QStringLiteral("running"); // running | completed | failed | cancelled
+    QJsonObject summary;
+    qint64 createdAtMs = 0;
+    qint64 updatedAtMs = 0;
+    HlcTimestamp hlc;
+
+    QJsonObject toJson() const;
+};
+
+struct SqliteTaskRow {
+    QString taskId;
+    QString callerId;
+    qint64 callerPid = -1;
+    QString method;
+    QString toolName;
+    QString status = QStringLiteral("working");
+    QString statusMessage;
+    QJsonObject request;
+    QJsonObject result;
+    QJsonObject elicitation;
+    qint64 ttlMs = 300000;
+    int pollIntervalMs = 250;
+    QString idempotencyKey;
+    QString parentTaskId;
+    QString groupId;
+    HlcTimestamp hlc;
+    qint64 createdAtMs = 0;
+    qint64 updatedAtMs = 0;
+    qint64 expiresAtMs = 0;
+
+    QJsonObject toJson() const;
+};
+
 class SqliteStatement {
 public:
     SqliteStatement(sqlite3 *db, const char *sql);
@@ -274,7 +354,7 @@ public:
     );
     bool markLocalPrekeyState(const QString &kid, const QString &state, qint64 retiredAtMs, QString *errorOut = nullptr);
 
-    // Tamper-evident hash-chained oplog
+    // Tamper-evident hash-chained oplog (pre-TX PQC signing outside BEGIN IMMEDIATE)
     OplogRecord appendOplog(
         const QString &contextId,
         const QString &action,
@@ -286,8 +366,62 @@ public:
     );
     QVector<OplogRecord> recentOplog(int limit = 50, const QString &contextIdFilter = {}) const;
 
+    // Schema v2: Durable pending elicitations
+    bool upsertPendingElicitation(const PendingElicitationRow &row, QString *errorOut = nullptr);
+    std::optional<PendingElicitationRow> getPendingElicitation(const QString &elicitationId) const;
+    QVector<PendingElicitationRow> listPendingElicitations(
+        const QString &taskId = {},
+        bool onlyPending = true,
+        int limit = 200
+    ) const;
+    bool resolvePendingElicitation(
+        const QString &elicitationId,
+        const QString &status,
+        const QJsonObject &response = {},
+        QString *errorOut = nullptr
+    );
+    int pruneExpiredPendingElicitations(qint64 nowMs = 0);
+
+    // Schema v2: Durable ActionGate challenges & consumed nonces
+    bool upsertGateChallenge(const GateChallengeRow &row, QString *errorOut = nullptr);
+    std::optional<GateChallengeRow> getGateChallenge(const QString &challengeId) const;
+    bool updateGateChallengeArmedAt(const QString &challengeId, qint64 armedAtMs, QString *errorOut = nullptr);
+    bool updateGateChallengeResolution(
+        const QString &challengeId,
+        const QString &status,
+        const QString &authMethod = {},
+        QString *errorOut = nullptr
+    );
+    QVector<GateChallengeRow> listGateChallenges(const QString &statusFilter = {}, int limit = 200) const;
+    int pruneExpiredGateChallenges(qint64 nowMs = 0);
+
+    bool isNonceConsumed(const QString &nonce) const;
+    bool consumeNonce(
+        const QString &nonce,
+        const QString &challengeId,
+        qint64 expiresAtMs,
+        qint64 consumedAtMs = 0,
+        QString *errorOut = nullptr
+    );
+    int pruneExpiredNonces(qint64 nowMs = 0);
+
+    // Schema v2: Durable TaskGroup coordination records
+    bool upsertTaskGroup(const TaskGroupRow &row, QString *errorOut = nullptr);
+    std::optional<TaskGroupRow> getTaskGroup(const QString &groupId) const;
+    QVector<TaskGroupRow> listTaskGroups(const QString &statusFilter = {}, int limit = 200) const;
+
+    // Schema v2: MCP task idempotency, group, and parent-child lookups
+    std::optional<SqliteTaskRow> findTaskByIdempotencyKey(
+        const QString &callerId,
+        const QString &idempotencyKey,
+        qint64 nowMs = 0
+    ) const;
+    QVector<SqliteTaskRow> listTasksByGroupId(const QString &groupId, int limit = 200) const;
+    QVector<SqliteTaskRow> listChildTasks(const QString &parentTaskId, int limit = 200) const;
+
 private:
     bool runMigrationsLocked(QString *errorOut);
+    QString queryOplogTailHashLocked() const;
     HlcTimestamp tickHlcLocked();
     OplogRecord appendOplogLocked(
         const QString &contextId,
@@ -305,6 +439,7 @@ private:
     SqliteStoreOpenOptions options_;
     qint64 lastWallMs_ = 0;
     qint64 lastLogical_ = 0;
+    QString tailEntryHash_;
 };
 
 } // namespace OmarchyKit::AgentMesh

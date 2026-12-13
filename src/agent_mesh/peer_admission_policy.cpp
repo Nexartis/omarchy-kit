@@ -47,7 +47,271 @@ QStringList parseJsonStringArray(const QString &raw) {
     return out;
 }
 
+QString sanitizeBoundedString(const QString &raw, int maxChars) {
+    // First bound raw length to avoid quadratic work on huge inputs, then escape & re-bound.
+    const int preLimit = std::max(64, maxChars * 2);
+    const QString clipped = raw.size() > preLimit ? raw.left(preLimit) : raw;
+    QString escaped = Core::PrivacyRedactor::escapeUntrustedTags(clipped);
+    if (escaped.size() > maxChars) {
+        escaped.truncate(maxChars);
+        // Avoid leaving a dangling high surrogate at the end.
+        if (!escaped.isEmpty() && escaped.at(escaped.size() - 1).isHighSurrogate()) {
+            escaped.chop(1);
+        }
+    }
+    return escaped;
+}
+
+QJsonValue sanitizeNestedValue(const QJsonValue &val, int depth, int maxStrChars) {
+    if (val.isString()) {
+        return QJsonValue(sanitizeBoundedString(val.toString(), maxStrChars));
+    }
+    if (val.isBool() || val.isDouble() || val.isNull()) {
+        return val;
+    }
+    if (depth >= 2) {
+        return QJsonValue(QJsonValue::Undefined);
+    }
+    if (val.isArray()) {
+        QJsonArray out;
+        const QJsonArray arr = val.toArray();
+        const qsizetype limit = std::min<qsizetype>(arr.size(), InboundSchemaFilter::kMaxArrayItems);
+        for (qsizetype i = 0; i < limit; ++i) {
+            const QJsonValue sv = sanitizeNestedValue(arr.at(i), depth + 1, maxStrChars);
+            if (!sv.isUndefined()) {
+                out.append(sv);
+            }
+        }
+        return out;
+    }
+    if (val.isObject()) {
+        QJsonObject out;
+        const QJsonObject obj = val.toObject();
+        QStringList keys = obj.keys();
+        std::sort(keys.begin(), keys.end());
+        int kept = 0;
+        for (const QString &k : keys) {
+            if (kept >= InboundSchemaFilter::kMaxMetadataKeys) {
+                break;
+            }
+            const QString cleanKey = sanitizeBoundedString(k.trimmed(), 64);
+            if (cleanKey.isEmpty()) {
+                continue;
+            }
+            const QJsonValue sv = sanitizeNestedValue(obj.value(k), depth + 1, maxStrChars);
+            if (!sv.isUndefined()) {
+                out.insert(cleanKey, sv);
+                ++kept;
+            }
+        }
+        return out;
+    }
+    return QJsonValue(QJsonValue::Undefined);
+}
+
+QString truncateStringToFitBytes(const QJsonObject &base, const QString &key, const QString &value, int maxBytes) {
+    int lo = 0;
+    int hi = static_cast<int>(value.size());
+    QString best;
+    while (lo <= hi) {
+        const int mid = lo + (hi - lo) / 2;
+        QString candidate = value.left(mid);
+        if (!candidate.isEmpty() && candidate.at(candidate.size() - 1).isHighSurrogate()) {
+            candidate.chop(1);
+        }
+        QJsonObject probe = base;
+        probe.insert(key, candidate);
+        const qsizetype bytes = QJsonDocument(probe).toJson(QJsonDocument::Compact).size();
+        if (bytes <= maxBytes) {
+            best = candidate;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return best;
+}
+
 } // namespace
+
+QStringList InboundSchemaFilter::allowedKeysForKind(const QString &kind) {
+    const QString k = kind.trimmed().toLower();
+    if (k == QLatin1String("message")) {
+        return {
+            QStringLiteral("msg"),
+            QStringLiteral("body"),
+            QStringLiteral("text"),
+            QStringLiteral("subject"),
+            QStringLiteral("topic"),
+            QStringLiteral("summary"),
+            QStringLiteral("thread_title"),
+            QStringLiteral("metadata"),
+            QStringLiteral("id"),
+            QStringLiteral("timestamp"),
+        };
+    }
+    if (k == QLatin1String("notification")) {
+        return {
+            QStringLiteral("title"),
+            QStringLiteral("body"),
+            QStringLiteral("text"),
+            QStringLiteral("summary"),
+            QStringLiteral("level"),
+            QStringLiteral("category"),
+            QStringLiteral("id"),
+            QStringLiteral("timestamp"),
+        };
+    }
+    if (k == QLatin1String("status")) {
+        return {
+            QStringLiteral("state"),
+            QStringLiteral("status"),
+            QStringLiteral("message"),
+            QStringLiteral("summary"),
+            QStringLiteral("progress"),
+            QStringLiteral("id"),
+            QStringLiteral("timestamp"),
+        };
+    }
+    if (k == QLatin1String("note")) {
+        return {
+            QStringLiteral("title"),
+            QStringLiteral("body"),
+            QStringLiteral("text"),
+            QStringLiteral("summary"),
+            QStringLiteral("tags"),
+            QStringLiteral("id"),
+            QStringLiteral("timestamp"),
+        };
+    }
+    if (k == QLatin1String("ack")) {
+        return {
+            QStringLiteral("message_id"),
+            QStringLiteral("id"),
+            QStringLiteral("status"),
+            QStringLiteral("timestamp"),
+        };
+    }
+    if (k == QLatin1String("summary")) {
+        return {
+            QStringLiteral("title"),
+            QStringLiteral("summary"),
+            QStringLiteral("text"),
+            QStringLiteral("body"),
+            QStringLiteral("id"),
+            QStringLiteral("timestamp"),
+        };
+    }
+    if (k == QLatin1String("presence")) {
+        return {
+            QStringLiteral("state"),
+            QStringLiteral("status"),
+            QStringLiteral("activity"),
+            QStringLiteral("timestamp"),
+        };
+    }
+    return {
+        QStringLiteral("text"),
+        QStringLiteral("summary"),
+        QStringLiteral("id"),
+        QStringLiteral("timestamp"),
+    };
+}
+
+QJsonObject InboundSchemaFilter::filterPayload(
+    const QString &kind,
+    const QJsonObject &payload,
+    QStringList *strippedKeysOut,
+    int maxBytes
+) {
+    if (strippedKeysOut) {
+        strippedKeysOut->clear();
+    }
+    const int budget = std::clamp(
+        maxBytes > 0 ? maxBytes : kDefaultMaxPayloadBytes,
+        kMinMaxPayloadBytes,
+        kMaxAllowedPayloadBytes
+    );
+    const int strCap = std::min(kMaxStringChars, budget);
+    const QStringList allowed = allowedKeysForKind(kind);
+
+    QStringList keys = payload.keys();
+    std::sort(keys.begin(), keys.end());
+
+    QJsonObject out;
+    for (const QString &key : keys) {
+        if (!allowed.contains(key)) {
+            if (strippedKeysOut) {
+                strippedKeysOut->append(key);
+            }
+            continue;
+        }
+
+        const QJsonValue rawVal = payload.value(key);
+        QJsonValue sanitized;
+        if (key == QLatin1String("metadata")) {
+            if (!rawVal.isObject()) {
+                if (strippedKeysOut) {
+                    strippedKeysOut->append(key);
+                }
+                continue;
+            }
+            sanitized = sanitizeNestedValue(rawVal, 1, std::min(kMaxMetadataStringChars, strCap));
+        } else if (key == QLatin1String("tags")) {
+            if (!rawVal.isArray()) {
+                if (strippedKeysOut) {
+                    strippedKeysOut->append(key);
+                }
+                continue;
+            }
+            QJsonArray cleanTags;
+            const QJsonArray arr = rawVal.toArray();
+            const qsizetype limit = std::min<qsizetype>(arr.size(), kMaxArrayItems);
+            for (qsizetype i = 0; i < limit; ++i) {
+                if (arr.at(i).isString()) {
+                    cleanTags.append(sanitizeBoundedString(arr.at(i).toString(), std::min(128, strCap)));
+                }
+            }
+            sanitized = cleanTags;
+        } else if (rawVal.isString()) {
+            sanitized = QJsonValue(sanitizeBoundedString(rawVal.toString(), strCap));
+        } else if (rawVal.isBool() || rawVal.isDouble() || rawVal.isNull()) {
+            sanitized = rawVal;
+        } else {
+            // Non-primitive unexpected nested structures on scalar fields are stripped fail-closed.
+            if (strippedKeysOut) {
+                strippedKeysOut->append(key);
+            }
+            continue;
+        }
+
+        if (sanitized.isUndefined()) {
+            if (strippedKeysOut) {
+                strippedKeysOut->append(key);
+            }
+            continue;
+        }
+
+        QJsonObject probe = out;
+        probe.insert(key, sanitized);
+        if (QJsonDocument(probe).toJson(QJsonDocument::Compact).size() <= budget) {
+            out = std::move(probe);
+        } else if (sanitized.isString()) {
+            const QString fitted = truncateStringToFitBytes(out, key, sanitized.toString(), budget);
+            QJsonObject fittedProbe = out;
+            fittedProbe.insert(key, fitted);
+            if (!fitted.isEmpty() && QJsonDocument(fittedProbe).toJson(QJsonDocument::Compact).size() <= budget) {
+                out = std::move(fittedProbe);
+            } else if (strippedKeysOut) {
+                strippedKeysOut->append(key);
+            }
+        } else if (strippedKeysOut) {
+            strippedKeysOut->append(key);
+        }
+    }
+
+    return out;
+}
 
 QString memoryAdmissionModeToString(MemoryAdmissionMode mode) {
     switch (mode) {
@@ -126,6 +390,16 @@ PeerAdmissionPolicyStore::PeerAdmissionPolicyStore(SqliteStore *store)
 bool PeerAdmissionPolicyStore::isValidContextSlug(const QString &contextId) {
     static const QRegularExpression kSlugRe(QStringLiteral("\\A[a-z0-9][a-z0-9_-]{0,47}\\z"));
     return kSlugRe.match(contextId.trimmed()).hasMatch();
+}
+
+bool PeerAdmissionPolicyStore::isLocalOnlySafeReadKind(const QString &kind) {
+    const QString k = kind.trimmed().toLower();
+    for (const char *safe : kLocalOnlySafeReadKinds) {
+        if (k == QLatin1String(safe)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(const QString &kind) {
@@ -330,12 +604,15 @@ InboundAdmissionDecision PeerAdmissionPolicyStore::evaluateAndLog(
         return refuse(AdmissionRefusalCode::InvalidKind, QStringLiteral("Message kind cannot be empty"));
     }
 
-    // HARD SECURITY INVARIANT: local_only contexts NEVER admit remote write or override!
+    // HARD SECURITY INVARIANT: local_only contexts NEVER admit remote write, override,
+    // or any kind outside the explicit `kLocalOnlySafeReadKinds` allowlist!
     if (req.contextPrivacyTier == Core::PrivacyTier::LocalOnly
-        && (req.requestsRemoteWriteOrOverride || isRemoteWriteOrOverrideKind(kind))) {
+        && (req.requestsRemoteWriteOrOverride
+            || isRemoteWriteOrOverrideKind(kind)
+            || !isLocalOnlySafeReadKind(kind))) {
         return refuse(
             AdmissionRefusalCode::LocalOnlyRemoteWriteBlocked,
-            QStringLiteral("local_only context never admits remote write or override")
+            QStringLiteral("local_only context only admits safe read-only kinds and never admits remote write or override")
         );
     }
 

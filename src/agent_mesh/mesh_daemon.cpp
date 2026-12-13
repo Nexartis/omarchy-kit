@@ -7,12 +7,19 @@
 #include "omarchy_kit/crypto/pqc_primitives.hpp"
 
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
 
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
 #include <openssl/crypto.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace OmarchyKit::AgentMesh {
@@ -67,6 +74,83 @@ QString readHostBootId() {
         }
     }
     return QStringLiteral("boot-") + QString::fromLatin1(Crypto::randomBytes(8).toHex());
+}
+
+QString computeAgentsDirCacheKey(const QString &agentsDir, const QString &socketPath) {
+    const QString rawInput = agentsDir.trimmed().isEmpty()
+        ? AgentsDirProjection::defaultAgentsDir()
+        : agentsDir.trimmed();
+    if (rawInput.contains(QChar(u'\0'))) {
+        return QStringLiteral("invalid:") + socketPath;
+    }
+    const QString dirPath = QDir::cleanPath(rawInput);
+    if (dirPath.isEmpty() || !QDir::isAbsolutePath(dirPath) || dirPath == QLatin1String("/")) {
+        return QStringLiteral("invalid:") + dirPath + QLatin1Char('|') + socketPath;
+    }
+
+    const QByteArray rawDir = QFile::encodeName(dirPath);
+    const int dirFd = ::open(rawDir.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dirFd < 0) {
+        return QStringLiteral("absent:%1:%2|%3").arg(errno).arg(dirPath, socketPath);
+    }
+
+    struct stat dirSt {};
+    if (::fstat(dirFd, &dirSt) != 0
+        || !S_ISDIR(dirSt.st_mode)
+        || dirSt.st_uid != ::geteuid()
+        || (dirSt.st_mode & 0022) != 0) {
+        ::close(dirFd);
+        return QStringLiteral("rejected:%1|%2").arg(dirPath, socketPath);
+    }
+
+    DIR *dirStream = ::fdopendir(dirFd);
+    if (!dirStream) {
+        ::close(dirFd);
+        return QStringLiteral("err:%1|%2").arg(dirPath, socketPath);
+    }
+    struct DirGuard {
+        DIR *ptr = nullptr;
+        ~DirGuard() {
+            if (ptr) {
+                ::closedir(ptr);
+            }
+        }
+    } dirGuard{dirStream};
+
+    QStringList fileSigs;
+    const int verifiedFd = ::dirfd(dirStream);
+    while (dirent *ent = ::readdir(dirStream)) {
+        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+        const QByteArray rawName(ent->d_name);
+        if (!rawName.endsWith(".json")) {
+            continue;
+        }
+        struct stat st {};
+        if (::fstatat(verifiedFd, rawName.constData(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            fileSigs.append(QFile::decodeName(rawName) + QStringLiteral(":err"));
+            continue;
+        }
+        fileSigs.append(QStringLiteral("%1:%2:%3:%4.%5:%6.%7")
+                            .arg(QFile::decodeName(rawName))
+                            .arg(static_cast<qulonglong>(st.st_ino))
+                            .arg(static_cast<qlonglong>(st.st_size))
+                            .arg(static_cast<qlonglong>(st.st_mtim.tv_sec))
+                            .arg(static_cast<qlonglong>(st.st_mtim.tv_nsec))
+                            .arg(static_cast<qlonglong>(st.st_ctim.tv_sec))
+                            .arg(static_cast<qlonglong>(st.st_ctim.tv_nsec)));
+    }
+    std::sort(fileSigs.begin(), fileSigs.end());
+
+    return QStringLiteral("dir:%1:%2:%3.%4:%5.%6|%7|%8")
+        .arg(dirPath)
+        .arg(static_cast<qulonglong>(dirSt.st_ino))
+        .arg(static_cast<qlonglong>(dirSt.st_mtim.tv_sec))
+        .arg(static_cast<qlonglong>(dirSt.st_mtim.tv_nsec))
+        .arg(static_cast<qlonglong>(dirSt.st_ctim.tv_sec))
+        .arg(static_cast<qlonglong>(dirSt.st_ctim.tv_nsec))
+        .arg(socketPath, fileSigs.join(QLatin1Char(';')));
 }
 
 } // namespace
@@ -184,6 +268,8 @@ bool MeshDaemon::start(const MeshDaemonOptions &options, QString *errorOut) {
 
 void MeshDaemon::stop() {
     running_ = false;
+    cachedAgentsCardKey_.clear();
+    cachedAgentsCard_ = QJsonObject{};
     heldLocks_.clear();
     if (rpcServer_) {
         rpcServer_->stop();
@@ -208,7 +294,7 @@ QString MeshDaemon::socketPath() const {
 Core::HealthV2Report MeshDaemon::healthReport() const {
     Core::HealthV2Report rep;
     rep.service = QStringLiteral("omarchy-meshd");
-    rep.version = QStringLiteral("0.1.2");
+    rep.version = QStringLiteral("0.2.0");
     rep.bootId = bootId_;
     rep.epoch = 1;
     rep.activeContextId = options_.activeContextId;
@@ -279,7 +365,9 @@ QJsonObject MeshDaemon::dispatchRpc(
     }
 
     if ((method == QLatin1String("privacy.shield.disable") && options_.requireTrustedUiForShieldDisable && !peer.isTrustedUiScope)
-        || (method == QLatin1String("gate.resolve") && !peer.isTrustedUiScope)) {
+        || (method == QLatin1String("gate.resolve") && !peer.isTrustedUiScope)
+        || (method == QLatin1String("grants.mint") && !peer.isTrustedUiScope)
+        || (method == QLatin1String("grants.revoke") && !peer.isTrustedUiScope)) {
         return Core::makeJsonRpcError(
             id,
             Core::kJsonRpcAccessDenied,
@@ -526,7 +614,10 @@ QJsonObject MeshDaemon::handleMeshSend(const QJsonValue &id, const QJsonObject &
     const QString ctxId = params.value(QStringLiteral("context_id")).toString(options_.activeContextId).trimmed();
     const QString threadId = params.value(QStringLiteral("thread_id")).toString().trimmed();
     const QString kind = params.value(QStringLiteral("kind")).toString(QStringLiteral("message")).trimmed();
-    const int rung = params.value(QStringLiteral("assurance_rung")).toInt(0);
+    // SECURITY INVARIANT: Never trust caller-supplied `assurance_rung > 0` without a verified
+    // cryptographic proof. Local unverified mesh.send callers are clamped to rung 0.
+    const int requestedRung = params.value(QStringLiteral("assurance_rung")).toInt(0);
+    const int rung = 0;
     const Core::PrivacyTier msgTier = Core::parsePrivacyTier(params.value(QStringLiteral("message_tier")).toString(QStringLiteral("standard")));
     const bool writeOrOverride = params.value(QStringLiteral("requests_remote_write_or_override")).toBool(false);
 
@@ -559,37 +650,29 @@ QJsonObject MeshDaemon::handleMeshSend(const QJsonValue &id, const QJsonObject &
         }
     }
 
-    // UNCONDITIONAL SECURITY INVARIANT: local_only contexts NEVER admit remote write or override!
-    if (effectiveContextTier == Core::PrivacyTier::LocalOnly
-        && (writeOrOverride || PeerAdmissionPolicyStore::isRemoteWriteOrOverrideKind(kind))) {
-        InboundAdmissionRequest blockReq;
-        blockReq.peerDid = senderDid;
-        blockReq.contextId = ctxId;
-        blockReq.contextPrivacyTier = effectiveContextTier;
-        blockReq.presentedAssuranceRung = rung;
-        blockReq.kind = kind;
-        blockReq.messageTier = msgTier;
-        blockReq.requestsRemoteWriteOrOverride = writeOrOverride;
-        const InboundAdmissionDecision blocked = admissionStore_->evaluateAndLog(blockReq, signer_.get());
-        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, blocked.refusalCodeString, blocked.toJson());
+    // UNCONDITIONAL ADMISSION POLICY ENFORCEMENT (no `enforce_admission_policy: false` opt-out!):
+    // Evaluates local_only safe-read allowlist, policy presence/enablement, assurance rung (clamped),
+    // kind allowlist, tier ceiling, and memory mode downgrade.
+    InboundAdmissionRequest admReq;
+    admReq.peerDid = senderDid;
+    admReq.contextId = ctxId;
+    admReq.contextPrivacyTier = effectiveContextTier;
+    admReq.presentedAssuranceRung = rung;
+    admReq.kind = kind;
+    admReq.messageTier = msgTier;
+    admReq.requestsRemoteWriteOrOverride = writeOrOverride;
+    const InboundAdmissionDecision dec = admissionStore_->evaluateAndLog(admReq, signer_.get());
+    if (!dec.admitted) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, dec.refusalCodeString, dec.toJson());
     }
+    const QString memoryMode = memoryAdmissionModeToString(dec.effectiveMemoryMode);
 
-    QString memoryMode = QStringLiteral("quarantine_untrusted");
-    if (params.value(QStringLiteral("enforce_admission_policy")).toBool(true)) {
-        InboundAdmissionRequest admReq;
-        admReq.peerDid = senderDid;
-        admReq.contextId = ctxId;
-        admReq.contextPrivacyTier = effectiveContextTier;
-        admReq.presentedAssuranceRung = rung;
-        admReq.kind = kind;
-        admReq.messageTier = msgTier;
-        admReq.requestsRemoteWriteOrOverride = writeOrOverride;
-        const InboundAdmissionDecision dec = admissionStore_->evaluateAndLog(admReq, signer_.get());
-        if (!dec.admitted) {
-            return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, dec.refusalCodeString, dec.toJson());
-        }
-        memoryMode = memoryAdmissionModeToString(dec.effectiveMemoryMode);
-    }
+    QStringList strippedKeys;
+    const QJsonObject filteredPayload = InboundSchemaFilter::filterPayload(
+        kind,
+        params.value(QStringLiteral("payload")).toObject(),
+        &strippedKeys
+    );
 
     InboundMessageRecord rec;
     rec.messageId = msgId.isEmpty() ? (QStringLiteral("msg_") + QString::fromLatin1(Crypto::randomBytes(12).toHex())) : msgId;
@@ -598,12 +681,12 @@ QJsonObject MeshDaemon::handleMeshSend(const QJsonValue &id, const QJsonObject &
     rec.recipientDid = recipientDid;
     rec.contextId = ctxId;
     rec.threadId = threadId;
-    rec.threadTitle = params.value(QStringLiteral("thread_title")).toString();
+    rec.threadTitle = Core::PrivacyRedactor::escapeUntrustedTags(params.value(QStringLiteral("thread_title")).toString());
     rec.kind = kind;
     rec.capability = params.value(QStringLiteral("capability")).toString();
     rec.assuranceRung = rung;
     rec.memoryAdmissionMode = memoryMode;
-    rec.payload = params.value(QStringLiteral("payload")).toObject();
+    rec.payload = filteredPayload;
     rec.receipt = params.value(QStringLiteral("receipt")).toObject();
     rec.jti = params.value(QStringLiteral("jti")).toString();
     rec.expiresAtMs = params.value(QStringLiteral("expires_at_ms")).toInteger(0);
@@ -613,12 +696,37 @@ QJsonObject MeshDaemon::handleMeshSend(const QJsonValue &id, const QJsonObject &
         return Core::makeJsonRpcError(id, res.status == InboundDeliverStatus::ReplayDetected ? -32003 : Core::kJsonRpcInvalidParams, res.errorCode, QJsonObject{{QStringLiteral("message"), res.message}});
     }
 
+    if (!strippedKeys.isEmpty() || requestedRung > 0) {
+        QJsonObject filterMeta{
+            {QStringLiteral("kind"), kind},
+            {QStringLiteral("sender_did"), senderDid},
+        };
+        if (!strippedKeys.isEmpty()) {
+            filterMeta.insert(QStringLiteral("stripped_keys"), QJsonArray::fromStringList(strippedKeys));
+        }
+        if (requestedRung > 0) {
+            filterMeta.insert(QStringLiteral("requested_assurance_rung"), requestedRung);
+            filterMeta.insert(QStringLiteral("clamped_assurance_rung"), rung);
+        }
+        store_.appendOplog(
+            ctxId,
+            QStringLiteral("mesh.inbound_filter"),
+            res.messageId,
+            QStringLiteral("sanitized"),
+            {},
+            filterMeta,
+            signer_.get()
+        );
+    }
+
     return Core::makeJsonRpcResult(id, QJsonObject{
         {QStringLiteral("ok"), true},
         {QStringLiteral("message_id"), res.messageId},
         {QStringLiteral("thread_id"), res.threadId},
         {QStringLiteral("thread_created"), res.threadCreated},
         {QStringLiteral("memory_admission_mode"), memoryMode},
+        {QStringLiteral("assurance_rung"), rung},
+        {QStringLiteral("stripped_keys"), QJsonArray::fromStringList(strippedKeys)},
     });
 }
 
@@ -684,7 +792,9 @@ QJsonObject MeshDaemon::handleGrantsMint(
     const QJsonObject &params,
     const Core::PeerProvenance &peer
 ) {
-    (void)peer;
+    if (!peer.verified || !peer.isTrustedUiScope) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("trusted UI scope required"));
+    }
     MintRuntimeGrantRequest req;
     req.explicitGrantId = params.value(QStringLiteral("grant_id")).toString();
     req.subjectId = params.value(QStringLiteral("subject_id")).toString();
@@ -733,7 +843,9 @@ QJsonObject MeshDaemon::handleGrantsRevoke(
     const QJsonObject &params,
     const Core::PeerProvenance &peer
 ) {
-    (void)peer;
+    if (!peer.verified || !peer.isTrustedUiScope) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("trusted UI scope required"));
+    }
     const QString gid = params.value(QStringLiteral("grant_id")).toString().trimmed();
     const QString reason = params.value(QStringLiteral("reason")).toString(QStringLiteral("operator_revoked"));
     const RevokeGrantResult res = grantStore_->revokeGrant(gid, reason, signer_.get());
@@ -796,12 +908,20 @@ QJsonObject MeshDaemon::handleGateResolve(
 }
 
 QJsonObject MeshDaemon::handleAgentsCard(const QJsonValue &id) {
+    const QString sock = socketPath();
+    const QString cacheKey = computeAgentsDirCacheKey(options_.agentsDir, sock);
+    if (!cachedAgentsCard_.isEmpty() && cacheKey == cachedAgentsCardKey_) {
+        return Core::makeJsonRpcResult(id, cachedAgentsCard_);
+    }
+
     const QJsonObject card = AgentsDirProjection::projectCombinedWellKnownCard(
         options_.agentsDir,
         *signer_,
         QStringLiteral("Omarchy Mesh"),
-        QStringLiteral("unix://") + socketPath()
+        QStringLiteral("unix://") + sock
     );
+    cachedAgentsCardKey_ = cacheKey;
+    cachedAgentsCard_ = card;
     return Core::makeJsonRpcResult(id, card);
 }
 

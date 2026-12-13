@@ -278,9 +278,30 @@ bool RuntimeGrantStore::isValidGrantId(const QString &grantId) {
 }
 
 bool RuntimeGrantStore::isValidTrustTier(const QString &tier) {
-    return tier == QLatin1String("T0") || tier == QLatin1String("T1")
-        || tier == QLatin1String("T2") || tier == QLatin1String("T3")
-        || tier == QLatin1String("T4");
+    return trustTierRank(tier) >= 0;
+}
+
+int RuntimeGrantStore::trustTierRank(const QString &tier) {
+    const QString t = tier.trimmed();
+    if (t == QLatin1String("T0")) return 0;
+    if (t == QLatin1String("T1")) return 1;
+    if (t == QLatin1String("T2")) return 2;
+    if (t == QLatin1String("T3")) return 3;
+    if (t == QLatin1String("T4")) return 4;
+    return -1;
+}
+
+bool RuntimeGrantStore::isAllowedSubjectTransition(const QString &parentSubjectId, const QString &childSubjectId) {
+    const QString parent = parentSubjectId.trimmed();
+    const QString child = childSubjectId.trimmed();
+    if (parent.isEmpty() || child.isEmpty()) {
+        return false;
+    }
+    if (child == parent) {
+        return true;
+    }
+    // Explicit narrowing transition: mcp.sock -> herdr only.
+    return parent == QLatin1String("mcp.sock") && child == QLatin1String("herdr");
 }
 
 std::optional<RuntimeGrant> RuntimeGrantStore::mintLocalGrant(
@@ -353,8 +374,23 @@ std::optional<RuntimeGrant> RuntimeGrantStore::mintLocalGrant(
 
     if (store_ && store_->isOpen()) {
         std::lock_guard<std::recursive_mutex> lock(store_->mutex());
-        if (!grant.grantChainRef.isEmpty() && isGrantRevoked(grant.grantChainRef)) {
-            return fail(QStringLiteral("parent grant_chain_ref is already revoked"));
+        if (!grant.grantChainRef.isEmpty()) {
+            if (isGrantRevoked(grant.grantChainRef)) {
+                return fail(QStringLiteral("parent grant_chain_ref is already revoked"));
+            }
+            if (const auto parent = getGrant(grant.grantChainRef); parent.has_value()) {
+                if (!parent->trustTier.trimmed().isEmpty() && isValidTrustTier(parent->trustTier)) {
+                    const int childRank = trustTierRank(grant.scope.trustTier);
+                    const int parentRank = trustTierRank(parent->trustTier);
+                    if (childRank < 0 || parentRank < 0 || childRank < parentRank) {
+                        return fail(QStringLiteral("runtime_grant_attenuation_violation: child trust_tier cannot escalate beyond parent"));
+                    }
+                }
+                if (!parent->subjectId.trimmed().isEmpty()
+                    && !isAllowedSubjectTransition(parent->subjectId, grant.subject.id)) {
+                    return fail(QStringLiteral("runtime_grant_attenuation_violation: child subject_id violates parent continuity"));
+                }
+            }
         }
         try {
             SqliteTransaction tx(store_->rawDb());
@@ -494,6 +530,8 @@ RuntimeGrantVerifyResult RuntimeGrantStore::verifyLocalGrant(
         QString curAncestor = grant.grantChainRef.trimmed();
         QStringList curCaps = grant.scope.capabilities;
         std::optional<qint64> curExpiry = grant.expiresAtMs;
+        QString curTrustTier = grant.scope.trustTier.trimmed();
+        QString curSubject = grant.subject.id.trimmed();
         const QString curMission = grant.scope.missionId;
         const QString curAudience = grant.scope.audience;
         const QString curTxn = grant.scope.txnContextHash;
@@ -529,6 +567,25 @@ RuntimeGrantVerifyResult RuntimeGrantStore::verifyLocalGrant(
             if (!anc->txnContextHash.isEmpty() && curTxn != anc->txnContextHash) {
                 return deny(QStringLiteral("runtime_grant_attenuation_violation"), QStringLiteral("Child grant txn_context_hash diverges from ancestor"));
             }
+            if (!anc->trustTier.trimmed().isEmpty() && isValidTrustTier(anc->trustTier)) {
+                const int childRank = trustTierRank(curTrustTier);
+                const int parentRank = trustTierRank(anc->trustTier);
+                if (childRank < 0 || parentRank < 0 || childRank < parentRank) {
+                    return deny(
+                        QStringLiteral("runtime_grant_attenuation_violation"),
+                        QStringLiteral("Child grant trust_tier (%1) escalates beyond ancestor trust_tier (%2)")
+                            .arg(curTrustTier, anc->trustTier.trimmed())
+                    );
+                }
+            }
+            if (!anc->subjectId.trimmed().isEmpty()
+                && !isAllowedSubjectTransition(anc->subjectId, curSubject)) {
+                return deny(
+                    QStringLiteral("runtime_grant_attenuation_violation"),
+                    QStringLiteral("Child grant subject.id (%1) violates ancestor continuity (%2)")
+                        .arg(curSubject, anc->subjectId.trimmed())
+                );
+            }
             for (const QString &cap : curCaps) {
                 if (!anc->scopes.contains(cap)) {
                     return deny(QStringLiteral("runtime_grant_attenuation_violation"), QStringLiteral("Child grant capability widens ancestor scope: ") + cap);
@@ -536,6 +593,8 @@ RuntimeGrantVerifyResult RuntimeGrantStore::verifyLocalGrant(
             }
             curCaps = anc->scopes;
             curExpiry = anc->expiresAtMs;
+            curTrustTier = anc->trustTier.trimmed();
+            curSubject = anc->subjectId.trimmed();
             curAncestor = anc->grantChainRef.trimmed();
         }
     }

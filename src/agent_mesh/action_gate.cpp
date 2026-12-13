@@ -92,6 +92,110 @@ qint64 ActionGate::nowMs() const {
     return clockMs_();
 }
 
+std::optional<GateChallenge> ActionGate::loadChallengeFromStoreLocked(const QString &challengeId) const {
+    if (!oplogStore_ || !oplogStore_->isOpen()) {
+        return std::nullopt;
+    }
+    const auto row = oplogStore_->getGateChallenge(challengeId);
+    if (!row.has_value()) {
+        return std::nullopt;
+    }
+    GateChallenge ch;
+    ch.challengeId = row->challengeId;
+    ch.nonce = row->nonce;
+    ch.tier = parseGateTier(row->tier).value_or(GateTier::ExceptionGate);
+    ch.actionKind = row->actionKind;
+    ch.riskClass = row->riskClass;
+    ch.contextId = row->contextId;
+    ch.scope = row->scope;
+    ch.summary = row->summary;
+    ch.proposalDigest = row->proposalDigest;
+    ch.createdAtMs = row->createdAtMs;
+    ch.armedAtMs = row->armedAtMs;
+    ch.expiresAtMs = row->expiresAtMs;
+    ch.status = row->status;
+    ch.authMethod = row->authMethod;
+    return ch;
+}
+
+GateChallenge *ActionGate::findOrLoadChallengeLocked(const QString &challengeId) {
+    const QString cid = challengeId.trimmed();
+    auto it = challenges_.find(cid);
+    if (it != challenges_.end()) {
+        return &it.value();
+    }
+    const auto loaded = loadChallengeFromStoreLocked(cid);
+    if (!loaded.has_value()) {
+        return nullptr;
+    }
+    auto inserted = challenges_.insert(cid, *loaded);
+    return &inserted.value();
+}
+
+bool ActionGate::isNonceConsumedLocked(const QString &nonce) const {
+    if (consumedNonces_.contains(nonce)) {
+        return true;
+    }
+    if (oplogStore_ && oplogStore_->isOpen()) {
+        return oplogStore_->isNonceConsumed(nonce);
+    }
+    return false;
+}
+
+void ActionGate::recordConsumedNonceLocked(
+    const QString &nonce,
+    const QString &challengeId,
+    qint64 expiresAtMs,
+    qint64 now
+) {
+    consumedNonces_.insert(nonce);
+    if (oplogStore_ && oplogStore_->isOpen()) {
+        (void)oplogStore_->consumeNonce(nonce, challengeId, expiresAtMs, now);
+        (void)oplogStore_->pruneExpiredNonces(now);
+    }
+}
+
+void ActionGate::persistChallengeLocked(const GateChallenge &ch) {
+    if (!oplogStore_ || !oplogStore_->isOpen()) {
+        return;
+    }
+    GateChallengeRow row;
+    row.challengeId = ch.challengeId;
+    row.nonce = ch.nonce;
+    row.tier = gateTierToString(ch.tier);
+    row.actionKind = ch.actionKind;
+    row.riskClass = ch.riskClass;
+    row.contextId = ch.contextId;
+    row.scope = ch.scope;
+    row.summary = ch.summary;
+    row.proposalDigest = ch.proposalDigest;
+    row.createdAtMs = ch.createdAtMs;
+    row.armedAtMs = ch.armedAtMs;
+    row.expiresAtMs = ch.expiresAtMs;
+    row.status = ch.status;
+    row.authMethod = ch.authMethod;
+    (void)oplogStore_->upsertGateChallenge(row);
+}
+
+int ActionGate::pruneExpired(qint64 nowMsOverride) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const qint64 now = nowMsOverride > 0 ? nowMsOverride : nowMs();
+    int removed = 0;
+    for (auto it = challenges_.begin(); it != challenges_.end();) {
+        if (it->expiresAtMs > 0 && now >= it->expiresAtMs) {
+            it = challenges_.erase(it);
+            ++removed;
+        } else {
+            ++it;
+        }
+    }
+    if (oplogStore_ && oplogStore_->isOpen()) {
+        removed += oplogStore_->pruneExpiredNonces(now);
+        removed += oplogStore_->pruneExpiredGateChallenges(now);
+    }
+    return removed;
+}
+
 void ActionGate::logDecisionLocked(
     const GateChallenge &ch,
     const GateVerdict &verdict,
@@ -151,31 +255,39 @@ GateChallenge ActionGate::createChallenge(const GateChallengeRequest &req) {
     ch.proposalDigest = canon.has_value() ? Crypto::sha256Hex(*canon) : QString();
 
     challenges_.insert(ch.challengeId, ch);
+    persistChallengeLocked(ch);
+    if (oplogStore_ && oplogStore_->isOpen()) {
+        (void)oplogStore_->pruneExpiredNonces(now);
+    }
     return ch;
 }
 
 bool ActionGate::rearmChallenge(const QString &challengeId, QString *errorOut) {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = challenges_.find(challengeId.trimmed());
-    if (it == challenges_.end()) {
+    GateChallenge *ch = findOrLoadChallengeLocked(challengeId);
+    if (!ch) {
         if (errorOut) *errorOut = QStringLiteral("challenge_not_found");
         return false;
     }
-    if (it->status != QLatin1String("pending")) {
+    if (ch->status != QLatin1String("pending")) {
         if (errorOut) *errorOut = QStringLiteral("challenge_already_resolved");
         return false;
     }
-    it->armedAtMs = nowMs();
+    ch->armedAtMs = nowMs();
+    if (oplogStore_ && oplogStore_->isOpen()) {
+        (void)oplogStore_->updateGateChallengeArmedAt(ch->challengeId, ch->armedAtMs);
+    }
     return true;
 }
 
 std::optional<GateChallenge> ActionGate::getChallenge(const QString &challengeId) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = challenges_.constFind(challengeId.trimmed());
-    if (it == challenges_.constEnd()) {
-        return std::nullopt;
+    const QString cid = challengeId.trimmed();
+    const auto it = challenges_.constFind(cid);
+    if (it != challenges_.constEnd()) {
+        return *it;
     }
-    return *it;
+    return loadChallengeFromStoreLocked(cid);
 }
 
 GateVerdict ActionGate::resolveExceptionGate(
@@ -189,18 +301,18 @@ GateVerdict ActionGate::resolveExceptionGate(
     GateVerdict v;
     v.challengeId = challengeId.trimmed();
 
-    auto it = challenges_.find(v.challengeId);
-    if (it == challenges_.end()) {
+    GateChallenge *ch = findOrLoadChallengeLocked(v.challengeId);
+    if (!ch) {
         v.errorCode = QStringLiteral("exception_gate_not_found");
         v.reason = QStringLiteral("Challenge not found");
         return v;
     }
-    v.proposalDigest = it->proposalDigest;
+    v.proposalDigest = ch->proposalDigest;
 
-    if (it->tier != GateTier::ExceptionGate) {
+    if (ch->tier != GateTier::ExceptionGate) {
         v.errorCode = QStringLiteral("exception_gate_tier_mismatch");
         v.reason = QStringLiteral("Challenge is not an ExceptionGate");
-        logDecisionLocked(*it, v, QStringLiteral("action_gate.exception_resolve"));
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.exception_resolve"));
         return v;
     }
 
@@ -209,72 +321,78 @@ GateVerdict ActionGate::resolveExceptionGate(
     if (!callerProvenance.verified || !callerProvenance.isTrustedUiScope) {
         v.errorCode = QStringLiteral("exception_gate_untrusted_caller");
         v.reason = QStringLiteral("ExceptionGate requires kernel-verified isTrustedUiScope == true");
-        logDecisionLocked(*it, v, QStringLiteral("action_gate.exception_resolve"));
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.exception_resolve"));
         return v;
     }
 
     const QString trimmedNonce = nonce.trimmed();
-    if (trimmedNonce.isEmpty() || consumedNonces_.contains(trimmedNonce)) {
+    if (trimmedNonce.isEmpty() || isNonceConsumedLocked(trimmedNonce)) {
         v.errorCode = QStringLiteral("exception_gate_nonce_reused");
         v.reason = QStringLiteral("Single-use nonce missing or already consumed");
-        logDecisionLocked(*it, v, QStringLiteral("action_gate.exception_resolve"));
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.exception_resolve"));
         return v;
     }
-    if (!Core::FsUtil::constantTimeEquals(trimmedNonce.toUtf8(), it->nonce.toUtf8())) {
+    if (!Core::FsUtil::constantTimeEquals(trimmedNonce.toUtf8(), ch->nonce.toUtf8())) {
         v.errorCode = QStringLiteral("exception_gate_invalid_nonce");
         v.reason = QStringLiteral("Challenge nonce mismatch");
-        logDecisionLocked(*it, v, QStringLiteral("action_gate.exception_resolve"));
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.exception_resolve"));
         return v;
     }
-    if (it->status != QLatin1String("pending")) {
+    if (ch->status != QLatin1String("pending")) {
         v.errorCode = QStringLiteral("exception_gate_already_resolved");
         v.reason = QStringLiteral("Challenge already resolved");
         return v;
     }
 
     const qint64 now = nowMs();
-    if (now >= it->expiresAtMs) {
-        it->status = QStringLiteral("expired");
-        consumedNonces_.insert(trimmedNonce);
+    if (now >= ch->expiresAtMs) {
+        ch->status = QStringLiteral("expired");
+        recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, now);
+        if (oplogStore_ && oplogStore_->isOpen()) {
+            (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status);
+        }
         v.errorCode = QStringLiteral("exception_gate_expired");
         v.reason = QStringLiteral("ExceptionGate challenge expired");
-        logDecisionLocked(*it, v, QStringLiteral("action_gate.exception_resolve"));
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.exception_resolve"));
         return v;
     }
 
     if (action == GateResolutionAction::Approve) {
-        const qint64 elapsed = now - it->armedAtMs;
+        const qint64 elapsed = now - ch->armedAtMs;
         if (elapsed < kMinArmingDelayMs) {
             v.errorCode = QStringLiteral("exception_gate_arming_delay_not_elapsed");
             v.reason = QStringLiteral("400ms ExceptionGate arming delay has not elapsed (%1ms)").arg(elapsed);
-            logDecisionLocked(*it, v, QStringLiteral("action_gate.exception_resolve"));
+            logDecisionLocked(*ch, v, QStringLiteral("action_gate.exception_resolve"));
             return v;
         }
     }
 
     // Consume single-use nonce on valid resolution.
-    consumedNonces_.insert(trimmedNonce);
-    it->authMethod = authMethod.trimmed().isEmpty() ? QStringLiteral("trusted_ui") : authMethod.trimmed();
+    recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, now);
+    ch->authMethod = authMethod.trimmed().isEmpty() ? QStringLiteral("trusted_ui") : authMethod.trimmed();
     if (action == GateResolutionAction::Approve) {
-        it->status = QStringLiteral("approved");
+        ch->status = QStringLiteral("approved");
         v.ok = true;
         v.allowed = true;
         v.reason = QStringLiteral("ExceptionGate approved by trusted UI scope");
     } else if (action == GateResolutionAction::Deny) {
-        it->status = QStringLiteral("denied");
+        ch->status = QStringLiteral("denied");
         v.ok = true;
         v.allowed = false;
         v.errorCode = QStringLiteral("exception_gate_denied");
         v.reason = QStringLiteral("ExceptionGate denied by operator");
     } else {
-        it->status = QStringLiteral("cancelled");
+        ch->status = QStringLiteral("cancelled");
         v.ok = true;
         v.allowed = false;
         v.errorCode = QStringLiteral("exception_gate_cancelled");
         v.reason = QStringLiteral("ExceptionGate cancelled");
     }
 
-    logDecisionLocked(*it, v, QStringLiteral("action_gate.exception_resolve"));
+    if (oplogStore_ && oplogStore_->isOpen()) {
+        (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status, ch->authMethod);
+    }
+    logDecisionLocked(*ch, v, QStringLiteral("action_gate.exception_resolve"));
     return v;
 }
 
@@ -289,69 +407,75 @@ GateVerdict ActionGate::resolveInlineElicitation(
     GateVerdict v;
     v.challengeId = challengeId.trimmed();
 
-    auto it = challenges_.find(v.challengeId);
-    if (it == challenges_.end()) {
+    GateChallenge *ch = findOrLoadChallengeLocked(v.challengeId);
+    if (!ch) {
         v.errorCode = QStringLiteral("inline_elicitation_not_found");
         v.reason = QStringLiteral("Elicitation challenge not found");
         return v;
     }
-    v.proposalDigest = it->proposalDigest;
+    v.proposalDigest = ch->proposalDigest;
 
     // STRICT SEPARATION: InlineElicitation can NEVER resolve an ExceptionGate!
-    if (it->tier == GateTier::ExceptionGate) {
+    if (ch->tier == GateTier::ExceptionGate) {
         v.errorCode = QStringLiteral("inline_cannot_resolve_exception_gate");
         v.reason = QStringLiteral("ExceptionGate cannot be resolved through InlineElicitation");
-        logDecisionLocked(*it, v, QStringLiteral("action_gate.inline_resolve"));
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.inline_resolve"));
         return v;
     }
 
     const QString trimmedNonce = nonce.trimmed();
-    if (trimmedNonce.isEmpty() || consumedNonces_.contains(trimmedNonce)) {
+    if (trimmedNonce.isEmpty() || isNonceConsumedLocked(trimmedNonce)) {
         v.errorCode = QStringLiteral("inline_elicitation_nonce_reused");
         v.reason = QStringLiteral("Single-use nonce missing or already consumed");
         return v;
     }
-    if (!Core::FsUtil::constantTimeEquals(trimmedNonce.toUtf8(), it->nonce.toUtf8())) {
+    if (!Core::FsUtil::constantTimeEquals(trimmedNonce.toUtf8(), ch->nonce.toUtf8())) {
         v.errorCode = QStringLiteral("inline_elicitation_invalid_nonce");
         v.reason = QStringLiteral("Challenge nonce mismatch");
         return v;
     }
-    if (it->status != QLatin1String("pending")) {
+    if (ch->status != QLatin1String("pending")) {
         v.errorCode = QStringLiteral("inline_elicitation_already_resolved");
         v.reason = QStringLiteral("Elicitation already resolved");
         return v;
     }
 
     const qint64 now = nowMs();
-    if (now >= it->expiresAtMs) {
-        it->status = QStringLiteral("expired");
-        consumedNonces_.insert(trimmedNonce);
+    if (now >= ch->expiresAtMs) {
+        ch->status = QStringLiteral("expired");
+        recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, now);
+        if (oplogStore_ && oplogStore_->isOpen()) {
+            (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status);
+        }
         v.errorCode = QStringLiteral("inline_elicitation_expired");
         v.reason = QStringLiteral("InlineElicitation challenge expired");
         return v;
     }
 
-    consumedNonces_.insert(trimmedNonce);
+    recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, now);
     if (action == GateResolutionAction::Approve) {
-        it->status = QStringLiteral("approved");
+        ch->status = QStringLiteral("approved");
         v.ok = true;
         v.allowed = true;
         v.reason = QStringLiteral("InlineElicitation accepted");
     } else if (action == GateResolutionAction::Deny) {
-        it->status = QStringLiteral("denied");
+        ch->status = QStringLiteral("denied");
         v.ok = true;
         v.allowed = false;
         v.errorCode = QStringLiteral("inline_elicitation_declined");
         v.reason = QStringLiteral("InlineElicitation declined");
     } else {
-        it->status = QStringLiteral("cancelled");
+        ch->status = QStringLiteral("cancelled");
         v.ok = true;
         v.allowed = false;
         v.errorCode = QStringLiteral("inline_elicitation_cancelled");
         v.reason = QStringLiteral("InlineElicitation cancelled");
     }
 
-    logDecisionLocked(*it, v, QStringLiteral("action_gate.inline_resolve"));
+    if (oplogStore_ && oplogStore_->isOpen()) {
+        (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status);
+    }
+    logDecisionLocked(*ch, v, QStringLiteral("action_gate.inline_resolve"));
     return v;
 }
 
@@ -359,8 +483,11 @@ GateVerdict ActionGate::checkMcpToolCallSpoofGuard(
     GateTier requiredTier,
     const QString &actionKind,
     const QJsonObject &toolArgs,
-    const Core::PeerProvenance &callerProvenance
+    const Core::PeerProvenance &callerProvenance,
+    const QString &approvedChallengeId,
+    const QString &expectedProposalDigest
 ) {
+    (void)toolArgs;
     GateVerdict v;
     if (requiredTier == GateTier::AutoAllow) {
         v.ok = true;
@@ -369,6 +496,65 @@ GateVerdict ActionGate::checkMcpToolCallSpoofGuard(
         return v;
     }
     if (requiredTier == GateTier::ExceptionGate) {
+        const QString cleanCid = approvedChallengeId.trimmed();
+        if (!cleanCid.isEmpty()) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            v.challengeId = cleanCid;
+            GateChallenge *ch = findOrLoadChallengeLocked(cleanCid);
+            if (!ch) {
+                v.errorCode = QStringLiteral("exception_gate_challenge_required");
+                v.reason = QStringLiteral("Pre-approved ExceptionGate challenge not found");
+                return v;
+            }
+            v.proposalDigest = ch->proposalDigest;
+            const QString cleanDigest = expectedProposalDigest.trimmed();
+            const qint64 now = nowMs();
+            if (ch->tier != GateTier::ExceptionGate) {
+                v.errorCode = QStringLiteral("exception_gate_challenge_required");
+                v.reason = QStringLiteral("Referenced challenge is not an ExceptionGate challenge");
+                return v;
+            }
+            if (ch->status != QLatin1String("approved")) {
+                v.errorCode = QStringLiteral("exception_gate_challenge_required");
+                v.reason = QStringLiteral("ExceptionGate challenge is not in approved state (status=%1)").arg(ch->status);
+                return v;
+            }
+            if (now >= ch->expiresAtMs) {
+                ch->status = QStringLiteral("expired");
+                if (oplogStore_ && oplogStore_->isOpen()) {
+                    (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status);
+                }
+                v.errorCode = QStringLiteral("exception_gate_challenge_required");
+                v.reason = QStringLiteral("Pre-approved ExceptionGate challenge expired");
+                return v;
+            }
+            if (cleanDigest.isEmpty()
+                || ch->proposalDigest.isEmpty()
+                || !Core::FsUtil::constantTimeEquals(ch->proposalDigest.toUtf8(), cleanDigest.toUtf8())) {
+                v.errorCode = QStringLiteral("exception_gate_challenge_required");
+                v.reason = QStringLiteral("Pre-approved ExceptionGate proposal_digest mismatch");
+                return v;
+            }
+            if (!actionKind.trimmed().isEmpty()
+                && !ch->actionKind.isEmpty()
+                && ch->actionKind != actionKind.trimmed()) {
+                v.errorCode = QStringLiteral("exception_gate_challenge_required");
+                v.reason = QStringLiteral("Pre-approved ExceptionGate action_kind mismatch");
+                return v;
+            }
+
+            // Single-use redemption: consume approved challenge so it cannot be replayed.
+            ch->status = QStringLiteral("consumed");
+            if (oplogStore_ && oplogStore_->isOpen()) {
+                (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status, ch->authMethod);
+            }
+            v.ok = true;
+            v.allowed = true;
+            v.reason = QStringLiteral("Pre-approved ExceptionGate challenge verified and consumed");
+            logDecisionLocked(*ch, v, QStringLiteral("action_gate.exception_redeem"));
+            return v;
+        }
+
         // Passing `"confirmed": true` in toolArgs MUST NEVER bypass ExceptionGate!
         if (!callerProvenance.verified || !callerProvenance.isTrustedUiScope) {
             v.ok = false;
@@ -378,15 +564,14 @@ GateVerdict ActionGate::checkMcpToolCallSpoofGuard(
                            .arg(actionKind);
             return v;
         }
-        // Even for UI processes, direct tool args bypass is not enough; challenge/nonce flow is required.
-        if (toolArgs.value(QStringLiteral("confirmed")).toBool(false)) {
-            v.ok = false;
-            v.allowed = false;
-            v.errorCode = QStringLiteral("exception_gate_challenge_required");
-            v.reason = QStringLiteral("Action '%1' requires a single-use ExceptionGate challenge resolution")
-                           .arg(actionKind);
-            return v;
-        }
+        // Even for trusted UI processes, direct tool invocation without a resolved challenge
+        // MUST ALWAYS return "exception_gate_challenge_required" (never fall through to inline_elicitation_required).
+        v.ok = false;
+        v.allowed = false;
+        v.errorCode = QStringLiteral("exception_gate_challenge_required");
+        v.reason = QStringLiteral("Action '%1' requires a single-use ExceptionGate challenge resolution")
+                       .arg(actionKind);
+        return v;
     }
     v.ok = false;
     v.allowed = false;

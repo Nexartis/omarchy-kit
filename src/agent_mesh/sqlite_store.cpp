@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QSet>
 
 #include <openssl/crypto.h>
 
@@ -34,7 +35,11 @@ namespace OmarchyKit::AgentMesh {
 
 namespace {
 
-constexpr int kCurrentSchemaVersion = 1;
+constexpr int kCurrentSchemaVersion = 2;
+
+QString zeroOplogHash() {
+    return QString(64, QLatin1Char('0'));
+}
 
 QString utcIsoFromMs(qint64 ms) {
     return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::utc()).toString(Qt::ISODateWithMs);
@@ -250,6 +255,107 @@ CREATE TABLE IF NOT EXISTS oplog (
 CREATE INDEX IF NOT EXISTS idx_oplog_context ON oplog(context_id, seq DESC);
 )SQL";
 
+constexpr const char *kMigrationV2TablesSql = R"SQL(
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_tasks_caller_idempotency
+    ON mcp_tasks(caller_id, idempotency_key) WHERE idempotency_key != '';
+CREATE INDEX IF NOT EXISTS idx_mcp_tasks_group
+    ON mcp_tasks(group_id, created_at_ms ASC) WHERE group_id != '';
+CREATE INDEX IF NOT EXISTS idx_mcp_tasks_parent
+    ON mcp_tasks(parent_task_id, created_at_ms ASC) WHERE parent_task_id != '';
+
+CREATE TABLE IF NOT EXISTS pending_elicitations (
+    elicitation_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL DEFAULT '',
+    caller_id TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'form',
+    message TEXT NOT NULL DEFAULT '',
+    schema_json TEXT NOT NULL DEFAULT '{}',
+    url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    response_json TEXT NOT NULL DEFAULT '{}',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL DEFAULT 0,
+    hlc_wall_ms INTEGER NOT NULL,
+    hlc_logical INTEGER NOT NULL,
+    hlc_node_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pending_elicitations_task ON pending_elicitations(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_pending_elicitations_expires ON pending_elicitations(expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS gate_challenges (
+    challenge_id TEXT PRIMARY KEY,
+    nonce TEXT NOT NULL,
+    tier TEXT NOT NULL DEFAULT 'exception_gate',
+    action_kind TEXT NOT NULL DEFAULT '',
+    risk_class TEXT NOT NULL DEFAULT 'destructive',
+    context_id TEXT NOT NULL DEFAULT 'personal',
+    scope TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    proposal_digest TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL,
+    armed_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    auth_method TEXT NOT NULL DEFAULT '',
+    hlc_wall_ms INTEGER NOT NULL,
+    hlc_logical INTEGER NOT NULL,
+    hlc_node_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gate_challenges_status ON gate_challenges(status, expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS consumed_nonces (
+    nonce TEXT PRIMARY KEY,
+    challenge_id TEXT NOT NULL DEFAULT '',
+    consumed_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_consumed_nonces_expires ON consumed_nonces(expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS task_groups (
+    group_id TEXT PRIMARY KEY,
+    parent_task_id TEXT NOT NULL DEFAULT '',
+    policy TEXT NOT NULL DEFAULT 'collect_all',
+    max_concurrency INTEGER NOT NULL DEFAULT 4,
+    total_items INTEGER NOT NULL DEFAULT 0,
+    completed_items INTEGER NOT NULL DEFAULT 0,
+    failed_items INTEGER NOT NULL DEFAULT 0,
+    cancelled_items INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'running',
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    hlc_wall_ms INTEGER NOT NULL,
+    hlc_logical INTEGER NOT NULL,
+    hlc_node_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_groups_status ON task_groups(status, updated_at_ms DESC);
+)SQL";
+
+SqliteTaskRow readTaskRow(const SqliteStatement &st) {
+    SqliteTaskRow r;
+    r.taskId = st.colText(0);
+    r.callerId = st.colText(1);
+    r.callerPid = st.colInt64(2);
+    r.method = st.colText(3);
+    r.toolName = st.colText(4);
+    r.status = st.colText(5);
+    r.statusMessage = st.colText(6);
+    r.request = QJsonDocument::fromJson(st.colText(7).toUtf8()).object();
+    r.result = QJsonDocument::fromJson(st.colText(8).toUtf8()).object();
+    r.elicitation = QJsonDocument::fromJson(st.colText(9).toUtf8()).object();
+    r.ttlMs = st.colInt64(10);
+    r.pollIntervalMs = st.colInt(11);
+    r.idempotencyKey = st.colText(12);
+    r.parentTaskId = st.colText(13);
+    r.groupId = st.colText(14);
+    r.hlc = HlcTimestamp{st.colInt64(15), st.colInt64(16), st.colText(17)};
+    r.createdAtMs = st.colInt64(18);
+    r.updatedAtMs = st.colInt64(19);
+    r.expiresAtMs = st.colInt64(20);
+    return r;
+}
+
 } // namespace
 
 QJsonObject HlcTimestamp::toJson() const {
@@ -357,6 +463,93 @@ QJsonObject OplogRecord::toJson() const {
         {QStringLiteral("hlc_logical"), hlc.logical},
         {QStringLiteral("hlc_node_id"), hlc.nodeId},
         {QStringLiteral("created_at_ms"), createdAtMs},
+    };
+}
+
+QJsonObject PendingElicitationRow::toJson() const {
+    return QJsonObject{
+        {QStringLiteral("elicitation_id"), elicitationId},
+        {QStringLiteral("task_id"), taskId},
+        {QStringLiteral("caller_id"), callerId},
+        {QStringLiteral("mode"), mode},
+        {QStringLiteral("message"), message},
+        {QStringLiteral("requested_schema"), requestedSchema},
+        {QStringLiteral("url"), url},
+        {QStringLiteral("status"), status},
+        {QStringLiteral("response"), response},
+        {QStringLiteral("created_at_ms"), createdAtMs},
+        {QStringLiteral("updated_at_ms"), updatedAtMs},
+        {QStringLiteral("expires_at_ms"), expiresAtMs},
+        {QStringLiteral("hlc_wall_ms"), hlc.wallMs},
+        {QStringLiteral("hlc_logical"), hlc.logical},
+        {QStringLiteral("hlc_node_id"), hlc.nodeId},
+    };
+}
+
+QJsonObject GateChallengeRow::toJson() const {
+    return QJsonObject{
+        {QStringLiteral("challenge_id"), challengeId},
+        {QStringLiteral("tier"), tier},
+        {QStringLiteral("action_kind"), actionKind},
+        {QStringLiteral("risk_class"), riskClass},
+        {QStringLiteral("context_id"), contextId},
+        {QStringLiteral("scope"), scope},
+        {QStringLiteral("summary"), summary},
+        {QStringLiteral("proposal_digest"), proposalDigest},
+        {QStringLiteral("created_at_ms"), createdAtMs},
+        {QStringLiteral("armed_at_ms"), armedAtMs},
+        {QStringLiteral("expires_at_ms"), expiresAtMs},
+        {QStringLiteral("status"), status},
+        {QStringLiteral("auth_method"), authMethod},
+        {QStringLiteral("hlc_wall_ms"), hlc.wallMs},
+        {QStringLiteral("hlc_logical"), hlc.logical},
+        {QStringLiteral("hlc_node_id"), hlc.nodeId},
+    };
+}
+
+QJsonObject TaskGroupRow::toJson() const {
+    return QJsonObject{
+        {QStringLiteral("group_id"), groupId},
+        {QStringLiteral("parent_task_id"), parentTaskId},
+        {QStringLiteral("policy"), policy},
+        {QStringLiteral("max_concurrency"), maxConcurrency},
+        {QStringLiteral("total_items"), totalItems},
+        {QStringLiteral("completed_items"), completedItems},
+        {QStringLiteral("failed_items"), failedItems},
+        {QStringLiteral("cancelled_items"), cancelledItems},
+        {QStringLiteral("status"), status},
+        {QStringLiteral("summary"), summary},
+        {QStringLiteral("created_at_ms"), createdAtMs},
+        {QStringLiteral("updated_at_ms"), updatedAtMs},
+        {QStringLiteral("hlc_wall_ms"), hlc.wallMs},
+        {QStringLiteral("hlc_logical"), hlc.logical},
+        {QStringLiteral("hlc_node_id"), hlc.nodeId},
+    };
+}
+
+QJsonObject SqliteTaskRow::toJson() const {
+    return QJsonObject{
+        {QStringLiteral("task_id"), taskId},
+        {QStringLiteral("caller_id"), callerId},
+        {QStringLiteral("caller_pid"), callerPid},
+        {QStringLiteral("method"), method},
+        {QStringLiteral("tool_name"), toolName},
+        {QStringLiteral("status"), status},
+        {QStringLiteral("status_message"), statusMessage},
+        {QStringLiteral("request"), request},
+        {QStringLiteral("result"), result},
+        {QStringLiteral("elicitation"), elicitation},
+        {QStringLiteral("ttl_ms"), ttlMs},
+        {QStringLiteral("poll_interval_ms"), pollIntervalMs},
+        {QStringLiteral("idempotency_key"), idempotencyKey},
+        {QStringLiteral("parent_task_id"), parentTaskId},
+        {QStringLiteral("group_id"), groupId},
+        {QStringLiteral("hlc_wall_ms"), hlc.wallMs},
+        {QStringLiteral("hlc_logical"), hlc.logical},
+        {QStringLiteral("hlc_node_id"), hlc.nodeId},
+        {QStringLiteral("created_at_ms"), createdAtMs},
+        {QStringLiteral("updated_at_ms"), updatedAtMs},
+        {QStringLiteral("expires_at_ms"), expiresAtMs},
     };
 }
 
@@ -684,6 +877,8 @@ SqliteOpenResult SqliteStore::open(const SqliteStoreOpenOptions &options) {
         return fail(SqliteOpenError::MigrationFailed, QStringLiteral("MigrationFailed"), migErr);
     }
 
+    tailEntryHash_ = queryOplogTailHashLocked();
+
     if (!isMemory) {
         for (const QString &sidecar : {cleanPath + QStringLiteral("-wal"), cleanPath + QStringLiteral("-shm")}) {
             if (const auto errRes = validateSidecarOrDbPath(sidecar, /*chmodExisting=*/true); errRes.has_value()) {
@@ -701,6 +896,7 @@ void SqliteStore::close() {
         sqlite3_close_v2(db_);
         db_ = nullptr;
     }
+    tailEntryHash_.clear();
 }
 
 bool SqliteStore::isOpen() const {
@@ -788,26 +984,76 @@ HlcTimestamp SqliteStore::observeHlc(qint64 remoteWallMs, qint64 remoteLogical) 
     return HlcTimestamp{lastWallMs_, lastLogical_, options_.hlcNodeId};
 }
 
+QString SqliteStore::queryOplogTailHashLocked() const {
+    if (!db_) {
+        return zeroOplogHash();
+    }
+    try {
+        SqliteStatement tailSt(db_, "SELECT entry_hash FROM oplog ORDER BY seq DESC LIMIT 1;");
+        if (tailSt.stepRow()) {
+            const QString h = tailSt.colText(0);
+            if (!h.isEmpty()) {
+                return h;
+            }
+        }
+    } catch (...) {
+    }
+    return zeroOplogHash();
+}
+
 bool SqliteStore::runMigrationsLocked(QString *errorOut) {
     try {
         SqliteTransaction tx(db_);
         if (!execSql(db_, kMigrationV1Sql, errorOut)) {
             return false;
         }
-        {
+
+        auto hasMigration = [&](int ver) -> bool {
             SqliteStatement check(db_, "SELECT COUNT(*) FROM schema_migrations WHERE version = ?1;");
-            check.bindInt(1, kCurrentSchemaVersion);
-            int exists = 0;
-            if (check.stepRow()) {
-                exists = check.colInt(0);
-            }
-            if (exists == 0) {
-                SqliteStatement ins(db_, "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2);");
-                ins.bindInt(1, kCurrentSchemaVersion);
-                ins.bindText(2, utcIsoFromMs(clockMs_()));
-                ins.execDone();
-            }
+            check.bindInt(1, ver);
+            return check.stepRow() && check.colInt(0) > 0;
+        };
+        auto recordMigration = [&](int ver) {
+            SqliteStatement ins(db_, "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?1, ?2);");
+            ins.bindInt(1, ver);
+            ins.bindText(2, utcIsoFromMs(clockMs_()));
+            ins.execDone();
+        };
+
+        if (!hasMigration(1)) {
+            recordMigration(1);
         }
+
+        if (!hasMigration(2)) {
+            // Safe v1 -> v2 live migration: inspect PRAGMA table_info(mcp_tasks) before adding columns.
+            QSet<QString> mcpTaskCols;
+            {
+                SqliteStatement infoSt(db_, "PRAGMA table_info(mcp_tasks);");
+                while (infoSt.stepRow()) {
+                    mcpTaskCols.insert(infoSt.colText(1));
+                }
+            }
+            if (!mcpTaskCols.contains(QStringLiteral("idempotency_key"))) {
+                if (!execSql(db_, "ALTER TABLE mcp_tasks ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT '';", errorOut)) {
+                    return false;
+                }
+            }
+            if (!mcpTaskCols.contains(QStringLiteral("parent_task_id"))) {
+                if (!execSql(db_, "ALTER TABLE mcp_tasks ADD COLUMN parent_task_id TEXT NOT NULL DEFAULT '';", errorOut)) {
+                    return false;
+                }
+            }
+            if (!mcpTaskCols.contains(QStringLiteral("group_id"))) {
+                if (!execSql(db_, "ALTER TABLE mcp_tasks ADD COLUMN group_id TEXT NOT NULL DEFAULT '';", errorOut)) {
+                    return false;
+                }
+            }
+            if (!execSql(db_, kMigrationV2TablesSql, errorOut)) {
+                return false;
+            }
+            recordMigration(2);
+        }
+
         tx.commit();
         return true;
     } catch (const std::exception &ex) {
@@ -1292,7 +1538,7 @@ InboundDeliverResult SqliteStore::deliverVerifiedInboundMessage(const InboundMes
         inboxIns.execDone();
 
         // 5. Log to oplog in the same atomic transaction.
-        appendOplogLocked(
+        const OplogRecord opRec = appendOplogLocked(
             msg.contextId.trimmed(),
             QStringLiteral("mesh.inbound_deliver"),
             msg.messageId.trimmed(),
@@ -1309,6 +1555,9 @@ InboundDeliverResult SqliteStore::deliverVerifiedInboundMessage(const InboundMes
         );
 
         tx.commit();
+        if (!opRec.entryHash.isEmpty()) {
+            tailEntryHash_ = opRec.entryHash;
+        }
         res.ok = true;
         res.status = InboundDeliverStatus::Delivered;
         res.messageId = msg.messageId.trimmed();
@@ -1610,9 +1859,101 @@ OplogRecord SqliteStore::appendOplog(
         return {};
     }
     try {
+        const HlcTimestamp hlc = tickHlcLocked();
+        const QString rid = QStringLiteral("rc-") + QString::fromLatin1(Crypto::randomBytes(16).toHex());
+
+        auto prepareEntry = [&](const QString &prevHash, QJsonObject *bundleOut, QString *entryHashOut) {
+            QJsonObject bundleJson;
+            if (signer && signer->isValid()) {
+                const QJsonObject common{
+                    {QStringLiteral("context_id"), contextId},
+                    {QStringLiteral("action"), action},
+                    {QStringLiteral("subject_ref"), subjectRef},
+                    {QStringLiteral("decision"), decision},
+                    {QStringLiteral("refusal_code"), refusalCode},
+                    {QStringLiteral("prev_hash"), prevHash},
+                    {QStringLiteral("hlc_wall_ms"), hlc.wallMs},
+                    {QStringLiteral("hlc_logical"), hlc.logical},
+                    {QStringLiteral("hlc_node_id"), hlc.nodeId},
+                };
+                bundleJson = signer->sign(common, payload, hlc.wallMs, rid).toJson();
+            }
+            const QJsonObject linkDoc{
+                {QStringLiteral("receipt_id"), rid},
+                {QStringLiteral("context_id"), contextId},
+                {QStringLiteral("action"), action},
+                {QStringLiteral("subject_ref"), subjectRef},
+                {QStringLiteral("decision"), decision},
+                {QStringLiteral("refusal_code"), refusalCode},
+                {QStringLiteral("prev_hash"), prevHash},
+                {QStringLiteral("payload"), payload},
+                {QStringLiteral("hlc_wall_ms"), hlc.wallMs},
+                {QStringLiteral("hlc_logical"), hlc.logical},
+                {QStringLiteral("hlc_node_id"), hlc.nodeId},
+            };
+            const QByteArray canonicalLink = Crypto::JcsCanonicalizer::canonicalizeOrThrow(QJsonValue(linkDoc));
+            *bundleOut = std::move(bundleJson);
+            *entryHashOut = Crypto::sha256Hex(canonicalLink);
+        };
+
+        // Pre-TX PQC signing: perform expensive ReceiptSigner::sign() (Ed25519 + ML-DSA-65)
+        // BEFORE opening BEGIN IMMEDIATE so the SQLite write lock is held only for the INSERT.
+        QString expectedPrevHash = tailEntryHash_.isEmpty() ? zeroOplogHash() : tailEntryHash_;
+        QJsonObject bundleJson;
+        QString entryHash;
+        prepareEntry(expectedPrevHash, &bundleJson, &entryHash);
+
         SqliteTransaction tx(db_);
-        OplogRecord rec = appendOplogLocked(contextId, action, subjectRef, decision, refusalCode, payload, signer);
+        const QString actualPrevHash = queryOplogTailHashLocked();
+        if (actualPrevHash != expectedPrevHash) {
+            // An external process appended concurrently; re-sign once against actual tail.
+            expectedPrevHash = actualPrevHash;
+            prepareEntry(expectedPrevHash, &bundleJson, &entryHash);
+        }
+
+        SqliteStatement ins(db_, R"SQL(
+            INSERT INTO oplog(
+                receipt_id, context_id, action, subject_ref, decision, refusal_code,
+                prev_hash, entry_hash, bundle_json, payload_json,
+                hlc_wall_ms, hlc_logical, hlc_node_id, created_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14);
+        )SQL");
+        ins.bindText(1, rid);
+        ins.bindText(2, contextId);
+        ins.bindText(3, action);
+        ins.bindText(4, subjectRef);
+        ins.bindText(5, decision);
+        ins.bindText(6, refusalCode);
+        ins.bindText(7, expectedPrevHash);
+        ins.bindText(8, entryHash);
+        ins.bindText(9, QString::fromUtf8(QJsonDocument(bundleJson).toJson(QJsonDocument::Compact)));
+        ins.bindText(10, QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
+        ins.bindInt64(11, hlc.wallMs);
+        ins.bindInt64(12, hlc.logical);
+        ins.bindText(13, hlc.nodeId);
+        ins.bindInt64(14, hlc.wallMs);
+        ins.execDone();
+
+        const qint64 seq = static_cast<qint64>(sqlite3_last_insert_rowid(db_));
         tx.commit();
+
+        // Update cached tail hash ONLY after commit succeeds so rolled-back TX never poisons cache.
+        tailEntryHash_ = entryHash;
+
+        OplogRecord rec;
+        rec.seq = seq;
+        rec.receiptId = rid;
+        rec.contextId = contextId;
+        rec.action = action;
+        rec.subjectRef = subjectRef;
+        rec.decision = decision;
+        rec.refusalCode = refusalCode;
+        rec.prevHash = expectedPrevHash;
+        rec.entryHash = entryHash;
+        rec.bundle = bundleJson;
+        rec.payload = payload;
+        rec.hlc = hlc;
+        rec.createdAtMs = hlc.wallMs;
         return rec;
     } catch (...) {
         return {};
@@ -1656,6 +1997,726 @@ QVector<OplogRecord> SqliteStore::recentOplog(int limit, const QString &contextI
             r.hlc = HlcTimestamp{st.colInt64(11), st.colInt64(12), st.colText(13)};
             r.createdAtMs = st.colInt64(14);
             out.append(r);
+        }
+    } catch (...) {
+    }
+    return out;
+}
+
+// ----------------------------------------------------------------------------
+// Schema v2: pending_elicitations
+// ----------------------------------------------------------------------------
+
+bool SqliteStore::upsertPendingElicitation(const PendingElicitationRow &row, QString *errorOut) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || row.elicitationId.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid elicitationId or database closed");
+        return false;
+    }
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        const qint64 now = hlc.wallMs;
+        SqliteStatement st(db_, R"SQL(
+            INSERT INTO pending_elicitations(
+                elicitation_id, task_id, caller_id, mode, message, schema_json, url,
+                status, response_json, created_at_ms, updated_at_ms, expires_at_ms,
+                hlc_wall_ms, hlc_logical, hlc_node_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            ON CONFLICT(elicitation_id) DO UPDATE SET
+                task_id = excluded.task_id,
+                caller_id = excluded.caller_id,
+                mode = excluded.mode,
+                message = excluded.message,
+                schema_json = excluded.schema_json,
+                url = excluded.url,
+                status = excluded.status,
+                response_json = excluded.response_json,
+                updated_at_ms = excluded.updated_at_ms,
+                expires_at_ms = excluded.expires_at_ms,
+                hlc_wall_ms = excluded.hlc_wall_ms,
+                hlc_logical = excluded.hlc_logical,
+                hlc_node_id = excluded.hlc_node_id;
+        )SQL");
+        st.bindText(1, row.elicitationId.trimmed());
+        st.bindText(2, row.taskId.trimmed());
+        st.bindText(3, row.callerId.trimmed());
+        st.bindText(4, row.mode.trimmed().isEmpty() ? QStringLiteral("form") : row.mode.trimmed());
+        st.bindText(5, row.message);
+        st.bindText(6, QString::fromUtf8(QJsonDocument(row.requestedSchema).toJson(QJsonDocument::Compact)));
+        st.bindText(7, row.url);
+        st.bindText(8, row.status.trimmed().isEmpty() ? QStringLiteral("pending") : row.status.trimmed());
+        st.bindText(9, QString::fromUtf8(QJsonDocument(row.response).toJson(QJsonDocument::Compact)));
+        st.bindInt64(10, row.createdAtMs > 0 ? row.createdAtMs : now);
+        st.bindInt64(11, row.updatedAtMs > 0 ? row.updatedAtMs : now);
+        st.bindInt64(12, row.expiresAtMs);
+        st.bindInt64(13, hlc.wallMs);
+        st.bindInt64(14, hlc.logical);
+        st.bindText(15, hlc.nodeId);
+        st.execDone();
+        tx.commit();
+        return true;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+std::optional<PendingElicitationRow> SqliteStore::getPendingElicitation(const QString &elicitationId) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || elicitationId.trimmed().isEmpty()) {
+        return std::nullopt;
+    }
+    try {
+        SqliteStatement st(db_, R"SQL(
+            SELECT elicitation_id, task_id, caller_id, mode, message, schema_json, url,
+                   status, response_json, created_at_ms, updated_at_ms, expires_at_ms,
+                   hlc_wall_ms, hlc_logical, hlc_node_id
+            FROM pending_elicitations WHERE elicitation_id = ?1;
+        )SQL");
+        st.bindText(1, elicitationId.trimmed());
+        if (!st.stepRow()) {
+            return std::nullopt;
+        }
+        PendingElicitationRow r;
+        r.elicitationId = st.colText(0);
+        r.taskId = st.colText(1);
+        r.callerId = st.colText(2);
+        r.mode = st.colText(3);
+        r.message = st.colText(4);
+        r.requestedSchema = QJsonDocument::fromJson(st.colText(5).toUtf8()).object();
+        r.url = st.colText(6);
+        r.status = st.colText(7);
+        r.response = QJsonDocument::fromJson(st.colText(8).toUtf8()).object();
+        r.createdAtMs = st.colInt64(9);
+        r.updatedAtMs = st.colInt64(10);
+        r.expiresAtMs = st.colInt64(11);
+        r.hlc = HlcTimestamp{st.colInt64(12), st.colInt64(13), st.colText(14)};
+        return r;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+QVector<PendingElicitationRow> SqliteStore::listPendingElicitations(
+    const QString &taskId,
+    bool onlyPending,
+    int limit
+) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    QVector<PendingElicitationRow> out;
+    if (!db_) {
+        return out;
+    }
+    try {
+        QString sql = QStringLiteral(
+            "SELECT elicitation_id, task_id, caller_id, mode, message, schema_json, url, "
+            "status, response_json, created_at_ms, updated_at_ms, expires_at_ms, "
+            "hlc_wall_ms, hlc_logical, hlc_node_id FROM pending_elicitations WHERE 1=1"
+        );
+        if (!taskId.trimmed().isEmpty()) {
+            sql += QStringLiteral(" AND task_id = ?1");
+        }
+        if (onlyPending) {
+            sql += QStringLiteral(" AND status = 'pending'");
+        }
+        sql += QStringLiteral(" ORDER BY created_at_ms ASC LIMIT ?2;");
+        const QByteArray sqlBytes = sql.toUtf8();
+        SqliteStatement st(db_, sqlBytes.constData());
+        if (!taskId.trimmed().isEmpty()) {
+            st.bindText(1, taskId.trimmed());
+        }
+        st.bindInt(2, std::clamp(limit, 1, 500));
+        while (st.stepRow()) {
+            PendingElicitationRow r;
+            r.elicitationId = st.colText(0);
+            r.taskId = st.colText(1);
+            r.callerId = st.colText(2);
+            r.mode = st.colText(3);
+            r.message = st.colText(4);
+            r.requestedSchema = QJsonDocument::fromJson(st.colText(5).toUtf8()).object();
+            r.url = st.colText(6);
+            r.status = st.colText(7);
+            r.response = QJsonDocument::fromJson(st.colText(8).toUtf8()).object();
+            r.createdAtMs = st.colInt64(9);
+            r.updatedAtMs = st.colInt64(10);
+            r.expiresAtMs = st.colInt64(11);
+            r.hlc = HlcTimestamp{st.colInt64(12), st.colInt64(13), st.colText(14)};
+            out.append(r);
+        }
+    } catch (...) {
+    }
+    return out;
+}
+
+bool SqliteStore::resolvePendingElicitation(
+    const QString &elicitationId,
+    const QString &status,
+    const QJsonObject &response,
+    QString *errorOut
+) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || elicitationId.trimmed().isEmpty() || status.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid elicitation resolution parameters");
+        return false;
+    }
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        SqliteStatement st(db_, R"SQL(
+            UPDATE pending_elicitations
+            SET status = ?2, response_json = ?3, updated_at_ms = ?4,
+                hlc_wall_ms = ?5, hlc_logical = ?6, hlc_node_id = ?7
+            WHERE elicitation_id = ?1;
+        )SQL");
+        st.bindText(1, elicitationId.trimmed());
+        st.bindText(2, status.trimmed());
+        st.bindText(3, QString::fromUtf8(QJsonDocument(response).toJson(QJsonDocument::Compact)));
+        st.bindInt64(4, hlc.wallMs);
+        st.bindInt64(5, hlc.wallMs);
+        st.bindInt64(6, hlc.logical);
+        st.bindText(7, hlc.nodeId);
+        st.execDone();
+        const int changed = sqlite3_changes(db_);
+        tx.commit();
+        return changed > 0;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+int SqliteStore::pruneExpiredPendingElicitations(qint64 nowMs) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) {
+        return 0;
+    }
+    const qint64 cutoff = nowMs > 0 ? nowMs : clockMs_();
+    try {
+        SqliteTransaction tx(db_);
+        SqliteStatement st(db_, "DELETE FROM pending_elicitations WHERE expires_at_ms > 0 AND expires_at_ms <= ?1;");
+        st.bindInt64(1, cutoff);
+        st.execDone();
+        const int deleted = sqlite3_changes(db_);
+        tx.commit();
+        return deleted;
+    } catch (...) {
+        return 0;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Schema v2: gate_challenges & consumed_nonces
+// ----------------------------------------------------------------------------
+
+bool SqliteStore::upsertGateChallenge(const GateChallengeRow &row, QString *errorOut) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || row.challengeId.trimmed().isEmpty() || row.nonce.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid gate challenge parameters");
+        return false;
+    }
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        SqliteStatement st(db_, R"SQL(
+            INSERT INTO gate_challenges(
+                challenge_id, nonce, tier, action_kind, risk_class, context_id,
+                scope, summary, proposal_digest, created_at_ms, armed_at_ms, expires_at_ms,
+                status, auth_method, hlc_wall_ms, hlc_logical, hlc_node_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            ON CONFLICT(challenge_id) DO UPDATE SET
+                armed_at_ms = excluded.armed_at_ms,
+                expires_at_ms = excluded.expires_at_ms,
+                status = excluded.status,
+                auth_method = excluded.auth_method,
+                hlc_wall_ms = excluded.hlc_wall_ms,
+                hlc_logical = excluded.hlc_logical,
+                hlc_node_id = excluded.hlc_node_id;
+        )SQL");
+        st.bindText(1, row.challengeId.trimmed());
+        st.bindText(2, row.nonce.trimmed());
+        st.bindText(3, row.tier.trimmed().isEmpty() ? QStringLiteral("exception_gate") : row.tier.trimmed());
+        st.bindText(4, row.actionKind);
+        st.bindText(5, row.riskClass);
+        st.bindText(6, row.contextId.trimmed().isEmpty() ? QStringLiteral("personal") : row.contextId.trimmed());
+        st.bindText(7, row.scope);
+        st.bindText(8, row.summary);
+        st.bindText(9, row.proposalDigest);
+        st.bindInt64(10, row.createdAtMs);
+        st.bindInt64(11, row.armedAtMs);
+        st.bindInt64(12, row.expiresAtMs);
+        st.bindText(13, row.status.trimmed().isEmpty() ? QStringLiteral("pending") : row.status.trimmed());
+        st.bindText(14, row.authMethod);
+        st.bindInt64(15, hlc.wallMs);
+        st.bindInt64(16, hlc.logical);
+        st.bindText(17, hlc.nodeId);
+        st.execDone();
+        tx.commit();
+        return true;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+std::optional<GateChallengeRow> SqliteStore::getGateChallenge(const QString &challengeId) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || challengeId.trimmed().isEmpty()) {
+        return std::nullopt;
+    }
+    try {
+        SqliteStatement st(db_, R"SQL(
+            SELECT challenge_id, nonce, tier, action_kind, risk_class, context_id,
+                   scope, summary, proposal_digest, created_at_ms, armed_at_ms, expires_at_ms,
+                   status, auth_method, hlc_wall_ms, hlc_logical, hlc_node_id
+            FROM gate_challenges WHERE challenge_id = ?1;
+        )SQL");
+        st.bindText(1, challengeId.trimmed());
+        if (!st.stepRow()) {
+            return std::nullopt;
+        }
+        GateChallengeRow r;
+        r.challengeId = st.colText(0);
+        r.nonce = st.colText(1);
+        r.tier = st.colText(2);
+        r.actionKind = st.colText(3);
+        r.riskClass = st.colText(4);
+        r.contextId = st.colText(5);
+        r.scope = st.colText(6);
+        r.summary = st.colText(7);
+        r.proposalDigest = st.colText(8);
+        r.createdAtMs = st.colInt64(9);
+        r.armedAtMs = st.colInt64(10);
+        r.expiresAtMs = st.colInt64(11);
+        r.status = st.colText(12);
+        r.authMethod = st.colText(13);
+        r.hlc = HlcTimestamp{st.colInt64(14), st.colInt64(15), st.colText(16)};
+        return r;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+bool SqliteStore::updateGateChallengeArmedAt(const QString &challengeId, qint64 armedAtMs, QString *errorOut) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || challengeId.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid challengeId");
+        return false;
+    }
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        SqliteStatement st(db_, R"SQL(
+            UPDATE gate_challenges
+            SET armed_at_ms = ?2, hlc_wall_ms = ?3, hlc_logical = ?4, hlc_node_id = ?5
+            WHERE challenge_id = ?1 AND status = 'pending';
+        )SQL");
+        st.bindText(1, challengeId.trimmed());
+        st.bindInt64(2, armedAtMs);
+        st.bindInt64(3, hlc.wallMs);
+        st.bindInt64(4, hlc.logical);
+        st.bindText(5, hlc.nodeId);
+        st.execDone();
+        const int changed = sqlite3_changes(db_);
+        tx.commit();
+        return changed > 0;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+bool SqliteStore::updateGateChallengeResolution(
+    const QString &challengeId,
+    const QString &status,
+    const QString &authMethod,
+    QString *errorOut
+) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || challengeId.trimmed().isEmpty() || status.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid challenge resolution parameters");
+        return false;
+    }
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        SqliteStatement st(db_, R"SQL(
+            UPDATE gate_challenges
+            SET status = ?2,
+                auth_method = CASE WHEN ?3 != '' THEN ?3 ELSE auth_method END,
+                hlc_wall_ms = ?4, hlc_logical = ?5, hlc_node_id = ?6
+            WHERE challenge_id = ?1;
+        )SQL");
+        st.bindText(1, challengeId.trimmed());
+        st.bindText(2, status.trimmed());
+        st.bindText(3, authMethod.trimmed());
+        st.bindInt64(4, hlc.wallMs);
+        st.bindInt64(5, hlc.logical);
+        st.bindText(6, hlc.nodeId);
+        st.execDone();
+        const int changed = sqlite3_changes(db_);
+        tx.commit();
+        return changed > 0;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+QVector<GateChallengeRow> SqliteStore::listGateChallenges(const QString &statusFilter, int limit) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    QVector<GateChallengeRow> out;
+    if (!db_) {
+        return out;
+    }
+    try {
+        const bool hasFilter = !statusFilter.trimmed().isEmpty();
+        SqliteStatement st(
+            db_,
+            hasFilter
+                ? "SELECT challenge_id, nonce, tier, action_kind, risk_class, context_id, scope, summary, proposal_digest, created_at_ms, armed_at_ms, expires_at_ms, status, auth_method, hlc_wall_ms, hlc_logical, hlc_node_id FROM gate_challenges WHERE status = ?1 ORDER BY created_at_ms DESC LIMIT ?2;"
+                : "SELECT challenge_id, nonce, tier, action_kind, risk_class, context_id, scope, summary, proposal_digest, created_at_ms, armed_at_ms, expires_at_ms, status, auth_method, hlc_wall_ms, hlc_logical, hlc_node_id FROM gate_challenges ORDER BY created_at_ms DESC LIMIT ?1;"
+        );
+        if (hasFilter) {
+            st.bindText(1, statusFilter.trimmed());
+            st.bindInt(2, std::clamp(limit, 1, 500));
+        } else {
+            st.bindInt(1, std::clamp(limit, 1, 500));
+        }
+        while (st.stepRow()) {
+            GateChallengeRow r;
+            r.challengeId = st.colText(0);
+            r.nonce = st.colText(1);
+            r.tier = st.colText(2);
+            r.actionKind = st.colText(3);
+            r.riskClass = st.colText(4);
+            r.contextId = st.colText(5);
+            r.scope = st.colText(6);
+            r.summary = st.colText(7);
+            r.proposalDigest = st.colText(8);
+            r.createdAtMs = st.colInt64(9);
+            r.armedAtMs = st.colInt64(10);
+            r.expiresAtMs = st.colInt64(11);
+            r.status = st.colText(12);
+            r.authMethod = st.colText(13);
+            r.hlc = HlcTimestamp{st.colInt64(14), st.colInt64(15), st.colText(16)};
+            out.append(r);
+        }
+    } catch (...) {
+    }
+    return out;
+}
+
+int SqliteStore::pruneExpiredGateChallenges(qint64 nowMs) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) {
+        return 0;
+    }
+    const qint64 cutoff = nowMs > 0 ? nowMs : clockMs_();
+    try {
+        SqliteTransaction tx(db_);
+        SqliteStatement st(db_, "DELETE FROM gate_challenges WHERE expires_at_ms > 0 AND expires_at_ms <= ?1;");
+        st.bindInt64(1, cutoff);
+        st.execDone();
+        const int deleted = sqlite3_changes(db_);
+        tx.commit();
+        return deleted;
+    } catch (...) {
+        return 0;
+    }
+}
+
+bool SqliteStore::isNonceConsumed(const QString &nonce) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || nonce.trimmed().isEmpty()) {
+        return false;
+    }
+    try {
+        SqliteStatement st(db_, "SELECT COUNT(*) FROM consumed_nonces WHERE nonce = ?1;");
+        st.bindText(1, nonce.trimmed());
+        return st.stepRow() && st.colInt(0) > 0;
+    } catch (...) {
+        return true; // Fail closed on DB error
+    }
+}
+
+bool SqliteStore::consumeNonce(
+    const QString &nonce,
+    const QString &challengeId,
+    qint64 expiresAtMs,
+    qint64 consumedAtMs,
+    QString *errorOut
+) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || nonce.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid nonce or database closed");
+        return false;
+    }
+    try {
+        SqliteTransaction tx(db_);
+        const qint64 ts = consumedAtMs > 0 ? consumedAtMs : clockMs_();
+        const qint64 exp = expiresAtMs > 0 ? expiresAtMs : (ts + 3600LL * 1000);
+        SqliteStatement st(db_, R"SQL(
+            INSERT OR IGNORE INTO consumed_nonces(nonce, challenge_id, consumed_at_ms, expires_at_ms)
+            VALUES (?1, ?2, ?3, ?4);
+        )SQL");
+        st.bindText(1, nonce.trimmed());
+        st.bindText(2, challengeId.trimmed());
+        st.bindInt64(3, ts);
+        st.bindInt64(4, exp);
+        st.execDone();
+        const int inserted = sqlite3_changes(db_);
+        tx.commit();
+        return inserted > 0;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+int SqliteStore::pruneExpiredNonces(qint64 nowMs) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) {
+        return 0;
+    }
+    const qint64 cutoff = nowMs > 0 ? nowMs : clockMs_();
+    try {
+        SqliteTransaction tx(db_);
+        SqliteStatement st(db_, "DELETE FROM consumed_nonces WHERE expires_at_ms > 0 AND expires_at_ms <= ?1;");
+        st.bindInt64(1, cutoff);
+        st.execDone();
+        const int deleted = sqlite3_changes(db_);
+        tx.commit();
+        return deleted;
+    } catch (...) {
+        return 0;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Schema v2: task_groups
+// ----------------------------------------------------------------------------
+
+bool SqliteStore::upsertTaskGroup(const TaskGroupRow &row, QString *errorOut) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || row.groupId.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid groupId or database closed");
+        return false;
+    }
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        const qint64 now = hlc.wallMs;
+        SqliteStatement st(db_, R"SQL(
+            INSERT INTO task_groups(
+                group_id, parent_task_id, policy, max_concurrency, total_items,
+                completed_items, failed_items, cancelled_items, status, summary_json,
+                created_at_ms, updated_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            ON CONFLICT(group_id) DO UPDATE SET
+                parent_task_id = excluded.parent_task_id,
+                policy = excluded.policy,
+                max_concurrency = excluded.max_concurrency,
+                total_items = excluded.total_items,
+                completed_items = excluded.completed_items,
+                failed_items = excluded.failed_items,
+                cancelled_items = excluded.cancelled_items,
+                status = excluded.status,
+                summary_json = excluded.summary_json,
+                updated_at_ms = excluded.updated_at_ms,
+                hlc_wall_ms = excluded.hlc_wall_ms,
+                hlc_logical = excluded.hlc_logical,
+                hlc_node_id = excluded.hlc_node_id;
+        )SQL");
+        st.bindText(1, row.groupId.trimmed());
+        st.bindText(2, row.parentTaskId.trimmed());
+        st.bindText(3, row.policy.trimmed().isEmpty() ? QStringLiteral("collect_all") : row.policy.trimmed());
+        st.bindInt(4, std::clamp(row.maxConcurrency, 1, 32));
+        st.bindInt(5, std::max(0, row.totalItems));
+        st.bindInt(6, std::max(0, row.completedItems));
+        st.bindInt(7, std::max(0, row.failedItems));
+        st.bindInt(8, std::max(0, row.cancelledItems));
+        st.bindText(9, row.status.trimmed().isEmpty() ? QStringLiteral("running") : row.status.trimmed());
+        st.bindText(10, QString::fromUtf8(QJsonDocument(row.summary).toJson(QJsonDocument::Compact)));
+        st.bindInt64(11, row.createdAtMs > 0 ? row.createdAtMs : now);
+        st.bindInt64(12, row.updatedAtMs > 0 ? row.updatedAtMs : now);
+        st.bindInt64(13, hlc.wallMs);
+        st.bindInt64(14, hlc.logical);
+        st.bindText(15, hlc.nodeId);
+        st.execDone();
+        tx.commit();
+        return true;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+std::optional<TaskGroupRow> SqliteStore::getTaskGroup(const QString &groupId) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || groupId.trimmed().isEmpty()) {
+        return std::nullopt;
+    }
+    try {
+        SqliteStatement st(db_, R"SQL(
+            SELECT group_id, parent_task_id, policy, max_concurrency, total_items,
+                   completed_items, failed_items, cancelled_items, status, summary_json,
+                   created_at_ms, updated_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id
+            FROM task_groups WHERE group_id = ?1;
+        )SQL");
+        st.bindText(1, groupId.trimmed());
+        if (!st.stepRow()) {
+            return std::nullopt;
+        }
+        TaskGroupRow r;
+        r.groupId = st.colText(0);
+        r.parentTaskId = st.colText(1);
+        r.policy = st.colText(2);
+        r.maxConcurrency = st.colInt(3);
+        r.totalItems = st.colInt(4);
+        r.completedItems = st.colInt(5);
+        r.failedItems = st.colInt(6);
+        r.cancelledItems = st.colInt(7);
+        r.status = st.colText(8);
+        r.summary = QJsonDocument::fromJson(st.colText(9).toUtf8()).object();
+        r.createdAtMs = st.colInt64(10);
+        r.updatedAtMs = st.colInt64(11);
+        r.hlc = HlcTimestamp{st.colInt64(12), st.colInt64(13), st.colText(14)};
+        return r;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+QVector<TaskGroupRow> SqliteStore::listTaskGroups(const QString &statusFilter, int limit) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    QVector<TaskGroupRow> out;
+    if (!db_) {
+        return out;
+    }
+    try {
+        const bool hasFilter = !statusFilter.trimmed().isEmpty();
+        SqliteStatement st(
+            db_,
+            hasFilter
+                ? "SELECT group_id, parent_task_id, policy, max_concurrency, total_items, completed_items, failed_items, cancelled_items, status, summary_json, created_at_ms, updated_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id FROM task_groups WHERE status = ?1 ORDER BY updated_at_ms DESC LIMIT ?2;"
+                : "SELECT group_id, parent_task_id, policy, max_concurrency, total_items, completed_items, failed_items, cancelled_items, status, summary_json, created_at_ms, updated_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id FROM task_groups ORDER BY updated_at_ms DESC LIMIT ?1;"
+        );
+        if (hasFilter) {
+            st.bindText(1, statusFilter.trimmed());
+            st.bindInt(2, std::clamp(limit, 1, 500));
+        } else {
+            st.bindInt(1, std::clamp(limit, 1, 500));
+        }
+        while (st.stepRow()) {
+            TaskGroupRow r;
+            r.groupId = st.colText(0);
+            r.parentTaskId = st.colText(1);
+            r.policy = st.colText(2);
+            r.maxConcurrency = st.colInt(3);
+            r.totalItems = st.colInt(4);
+            r.completedItems = st.colInt(5);
+            r.failedItems = st.colInt(6);
+            r.cancelledItems = st.colInt(7);
+            r.status = st.colText(8);
+            r.summary = QJsonDocument::fromJson(st.colText(9).toUtf8()).object();
+            r.createdAtMs = st.colInt64(10);
+            r.updatedAtMs = st.colInt64(11);
+            r.hlc = HlcTimestamp{st.colInt64(12), st.colInt64(13), st.colText(14)};
+            out.append(r);
+        }
+    } catch (...) {
+    }
+    return out;
+}
+
+// ----------------------------------------------------------------------------
+// Schema v2: mcp_tasks idempotency, group, and parent-child lookups
+// ----------------------------------------------------------------------------
+
+std::optional<SqliteTaskRow> SqliteStore::findTaskByIdempotencyKey(
+    const QString &callerId,
+    const QString &idempotencyKey,
+    qint64 nowMs
+) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    const QString caller = callerId.trimmed();
+    const QString key = idempotencyKey.trimmed();
+    if (!db_ || caller.isEmpty() || key.isEmpty()) {
+        return std::nullopt;
+    }
+    const qint64 now = nowMs > 0 ? nowMs : clockMs_();
+    try {
+        SqliteStatement st(db_, R"SQL(
+            SELECT task_id, caller_id, caller_pid, method, tool_name, status, status_message,
+                   request_json, result_json, elicitation_json, ttl_ms, poll_interval_ms,
+                   idempotency_key, parent_task_id, group_id,
+                   hlc_wall_ms, hlc_logical, hlc_node_id,
+                   created_at_ms, updated_at_ms, expires_at_ms
+            FROM mcp_tasks
+            WHERE caller_id = ?1 AND idempotency_key = ?2
+              AND (expires_at_ms <= 0 OR expires_at_ms > ?3);
+        )SQL");
+        st.bindText(1, caller);
+        st.bindText(2, key);
+        st.bindInt64(3, now);
+        if (!st.stepRow()) {
+            return std::nullopt;
+        }
+        return readTaskRow(st);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+QVector<SqliteTaskRow> SqliteStore::listTasksByGroupId(const QString &groupId, int limit) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    QVector<SqliteTaskRow> out;
+    if (!db_ || groupId.trimmed().isEmpty()) {
+        return out;
+    }
+    try {
+        SqliteStatement st(db_, R"SQL(
+            SELECT task_id, caller_id, caller_pid, method, tool_name, status, status_message,
+                   request_json, result_json, elicitation_json, ttl_ms, poll_interval_ms,
+                   idempotency_key, parent_task_id, group_id,
+                   hlc_wall_ms, hlc_logical, hlc_node_id,
+                   created_at_ms, updated_at_ms, expires_at_ms
+            FROM mcp_tasks
+            WHERE group_id = ?1
+            ORDER BY created_at_ms ASC, hlc_logical ASC LIMIT ?2;
+        )SQL");
+        st.bindText(1, groupId.trimmed());
+        st.bindInt(2, std::clamp(limit, 1, 500));
+        while (st.stepRow()) {
+            out.append(readTaskRow(st));
+        }
+    } catch (...) {
+    }
+    return out;
+}
+
+QVector<SqliteTaskRow> SqliteStore::listChildTasks(const QString &parentTaskId, int limit) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    QVector<SqliteTaskRow> out;
+    if (!db_ || parentTaskId.trimmed().isEmpty()) {
+        return out;
+    }
+    try {
+        SqliteStatement st(db_, R"SQL(
+            SELECT task_id, caller_id, caller_pid, method, tool_name, status, status_message,
+                   request_json, result_json, elicitation_json, ttl_ms, poll_interval_ms,
+                   idempotency_key, parent_task_id, group_id,
+                   hlc_wall_ms, hlc_logical, hlc_node_id,
+                   created_at_ms, updated_at_ms, expires_at_ms
+            FROM mcp_tasks
+            WHERE parent_task_id = ?1
+            ORDER BY created_at_ms ASC, hlc_logical ASC LIMIT ?2;
+        )SQL");
+        st.bindText(1, parentTaskId.trimmed());
+        st.bindInt(2, std::clamp(limit, 1, 500));
+        while (st.stepRow()) {
+            out.append(readTaskRow(st));
         }
     } catch (...) {
     }

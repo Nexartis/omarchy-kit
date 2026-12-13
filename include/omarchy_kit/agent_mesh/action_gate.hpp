@@ -118,15 +118,27 @@ public:
 
     // Helper for MCP / CLI tool paths: evaluates whether an incoming tool call can proceed
     // inline or must be gated. Passing `{"confirmed": true}` in args NEVER satisfies ExceptionGate!
+    // Optionally verifies a pre-approved ExceptionGate challenge bound to `expectedProposalDigest`
+    // (single-use redemption: transitions `approved -> consumed`).
     GateVerdict checkMcpToolCallSpoofGuard(
         GateTier requiredTier,
         const QString &actionKind,
         const QJsonObject &toolArgs,
-        const Core::PeerProvenance &callerProvenance
+        const Core::PeerProvenance &callerProvenance,
+        const QString &approvedChallengeId = {},
+        const QString &expectedProposalDigest = {}
     );
+
+    // Prunes expired challenges and consumed nonces from memory and backing SqliteStore (if attached).
+    int pruneExpired(qint64 nowMsOverride = 0);
 
 private:
     qint64 nowMs() const;
+    GateChallenge *findOrLoadChallengeLocked(const QString &challengeId);
+    std::optional<GateChallenge> loadChallengeFromStoreLocked(const QString &challengeId) const;
+    bool isNonceConsumedLocked(const QString &nonce) const;
+    void recordConsumedNonceLocked(const QString &nonce, const QString &challengeId, qint64 expiresAtMs, qint64 now);
+    void persistChallengeLocked(const GateChallenge &ch);
     void logDecisionLocked(
         const GateChallenge &ch,
         const GateVerdict &verdict,

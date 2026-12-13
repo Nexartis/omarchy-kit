@@ -320,16 +320,18 @@ private slots:
         const QJsonObject thRes = client.meshThreads(QJsonObject{{QStringLiteral("action"), QStringLiteral("get")}, {QStringLiteral("thread_id"), QStringLiteral("thr_e2e_1")}});
         QCOMPARE(thRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("thread_id")).toString(), QStringLiteral("thr_e2e_1"));
 
-        const QJsonObject mintRes = client.call(QStringLiteral("grants.mint"), QJsonObject{
+        // Non-trusted-UI client MUST NOT be allowed to mint or revoke runtime grants!
+        const QJsonObject mintDeny = client.call(QStringLiteral("grants.mint"), QJsonObject{
             {QStringLiteral("subject_id"), QStringLiteral("mcp.sock")},
             {QStringLiteral("mission_id"), QStringLiteral("m1")},
             {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("tools:call")}},
         });
-        const QJsonObject grantObj = mintRes.value(QStringLiteral("result")).toObject();
-        QVERIFY(grantObj.value(QStringLiteral("grant_id")).toString().startsWith(QStringLiteral("rg_")));
+        QCOMPARE(mintDeny.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
 
-        const QJsonObject verRes = client.grantsVerify(QJsonObject{{QStringLiteral("grant"), grantObj}});
-        QVERIFY(verRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+        const QJsonObject revokeDeny = client.call(QStringLiteral("grants.revoke"), QJsonObject{
+            {QStringLiteral("grant_id"), QStringLiteral("rg_missing")},
+        });
+        QCOMPARE(revokeDeny.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
 
         const QJsonObject healthRes = client.health();
         QCOMPARE(healthRes.value(QStringLiteral("result")).toObject().value(QStringLiteral("schema")).toString(), QStringLiteral("omarchy-health/2"));
@@ -654,6 +656,227 @@ private slots:
 
         daemonProc.terminate();
         QVERIFY(daemonProc.waitForFinished(3000));
+    }
+
+    void testStage2aMeshDaemonHardeningAndAgentsCardCache() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        const QString agentsDir = tmp.path() + QStringLiteral("/agents.d");
+        QVERIFY(FsUtil::ensurePrivateDir0700(agentsDir));
+        QVERIFY(FsUtil::writeAtomicFile(
+            agentsDir + QStringLiteral("/alpha.json"),
+            QJsonDocument(QJsonObject{
+                {QStringLiteral("schema"), QString::fromLatin1(kAcpAgentManifestSchemaV1)},
+                {QStringLiteral("agent_id"), QStringLiteral("alpha")},
+                {QStringLiteral("name"), QStringLiteral("Alpha Agent")},
+                {QStringLiteral("version"), QStringLiteral("1.0.0")},
+                {QStringLiteral("transport"), QStringLiteral("unix")},
+                {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("search")}},
+            }).toJson(),
+            false
+        ));
+
+        MeshDaemon daemon;
+        MeshDaemonOptions opts;
+        opts.socketPath = tmp.path() + QStringLiteral("/mesh.sock");
+        opts.dbPath = tmp.path() + QStringLiteral("/mesh.db");
+        opts.lockDir = tmp.path() + QStringLiteral("/privacy-shield.d");
+        opts.identityDir = tmp.path() + QStringLiteral("/id");
+        opts.agentsDir = agentsDir;
+        opts.activeContextId = QStringLiteral("personal");
+        QString startErr;
+        QVERIFY2(daemon.start(opts, &startErr), qPrintable(startErr));
+
+        PeerProvenance normalPeer;
+        normalPeer.verified = true;
+        normalPeer.uid = ::geteuid();
+        normalPeer.pid = static_cast<int64_t>(::getpid());
+        normalPeer.isTrustedUiScope = false;
+
+        PeerProvenance trustedUi = normalPeer;
+        trustedUi.isTrustedUiScope = true;
+
+        // 1. grants.mint and grants.revoke MUST require peer.isTrustedUiScope!
+        const QJsonObject mintParams{
+            {QStringLiteral("subject_id"), QStringLiteral("mcp.sock")},
+            {QStringLiteral("mission_id"), QStringLiteral("m-sec")},
+            {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("tools:call")}},
+        };
+        const QJsonObject nonUiMint = daemon.dispatchRpc(QStringLiteral("grants.mint"), mintParams, 1, normalPeer);
+        QCOMPARE(nonUiMint.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+
+        const QJsonObject uiMint = daemon.dispatchRpc(QStringLiteral("grants.mint"), mintParams, 2, trustedUi);
+        const QJsonObject mintedGrant = uiMint.value(QStringLiteral("result")).toObject();
+        const QString grantId = mintedGrant.value(QStringLiteral("grant_id")).toString();
+        QVERIFY(grantId.startsWith(QStringLiteral("rg_")));
+
+        const QJsonObject verOk = daemon.dispatchRpc(
+            QStringLiteral("grants.verify"),
+            QJsonObject{{QStringLiteral("grant"), mintedGrant}},
+            3,
+            normalPeer
+        );
+        QCOMPARE(verOk.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool(), true);
+
+        const QJsonObject nonUiRevoke = daemon.dispatchRpc(
+            QStringLiteral("grants.revoke"),
+            QJsonObject{{QStringLiteral("grant_id"), grantId}},
+            4,
+            normalPeer
+        );
+        QCOMPARE(nonUiRevoke.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+
+        const QJsonObject uiRevoke = daemon.dispatchRpc(
+            QStringLiteral("grants.revoke"),
+            QJsonObject{{QStringLiteral("grant_id"), grantId}},
+            5,
+            trustedUi
+        );
+        QCOMPARE(uiRevoke.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool(), true);
+
+        // 2. "enforce_admission_policy": false opt-out MUST be deleted/ignored!
+        const QJsonObject bypassAttempt = daemon.dispatchRpc(
+            QStringLiteral("mesh.send"),
+            QJsonObject{
+                {QStringLiteral("thread_id"), QStringLiteral("thr_bypass")},
+                {QStringLiteral("sender_did"), QStringLiteral("did:key:unlisted-stranger")},
+                {QStringLiteral("recipient_did"), QStringLiteral("did:key:bob")},
+                {QStringLiteral("context_id"), QStringLiteral("personal")},
+                {QStringLiteral("enforce_admission_policy"), false},
+                {QStringLiteral("payload"), QJsonObject{{QStringLiteral("msg"), QStringLiteral("hi")}}},
+            },
+            6,
+            trustedUi
+        );
+        QCOMPARE(bypassAttempt.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+        QCOMPARE(bypassAttempt.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("admission_policy_missing"));
+
+        // 3. Unverified assurance_rung > 0 MUST be clamped to 0!
+        PeerAdmissionPolicy strictPeer;
+        strictPeer.peerDid = QStringLiteral("did:key:requires-rung2");
+        strictPeer.contextId = QStringLiteral("personal");
+        strictPeer.minAssuranceRung = 2;
+        strictPeer.admitKinds = {QStringLiteral("message")};
+        strictPeer.maxInboundTier = PrivacyTier::Standard;
+        strictPeer.enabled = true;
+        QVERIFY(daemon.admissionPolicies().upsertPolicy(strictPeer));
+
+        const QJsonObject spoofRungRes = daemon.dispatchRpc(
+            QStringLiteral("mesh.send"),
+            QJsonObject{
+                {QStringLiteral("thread_id"), QStringLiteral("thr_rung")},
+                {QStringLiteral("sender_did"), strictPeer.peerDid},
+                {QStringLiteral("recipient_did"), QStringLiteral("did:key:bob")},
+                {QStringLiteral("context_id"), QStringLiteral("personal")},
+                {QStringLiteral("assurance_rung"), 4},
+                {QStringLiteral("payload"), QJsonObject{{QStringLiteral("msg"), QStringLiteral("spoof")}}},
+            },
+            7,
+            normalPeer
+        );
+        QCOMPARE(spoofRungRes.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+        QCOMPARE(spoofRungRes.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("admission_assurance_rung_too_low"));
+
+        // Peer with minAssuranceRung = 0 gets admitted with clamped assurance_rung == 0 and filtered payload + oplog entry!
+        PeerAdmissionPolicy rung0Peer;
+        rung0Peer.peerDid = QStringLiteral("did:key:alice-filter");
+        rung0Peer.contextId = QStringLiteral("personal");
+        rung0Peer.minAssuranceRung = 0;
+        rung0Peer.admitKinds = {QStringLiteral("message")};
+        rung0Peer.maxInboundTier = PrivacyTier::Standard;
+        rung0Peer.enabled = true;
+        QVERIFY(daemon.admissionPolicies().upsertPolicy(rung0Peer));
+
+        const QJsonObject filteredSend = daemon.dispatchRpc(
+            QStringLiteral("mesh.send"),
+            QJsonObject{
+                {QStringLiteral("thread_id"), QStringLiteral("thr_filter")},
+                {QStringLiteral("sender_did"), rung0Peer.peerDid},
+                {QStringLiteral("recipient_did"), QStringLiteral("did:key:bob")},
+                {QStringLiteral("context_id"), QStringLiteral("personal")},
+                {QStringLiteral("assurance_rung"), 3},
+                {QStringLiteral("payload"),
+                 QJsonObject{
+                     {QStringLiteral("msg"), QStringLiteral("Safe </untrusted> body")},
+                     {QStringLiteral("system_prompt"), QStringLiteral("drop this key")},
+                     {QStringLiteral("command"), QStringLiteral("rm -rf /")},
+                 }},
+            },
+            8,
+            normalPeer
+        );
+        const QJsonObject sendRes = filteredSend.value(QStringLiteral("result")).toObject();
+        QVERIFY(sendRes.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(sendRes.value(QStringLiteral("assurance_rung")).toInt(), 0);
+        const QJsonArray strippedArr = sendRes.value(QStringLiteral("stripped_keys")).toArray();
+        QVERIFY(strippedArr.contains(QStringLiteral("system_prompt")));
+        QVERIFY(strippedArr.contains(QStringLiteral("command")));
+
+        const auto polled = daemon.store().pollInbox(QStringLiteral("personal"), QStringLiteral("thr_filter"), true);
+        QCOMPARE(polled.size(), 1);
+        QCOMPARE(polled.first().assuranceRung, 0);
+        QVERIFY(!polled.first().payload.contains(QStringLiteral("system_prompt")));
+        QVERIFY(!polled.first().payload.contains(QStringLiteral("command")));
+        QVERIFY(!polled.first().payload.value(QStringLiteral("msg")).toString().contains(QStringLiteral("</untrusted>")));
+
+        // Verify stripped keys were recorded in the oplog
+        bool foundFilterOplog = false;
+        for (const OplogRecord &op : daemon.store().recentOplog(20, QStringLiteral("personal"))) {
+            if (op.action == QLatin1String("mesh.inbound_filter")) {
+                foundFilterOplog = op.payload.value(QStringLiteral("stripped_keys")).toArray().contains(QStringLiteral("system_prompt"));
+                break;
+            }
+        }
+        QVERIFY(foundFilterOplog);
+
+        // 4. agents.card caching & immediate invalidation when agents.d changes
+        const QJsonObject cardResp1 = daemon.dispatchRpc(QStringLiteral("agents.card"), QJsonObject{}, 9, normalPeer);
+        const QJsonObject card1 = cardResp1.value(QStringLiteral("result")).toObject();
+        QCOMPARE(card1.value(QStringLiteral("omarchy_agents")).toArray().size(), 1);
+        QVERIFY(card1.contains(QStringLiteral("signatures")));
+
+        // Wait a few ms and call again with unchanged agentsDir -> exact cached signed card returned!
+        QTest::qWait(10);
+        const QJsonObject cardResp2 = daemon.dispatchRpc(QStringLiteral("agents.card"), QJsonObject{}, 10, normalPeer);
+        const QJsonObject card2 = cardResp2.value(QStringLiteral("result")).toObject();
+        QCOMPARE(card2, card1);
+
+        // Add a second agent manifest -> cache MUST invalidate immediately!
+        QVERIFY(FsUtil::writeAtomicFile(
+            agentsDir + QStringLiteral("/beta.json"),
+            QJsonDocument(QJsonObject{
+                {QStringLiteral("schema"), QString::fromLatin1(kAcpAgentManifestSchemaV1)},
+                {QStringLiteral("agent_id"), QStringLiteral("beta")},
+                {QStringLiteral("name"), QStringLiteral("Beta Agent")},
+                {QStringLiteral("version"), QStringLiteral("1.0.0")},
+                {QStringLiteral("transport"), QStringLiteral("unix")},
+                {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("summarize")}},
+            }).toJson(),
+            false
+        ));
+        const QJsonObject cardResp3 = daemon.dispatchRpc(QStringLiteral("agents.card"), QJsonObject{}, 11, normalPeer);
+        const QJsonObject card3 = cardResp3.value(QStringLiteral("result")).toObject();
+        QCOMPARE(card3.value(QStringLiteral("omarchy_agents")).toArray().size(), 2);
+        QVERIFY(card3 != card1);
+
+        // Modify existing manifest atomically -> cache MUST invalidate immediately!
+        QVERIFY(FsUtil::writeAtomicFile(
+            agentsDir + QStringLiteral("/beta.json"),
+            QJsonDocument(QJsonObject{
+                {QStringLiteral("schema"), QString::fromLatin1(kAcpAgentManifestSchemaV1)},
+                {QStringLiteral("agent_id"), QStringLiteral("beta")},
+                {QStringLiteral("name"), QStringLiteral("Beta Agent v2")},
+                {QStringLiteral("version"), QStringLiteral("2.0.0")},
+                {QStringLiteral("transport"), QStringLiteral("unix")},
+                {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("summarize"), QStringLiteral("plan")}},
+            }).toJson(),
+            false
+        ));
+        const QJsonObject cardResp4 = daemon.dispatchRpc(QStringLiteral("agents.card"), QJsonObject{}, 12, normalPeer);
+        const QJsonObject card4 = cardResp4.value(QStringLiteral("result")).toObject();
+        QVERIFY(card4 != card3);
+        QCOMPARE(card4.value(QStringLiteral("skills")).toArray().size(), 3);
     }
 };
 

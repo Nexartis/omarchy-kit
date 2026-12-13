@@ -40,7 +40,7 @@ struct RuntimeGrantScope {
     QString missionId;
     QStringList capabilities;
     QString audience;
-    QString trustTier = QStringLiteral("T1"); // T0..T4
+    QString trustTier = QStringLiteral("T1"); // Monotonic trust tier: T0 (highest) .. T4 (lowest); child rank >= parent rank
     QString txnContextHash;                   // Optional WIMSE 64-hex SHA-256
 
     QJsonObject toJson() const;
@@ -136,12 +136,22 @@ struct RevokeGrantResult {
 // SQLite-backed RuntimeGrant store + local root `rg_` mint/verify/revoke
 // (for `mcp.sock` and `herdr` 0.9.5) + chained `DelegationChainVerifier` integration
 // with cascade revocation and optional WIMSE `txn_context_hash`.
+//
+// Chain monotonicity invariants across `grantChainRef`:
+// - Trust tier ordering: `T0` (highest, rank 0) .. `T4` (lowest, rank 4).
+//   Child grants MUST satisfy `trustTierRank(child) >= trustTierRank(parent)` (no escalation).
+// - Subject continuity: `child.subject.id == parent.subject.id`, EXCEPT the explicit
+//   narrowing transition `"mcp.sock" -> "herdr"`.
 class RuntimeGrantStore {
 public:
     explicit RuntimeGrantStore(SqliteStore *store);
 
     static bool isValidGrantId(const QString &grantId);
     static bool isValidTrustTier(const QString &tier);
+    // Returns 0 for T0 (highest trust) through 4 for T4 (lowest trust), or -1 if invalid.
+    static int trustTierRank(const QString &tier);
+    // Returns true iff childSubjectId == parentSubjectId OR ("mcp.sock" -> "herdr").
+    static bool isAllowedSubjectTransition(const QString &parentSubjectId, const QString &childSubjectId);
 
     std::optional<RuntimeGrant> mintLocalGrant(
         const MintRuntimeGrantRequest &req,

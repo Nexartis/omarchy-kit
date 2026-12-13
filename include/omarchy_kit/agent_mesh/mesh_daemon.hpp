@@ -92,6 +92,8 @@ private:
     std::unique_ptr<ActionGate> actionGate_;
     std::unique_ptr<Core::UnixJsonRpcServer> rpcServer_;
     std::map<QString, std::unique_ptr<PrivacyShieldLock>> heldLocks_;
+    QString cachedAgentsCardKey_;
+    QJsonObject cachedAgentsCard_;
     bool running_ = false;
 };
 

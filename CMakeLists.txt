@@ -220,6 +220,8 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         include/omarchy_kit/agent_mesh/privacy_shield_lock.hpp
         include/omarchy_kit/agent_mesh/runtime_grant_store.hpp
         include/omarchy_kit/agent_mesh/sqlite_store.hpp
+        include/omarchy_kit/agent_mesh/taint_latch.hpp
+        include/omarchy_kit/agent_mesh/task_group.hpp
         src/agent_mesh/acp_client.cpp
         src/agent_mesh/acp_server.cpp
         src/agent_mesh/action_gate.cpp
@@ -234,6 +236,8 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         src/agent_mesh/privacy_shield_lock.cpp
         src/agent_mesh/runtime_grant_store.cpp
         src/agent_mesh/sqlite_store.cpp
+        src/agent_mesh/taint_latch.cpp
+        src/agent_mesh/task_group.cpp
     )
     add_library(OmarchyKit::AgentMesh ALIAS omarchy_kit_agent_mesh)
     set_target_properties(omarchy_kit_agent_mesh PROPERTIES EXPORT_NAME AgentMesh)
