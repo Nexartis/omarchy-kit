@@ -1127,15 +1127,33 @@ std::optional<VaultMerkleProof> VaultBundleCrypto::buildChunkMerkleProof(
 }
 
 bool VaultBundleCrypto::verifyChunkMerkleProof(const VaultMerkleProof &proof) {
-    if (!isLowerHex64(proof.leafSha256Hex) || !isLowerHex64(proof.rootSha256Hex)) {
+    if (proof.totalChunks < 1
+        || proof.chunkIndex < 0
+        || proof.chunkIndex >= proof.totalChunks
+        || !isLowerHex64(proof.leafSha256Hex)
+        || !isLowerHex64(proof.rootSha256Hex)) {
+        return false;
+    }
+    qint64 width = proof.totalChunks;
+    int expectedDepth = 0;
+    while (width > 1) {
+        ++expectedDepth;
+        width = (width + 1) / 2;
+    }
+    if (proof.siblings.size() != expectedDepth) {
         return false;
     }
     QByteArray cur = QByteArray::fromHex(proof.leafSha256Hex.toLatin1());
     if (cur.size() != 32) {
         return false;
     }
+    qint64 idx = proof.chunkIndex;
     for (const VaultMerkleProofStep &step : proof.siblings) {
         if (!isLowerHex64(step.sha256Hex)) {
+            return false;
+        }
+        const QString expectedPos = ((idx % 2) == 1) ? QStringLiteral("left") : QStringLiteral("right");
+        if (step.position != expectedPos) {
             return false;
         }
         const QByteArray sib = QByteArray::fromHex(step.sha256Hex.toLatin1());
@@ -1148,13 +1166,12 @@ bool VaultBundleCrypto::verifyChunkMerkleProof(const VaultMerkleProof &proof) {
         if (step.position == QLatin1String("left")) {
             combined.append(sib);
             combined.append(cur);
-        } else if (step.position == QLatin1String("right")) {
+        } else {
             combined.append(cur);
             combined.append(sib);
-        } else {
-            return false;
         }
         cur = sha256(combined);
+        idx /= 2;
     }
     return QString::fromLatin1(cur.toHex()) == proof.rootSha256Hex;
 }
