@@ -1,4 +1,4 @@
-# Nexartis OmarchyKit (`OmarchyKit` v0.2.1)
+# Nexartis OmarchyKit (`OmarchyKit` v0.3.1)
 
 Pure MIT-licensed C++20 / Qt 6 (`6.8+`) / OpenSSL (`3.5+`) foundational SDK for headless Omarchy daemons, post-quantum cryptographic identity and delegation, 4-plane local agent mesh orchestration, and Omarchy desktop UI integration.
 
@@ -7,7 +7,7 @@ Pure MIT-licensed C++20 / Qt 6 (`6.8+`) / OpenSSL (`3.5+`) foundational SDK for 
 OmarchyKit converges four open agentic planes over a single zero-trust local substrate:
 
 1. **Agent ↔ Harness Plane — Zed ACP v1/v2 (`AcpServer`, `AcpClient`, `HeadlessCliClient`):** Bidirectional JSON-RPC 2.0 sessions with hierarchical `CancellationRegistry` (`session/cancel` & `$/cancel_request`), strict `sessionId` demuxing, rich typed updates (`agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `session_info_update`), extensible harness allowlists, `PidfdProcessGuard` kernel process-group isolation, and `PrivacyRedactor` + `PrivacyShieldLock` egress blocking.
-2. **Agent ↔ Tools Plane — MCP `2025-11-25` & `2026-07-28` / SEP-2663 (`McpServer`):** Dual-negotiation stateful + stateless core (`server/discover`), async tool execution (`registerAsyncTool` / `handleJsonRpcAsync`), `capabilities.extensions["io.modelcontextprotocol/tasks"]` (`tasks/get`, `tasks/result`, `tasks/update`, `tasks/cancel`, `tasks/list`), SQLite-durable `pending_elicitations`, 24h task TTL, `_meta["io.modelcontextprotocol/idempotencyKey"]` deduplication, `notifications/progress`, `notifications/cancelled`, `TaintLatch` mutation escalation, and HTTP `503 Retry-After` backpressure.
+2. **Agent ↔ Tools Plane — MCP `2025-11-25` & `2026-07-28` / SEP-2663 (`McpServer`):** Dual-negotiation stateful + stateless core (`server/discover`), async tool execution (`registerAsyncTool` / `handleJsonRpcAsync`), `capabilities.extensions["io.modelcontextprotocol/tasks"]` (`tasks/get`, `tasks/result`, `tasks/update`, `tasks/cancel`, `tasks/list`), SQLite-durable `pending_elicitations`, 24h task TTL, `_meta["io.modelcontextprotocol/idempotencyKey"]` deduplication, `notifications/progress`, `notifications/cancelled`, `TaintLatch` mutation & `sensitiveReadHint` escalation, and HTTP `503 Retry-After` backpressure.
 3. **Agent ↔ Agent Plane — A2A v1.0 & Post-Quantum Mesh (`AgentsDirProjection`, `MeshDaemon`, `SealedBox`, `DelegationChainVerifier`):** Static `O_NOFOLLOW` `agents.d/*.json` projection into A2A v1.0 Agent Cards (`supportedInterfaces[]` with `OMARCHY-UNIX` / `JSONRPC` binding, `capabilities.extendedAgentCard`, normalized `skills[].tags[]` & `examples[]`, dual `EdDSA` + `ML-DSA-65` JWS `signatures[]`), `X-Wing` hybrid KEM sealed boxes, and depth-bounded attenuated delegations.
 4. **Agent ↔ Operator Plane — AG-UI / Trusted `Omarchy.UI` (`ActionGate`, `ExceptionGateSheet`, `InlineElicitation`, `Omarchy.UI`):** Split human-in-the-loop consent separating non-blocking inline elicitations from kernel-provenance-enforced (`isTrustedUiScope`) `ExceptionGate` approvals with 400ms arming delay and zero bare-Enter confirmation.
 
@@ -39,14 +39,16 @@ OmarchyKit splits cleanly into six static/QML library targets plus the headless 
    - `SealedBox` — Sign-then-Encrypt-then-Authenticate pipeline (`omarchy.mesh-payload/v1` -> `omarchy.signed-payload/v1` -> `omarchy.sealed-box/v1` -> metadata-stripped `omarchy.relay-envelope/v1` with lowercase 64-hex `wire_digest`)
    - `PeerKeyStore` — KERI pre-rotation & fail-closed revocation, `>= 7d` previous SPK retention window, OPK exhaustion fallback to `spk-N` with replenish signal, atomic post-verify OPK purge, `wire_digest` replay vs expiry differentiation
    - `DelegationChainVerifier` — chained `AuthorityGrantV1` verification (`MAX_DELEGATION_DEPTH = 10`, `par_hash_sha256` anti-splicing, `assertChainNarrowing`, COAR assurance rungs `0..4`, optional WIMSE `txn_context_hash`)
+   - `VaultBundleCrypto` (`vault_wire_v1` / `spec/vectors/vault_wire_v1.json`) — machine-agnostic Share Vault wire contract (`omarchy.vault-bundle/v1`, `omarchy.vault-pointer/v1`, `hkdf-sha256+aes-256-gcm-4m` and `hkdf-sha256+aes-256-gcm-512k` streaming cipher suites, canonical POSIX ustar packing & `O_NOFOLLOW`/`O_EXCL` safe unpack, 1180-byte X-Wing DEK wrapping, and domain-separated SHA-256 chunk Merkle tree with enforced `ceil(log2(totalChunks))` proof depth and index bit-path parity in `verifyChunkMerkleProof`)
+   - `MediaCompanionCrypto` (`media_companion_v1` / `spec/vectors/media_companion_v1.json`) — MIT media companion and linked playlist wire codecs (`omarchy.media-sidecar/v1`, `omarchy.linked-playlist/v1`, `omarchy.linked-playlist-ping/v1`, `omarchy.playlist-sync-settings/v1`, `omarchy.transfer-progress/v1`, `omarchy.screening-marker/v1`), exact 60-byte epoch-wrapped item DEKs (`12B nonce || 32B ciphertext || 16B tag`), and monotonic role-checked manifest transition validation (`validateManifestTransition`)
 
 4. **`OmarchyKit::AgentMesh`** (`STATIC`, links `OmarchyKit::Core`, `OmarchyKit::Dbus`, `OmarchyKit::Crypto`, `PkgConfig::SQLCIPHER` or `SQLite3::SQLite3` — zero `Qt6::Gui`):
    - `SqliteStore` — WAL-mode SQLite/SQLCipher store (schema `v2`) with fail-closed `SqlCipherRequired` enforcement for `local_only` and `existence_hidden` contexts, `0600` enforcement on DB + `-wal`/`-shm` sidecars, HLC timestamps, durable `pending_elicitations` / `gate_challenges` / `consumed_nonces` / `task_groups`, atomic thread/inbox delivery, replay rejection, and pre-TX PQC signed oplog
    - `TaskGroupCoordinator` — structured multi-agent parallelism with bounded concurrency (`CollectAll`, `FailFast`, `FirstSuccess`), deterministic fan-in ordering, and hierarchical `CancellationRegistry` wiring
    - `TaintLatch` & `InboundSchemaFilter` — zero-trust context-in defenses: strictly monotonic upward taint latch forcing `ExceptionGate` on mutations / blocking persistent memory writes, plus per-kind inbound JSON allowlisting and tag/control-char sanitization
    - `PrivacyShieldLock` — kernel-backed `flock(LOCK_EX | LOCK_NB)` locks under `/run/user/$UID/omarchy/privacy-shield.d` (`0700` dir, `0600` lock files, automatic kernel release on crash)
-   - `MeshDaemon` & `MeshClient` — local `AF_UNIX` NDJSON-RPC 2.0 broker (`privacy.status`, `privacy.shield.enable`, `privacy.shield.disable`, `mesh.send`, `mesh.poll`, `mesh.ack`, `mesh.threads`, `grants.*`, `gate.*`, `agents.card`, `health.v2`)
-   - `RuntimeGrantStore`, `PeerAdmissionPolicy`, `ActionGate`, `ConsentStore`, `AgentsDirProjection`, `OmarchyHostProbe`
+   - `MeshDaemon` & `MeshClient` — local `AF_UNIX` NDJSON-RPC 2.0 broker (`privacy.status`, `privacy.shield.enable`, `privacy.shield.disable`, `mesh.send`, `mesh.receive_envelope`, `mesh.poll`, `mesh.ack`, `mesh.threads`, `grants.*`, `gate.*`, `agents.card`, `health.v2`)
+   - `RuntimeGrantStore`, `PeerAdmissionPolicy`, `ActionGate`, `ConsentStore`, `AgentsDirProjection` (with detached Ed25519 manifest signature verification via `loadAgentsDirVerified`), `OmarchyHostProbe`
    - `AcpClient`, `AcpServer`, `McpServer`, `HeadlessCliClient` — converged ACP v1/v2, MCP `2025-11-25` & `2026-07-28`/SEP-2663, and headless CLI integration with strict allowlisting, `PidfdProcessGuard`, `PrivacyRedactor` egress guard, and fail-closed peer checks
 
 5. **`OmarchyKit::PlatformGui`** (`STATIC`, links `OmarchyKit::Core`, `OmarchyKit::Dbus`, `Qt6::Gui`, `Qt6::Quick`):
@@ -124,11 +126,11 @@ cmake --build build --target omarchy_kit_ui_qml_qmllint
 
 ```cmake
 # Headless daemon (zero Qt6::Gui / Qt6::Quick required):
-find_package(OmarchyKit 0.2 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh)
+find_package(OmarchyKit 0.3 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh)
 target_link_libraries(my_daemon PRIVATE OmarchyKit::AgentMesh)
 
 # Desktop app with Omarchy theme + QML components:
-find_package(OmarchyKit 0.2 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
+find_package(OmarchyKit 0.3 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
 target_link_libraries(my_app PRIVATE OmarchyKit::UI OmarchyKit::AgentMesh)
 ```
 

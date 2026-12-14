@@ -4,6 +4,25 @@ All notable changes to Nexartis OmarchyKit are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-14
+
+### Security
+- **Chunk Merkle Proof Depth & Bit-Path Parity (`VaultBundleCrypto::verifyChunkMerkleProof`, PR #3):** Enforced `totalChunks >= 1`, `0 <= chunkIndex < totalChunks`, exact tree depth `siblings.size() == expectedDepth` (`ceil(log2(totalChunks))`), and bit-path parity (`(idx % 2) == 1 ? "left" : "right"`) at every Merkle level to prevent sibling-order malleability and truncated/padded proof forgery.
+
+## [0.3.0] - 2026-12-14
+
+### Added
+- **Share Vault Wire Contract & Golden Vector (`VaultBundleCrypto`, `spec/vectors/vault_wire_v1.json`, PR #1):**
+  - Added machine-agnostic `omarchy.vault-bundle/v1` canonical POSIX ustar packing (`packCanonicalTar`) and `O_NOFOLLOW` / `O_EXCL` safe extraction (`unpackCanonicalTarSafe`), `omarchy.vault-pointer/v1` claim-check pointers with optional `vault_scope` and SSRF-safe `grant_url` validation, and chunked HKDF-SHA256 + AES-256-GCM streaming suites (`hkdf-sha256+aes-256-gcm-4m` and `hkdf-sha256+aes-256-gcm-512k`).
+  - Added domain-separated SHA-256 chunk Merkle tree construction/proof verification (`computeChunkLeafHash32`, `computeMerkleRootSha256Hex`, `buildChunkMerkleProof`, `verifyChunkMerkleProof`) and 1180-byte X-Wing DEK wrapping (`wrapDekForRecipientXWing`, `unwrapDekForRecipientXWing`).
+- **Mesh Hardening & Tainted Read Escalation (`MeshDaemon`, `AgentsDirProjection`, `PeerAdmissionPolicyStore`, `McpServer`, PR #1):**
+  - Added `mesh.receive_envelope` RPC with X-Wing/KERI verification, `VaultPointerV1` validation (restricting `allow_loopback_http` to `peer.isTrustedUiScope`), `InboundSchemaFilter` allowlist for `vault_pointer`, and forced `QuarantineUntrusted` memory admission mode.
+  - Added detached Ed25519 manifest signing and pinned-pubkey verification (`AgentsDirProjection::loadAgentsDirVerified`, `signManifest`, `verifyManifestSignature`).
+  - Added `McpToolSpec::sensitiveReadHint` so `TaintLatch` escalates sensitive read tools to `ExceptionGate` alongside mutations.
+- **Media Companion & Linked Playlist Wire Codecs (`MediaCompanionCrypto`, `spec/vectors/media_companion_v1.json`, PR #2):**
+  - Added MIT wire codecs for `omarchy.media-sidecar/v1`, `omarchy.linked-playlist/v1`, `omarchy.linked-playlist-ping/v1`, `omarchy.playlist-sync-settings/v1`, `omarchy.transfer-progress/v1`, and `omarchy.screening-marker/v1`.
+  - Added 60-byte AES-256-GCM epoch-wrapped item DEKs (`wrapItemDekWithEpochDek`, `unwrapItemDekWithEpochDek`) and monotonic role-checked manifest transitions (`validateManifestTransition`) verified against `spec/vectors/media_companion_v1.json`.
+
 ## [0.2.1] - 2026-12-13
 
 ### Security
