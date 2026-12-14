@@ -1328,6 +1328,251 @@ private slots:
         QCOMPARE(roundTrip->cipherSuite, QString::fromLatin1(kVaultCipherSuiteStreamV1));
         QCOMPARE(roundTrip->vaultScope, QStringLiteral("op:tony_001"));
     }
+
+    void mediaCompanionAndLinkedPlaylistGoldenVectors() {
+        const QString assetSha = QStringLiteral("b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f");
+        const QString manifestSha = QStringLiteral("edbc66ce8be4f0921c9a3f074b307d69c431c33fbdb3c85e7901536b84989ec4");
+        const QString merkleSha = QStringLiteral("c594f67bf7b7bc67aba0d522ca6f350180dc4f2768fe9a59d86356b74a134ab1");
+        const QString dummyXWingWrap = QString::fromLatin1(QByteArray(kVaultWrappedDekBinaryBytes, '\x07').toBase64());
+
+        // 1. Deterministic epoch item DEK wrap/unwrap
+        const QByteArray epochDek32 = QByteArray::fromHex(
+            "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
+        );
+        const QByteArray itemDek32 = QByteArray::fromHex(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        );
+        const QByteArray itemWrapNonce12 = QByteArray::fromHex("112233445566778899aabbcc");
+        const QString playlistId = QStringLiteral("lp_01JFXTESTPLAYLIST1");
+        const qint64 epoch = 3;
+        const QString itemId = QStringLiteral("lpi_01JFXITEM0001");
+
+        QString err;
+        const auto wrappedItemDek = MediaCompanionCrypto::wrapItemDekWithEpochDek(
+            epochDek32, itemDek32, playlistId, epoch, itemId, itemWrapNonce12, &err);
+        QVERIFY2(wrappedItemDek.has_value(), qPrintable(err));
+        const auto unwrappedItemDek = MediaCompanionCrypto::unwrapItemDekWithEpochDek(
+            epochDek32, *wrappedItemDek, playlistId, epoch, itemId, &err);
+        QVERIFY2(unwrappedItemDek.has_value(), qPrintable(err));
+        QCOMPARE(*unwrappedItemDek, itemDek32);
+        // Epoch rotation / wrong itemId binds AAD and HKDF info -> must fail closed
+        QVERIFY(!MediaCompanionCrypto::unwrapItemDekWithEpochDek(
+            epochDek32, *wrappedItemDek, playlistId, epoch + 1, itemId).has_value());
+        QVERIFY(!MediaCompanionCrypto::unwrapItemDekWithEpochDek(
+            epochDek32, *wrappedItemDek, playlistId, epoch, QStringLiteral("lpi_OTHER")).has_value());
+
+        // 2. Construct canonical instances for all 6 schemas
+        MediaSidecarV1 sidecar;
+        sidecar.asset.sha256 = assetSha;
+        sidecar.asset.sizeBytes = 495768;
+        sidecar.asset.durationMs = 6040;
+        sidecar.asset.mimeType = QStringLiteral("video/mp4");
+        sidecar.asset.title = QStringLiteral("Midnight Loft Intro");
+        sidecar.asset.createdAt = QStringLiteral("2026-12-14T05:00:00Z");
+        sidecar.lineage.studioApp = QStringLiteral("open-creator-studio");
+        sidecar.lineage.studioVersion = QStringLiteral("0.9.4");
+        sidecar.lineage.projectSlug = QStringLiteral("dj-squircle-sets");
+        sidecar.lineage.takeGroupId = QStringLiteral("tg_01JFX9K2ABCDEF");
+        sidecar.lineage.takeNumber = 4;
+        sidecar.lineage.sourceSessionId = QStringLiteral("sess_01JFX");
+        sidecar.lineage.cubicleThreadId = QStringLiteral("thr_01JFX");
+        sidecar.technical.width = 1920;
+        sidecar.technical.height = 1080;
+        sidecar.technical.fpsNum = 30000;
+        sidecar.technical.fpsDen = 1001;
+        sidecar.technical.videoCodec = QStringLiteral("h264");
+        sidecar.technical.audioCodec = QStringLiteral("aac");
+        sidecar.technical.integratedLufs = -14.1;
+        sidecar.technical.truePeakDbtp = -1.2;
+        sidecar.technical.bpm = 124.0;
+        sidecar.technical.musicalKey = QStringLiteral("Am");
+        sidecar.provenance.c2paPresent = true;
+        sidecar.provenance.c2paManifestSha256 = manifestSha;
+        sidecar.workflow.triageState = QStringLiteral("needs_review");
+        sidecar.workflow.tags = {QStringLiteral("loft-party"), QStringLiteral("intro")};
+        sidecar.workflow.crateHints = {QStringLiteral("ch10-intake")};
+
+        const auto parsedSidecar = MediaSidecarV1::fromJson(sidecar.toJson(), &err);
+        QVERIFY2(parsedSidecar.has_value(), qPrintable(err));
+        QVERIFY2(parsedSidecar->matchesSha256(assetSha, &err), qPrintable(err));
+        QVERIFY(!parsedSidecar->matchesSha256(manifestSha));
+
+        LinkedPlaylistV1 lp;
+        lp.playlistId = playlistId;
+        lp.title = QStringLiteral("Channel 10 Launch Dailies");
+        lp.cubiDomain = QStringLiteral("tony.cubicube.com");
+        lp.domainId = QStringLiteral("dom_tony_creator_01");
+        lp.epoch = epoch;
+        lp.revision = 1;
+        lp.updatedAt = QStringLiteral("2026-12-14T05:05:00Z");
+        lp.authorKid = QStringLiteral("dev_owner_01");
+        lp.members.append(LinkedPlaylistMemberV1{
+            QStringLiteral("dev_owner_01"),
+            QStringLiteral("owner"),
+            QStringLiteral("ozzy.local"),
+            QStringLiteral("spk_owner_01"),
+            dummyXWingWrap,
+        });
+        LinkedPlaylistItemV1 lpItem;
+        lpItem.itemId = itemId;
+        lpItem.orderKey = QStringLiteral("a0");
+        lpItem.addedAt = QStringLiteral("2026-12-14T05:04:00Z");
+        lpItem.addedByKid = QStringLiteral("dev_owner_01");
+        lpItem.kind = QStringLiteral("vault_blob");
+        lpItem.title = QStringLiteral("Midnight Loft Intro (Take 4)");
+        lpItem.durationMs = 6040;
+        lpItem.sha256 = assetSha;
+        lpItem.takeGroupId = QStringLiteral("tg_01JFX9K2ABCDEF");
+        lpItem.takeNumber = 4;
+        lpItem.workflowStatus = QStringLiteral("screening");
+        lpItem.vaultRef = LinkedPlaylistVaultRefV1{
+            QStringLiteral("vb_01JXYZTEST0001"),
+            QStringLiteral("https://cubicube.com/api/v1/vault/dom_tony_creator_01/bundles/vb_01JXYZTEST0001/download-grant"),
+            manifestSha,
+            merkleSha,
+            4194304,
+            1,
+            498704,
+            *wrappedItemDek,
+        };
+        lp.items.append(lpItem);
+        QVERIFY2(LinkedPlaylistV1::fromJson(lp.toJson(), &err).has_value(), qPrintable(err));
+
+        LinkedPlaylistPingV1 ping;
+        ping.playlistId = playlistId;
+        ping.epoch = epoch;
+        ping.revision = 1;
+        ping.manifestBundleId = QStringLiteral("vb_01JFXMANIFEST01");
+        ping.grantUrl = QStringLiteral("https://cubicube.com/api/v1/vault/dom_tony_creator_01/bundles/vb_01JFXMANIFEST01/download-grant");
+        ping.manifestSha256 = manifestSha;
+        ping.updatedAt = QStringLiteral("2026-12-14T05:05:00Z");
+        ping.authorKid = QStringLiteral("dev_owner_01");
+        QVERIFY2(LinkedPlaylistPingV1::fromJson(ping.toJson(), &err).has_value(), qPrintable(err));
+
+        const PlaylistSyncSettingsV1 syncSettings = PlaylistSyncSettingsV1::defaultForPlaylist(playlistId);
+        QCOMPARE(syncSettings.mode, QStringLiteral("metadata_only"));
+        QVERIFY2(PlaylistSyncSettingsV1::fromJson(syncSettings.toJson(), &err).has_value(), qPrintable(err));
+
+        TransferProgressV1 progress;
+        progress.playlistId = playlistId;
+        progress.updatedAt = QStringLiteral("2026-12-14T05:06:00Z");
+        progress.totalItems = 2;
+        progress.localItems = 1;
+        progress.cloudItems = 1;
+        progress.activeDownloads = 1;
+        progress.aggregateBytesDownloaded = 4194304;
+        progress.aggregateBytesTotal = 8388608;
+        progress.speedBytesPerSec = 41943040;
+        progress.etaSeconds = 1;
+        progress.privacyShieldPaused = false;
+        progress.items.append(TransferProgressItemV1{
+            assetSha,
+            QStringLiteral("vb_01JXYZTEST0001"),
+            QStringLiteral("downloading"),
+            1,
+            2,
+            4194304,
+            8388608,
+            QStringLiteral("interactive"),
+            std::nullopt,
+        });
+        QVERIFY2(TransferProgressV1::fromJson(progress.toJson(), &err).has_value(), qPrintable(err));
+
+        ScreeningMarkerV1 marker;
+        marker.markerId = QStringLiteral("sm_01JFXMARKER001");
+        marker.createdAt = QStringLiteral("2026-12-14T05:07:00Z");
+        marker.authorKid = QStringLiteral("dev_owner_01");
+        marker.assetSha256 = assetSha;
+        marker.takeGroupId = QStringLiteral("tg_01JFX9K2ABCDEF");
+        marker.linkedPlaylistId = playlistId;
+        marker.timecodeMs = 42300;
+        marker.rangeEndMs = 43800;
+        marker.category = QStringLiteral("pacing");
+        marker.verdict = QStringLiteral("needs_fix");
+        marker.note = QStringLiteral("Trim 1.5s dead air before bass drop");
+        marker.targetStudioApp = QStringLiteral("open-creator-studio");
+        marker.cubicleThreadId = QStringLiteral("thr_01JFX");
+        QVERIFY2(ScreeningMarkerV1::fromJson(marker.toJson(), &err).has_value(), qPrintable(err));
+
+        // 3. Adversarial invalid payloads
+        QJsonObject unknownKeyObj = marker.toJson();
+        unknownKeyObj.insert(QStringLiteral("extra_field"), 1);
+        QVERIFY(!ScreeningMarkerV1::fromJson(unknownKeyObj).has_value());
+
+        QJsonObject presignedPing = ping.toJson();
+        presignedPing.insert(
+            QStringLiteral("grant_url"),
+            QStringLiteral("https://r2.cloudflarestorage.com/bucket/blob?X-Amz-Signature=deadbeef"));
+        QVERIFY(!LinkedPlaylistPingV1::fromJson(presignedPing).has_value());
+
+        QJsonObject tombstoneCollision = lp.toJson();
+        tombstoneCollision.insert(
+            QStringLiteral("tombstones"),
+            QJsonArray{LinkedPlaylistTombstoneV1{itemId, QStringLiteral("2026-12-14T05:06:00Z"), QStringLiteral("dev_owner_01")}.toJson()});
+        QVERIFY(!LinkedPlaylistV1::fromJson(tombstoneCollision).has_value());
+
+        QJsonObject badMarkerRange = marker.toJson();
+        badMarkerRange.insert(QStringLiteral("range_end_ms"), 42300);
+        QVERIFY(!ScreeningMarkerV1::fromJson(badMarkerRange).has_value());
+
+        // 4. Golden vector emission & verification
+        const QJsonObject golden{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.media-companion-vectors/v1")},
+            {QStringLiteral("epoch_item_dek_wrap"), QJsonObject{
+                {QStringLiteral("epoch_dek32_hex"), QString::fromLatin1(epochDek32.toHex())},
+                {QStringLiteral("item_dek32_hex"), QString::fromLatin1(itemDek32.toHex())},
+                {QStringLiteral("playlist_id"), playlistId},
+                {QStringLiteral("epoch"), epoch},
+                {QStringLiteral("item_id"), itemId},
+                {QStringLiteral("nonce12_hex"), QString::fromLatin1(itemWrapNonce12.toHex())},
+                {QStringLiteral("aad_json"), QString::fromUtf8(MediaCompanionCrypto::buildEpochItemDekAadBytes(playlistId, epoch, itemId))},
+                {QStringLiteral("wrapped_b64"), *wrappedItemDek},
+            }},
+            {QStringLiteral("media_sidecar"), sidecar.toJson()},
+            {QStringLiteral("media_sidecar_jcs"), QString::fromUtf8(sidecar.canonicalJsonBytes())},
+            {QStringLiteral("media_sidecar_sha256"), sidecar.sha256Hex()},
+            {QStringLiteral("linked_playlist"), lp.toJson()},
+            {QStringLiteral("linked_playlist_jcs"), QString::fromUtf8(lp.canonicalJsonBytes())},
+            {QStringLiteral("linked_playlist_sha256"), lp.sha256Hex()},
+            {QStringLiteral("linked_playlist_ping"), ping.toJson()},
+            {QStringLiteral("linked_playlist_ping_jcs"), QString::fromUtf8(ping.canonicalJsonBytes())},
+            {QStringLiteral("linked_playlist_ping_sha256"), ping.sha256Hex()},
+            {QStringLiteral("playlist_sync_settings"), syncSettings.toJson()},
+            {QStringLiteral("playlist_sync_settings_jcs"), QString::fromUtf8(syncSettings.canonicalJsonBytes())},
+            {QStringLiteral("playlist_sync_settings_sha256"), syncSettings.sha256Hex()},
+            {QStringLiteral("transfer_progress"), progress.toJson()},
+            {QStringLiteral("transfer_progress_jcs"), QString::fromUtf8(progress.canonicalJsonBytes())},
+            {QStringLiteral("transfer_progress_sha256"), progress.sha256Hex()},
+            {QStringLiteral("screening_marker"), marker.toJson()},
+            {QStringLiteral("screening_marker_jcs"), QString::fromUtf8(marker.canonicalJsonBytes())},
+            {QStringLiteral("screening_marker_sha256"), marker.sha256Hex()},
+            {QStringLiteral("adversarial"), QJsonObject{
+                {QStringLiteral("unknown_key"), unknownKeyObj},
+                {QStringLiteral("presigned_grant_url"), presignedPing},
+                {QStringLiteral("tombstoned_live_item"), tombstoneCollision},
+                {QStringLiteral("invalid_range_end_ms"), badMarkerRange},
+            }},
+        };
+
+        const QString vecPath = QString::fromUtf8(OMARCHYKIT_SOURCE_DIR) + QStringLiteral("/spec/vectors/media_companion_v1.json");
+        if (qEnvironmentVariable("OMARCHY_WRITE_MEDIA_COMPANION_VECTORS") == QLatin1String("1")) {
+            QDir().mkpath(QFileInfo(vecPath).absolutePath());
+            QFile vf(vecPath);
+            QVERIFY(vf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            vf.write(QJsonDocument(golden).toJson(QJsonDocument::Indented));
+            vf.close();
+        }
+        QFile vf(vecPath);
+        QVERIFY2(vf.open(QIODevice::ReadOnly), qPrintable(QStringLiteral("missing golden vector: ") + vecPath));
+        const QJsonObject expected = QJsonDocument::fromJson(vf.readAll()).object();
+        QCOMPARE(golden.value(QStringLiteral("media_sidecar_sha256")).toString(), expected.value(QStringLiteral("media_sidecar_sha256")).toString());
+        QCOMPARE(golden.value(QStringLiteral("linked_playlist_sha256")).toString(), expected.value(QStringLiteral("linked_playlist_sha256")).toString());
+        QCOMPARE(golden.value(QStringLiteral("linked_playlist_ping_sha256")).toString(), expected.value(QStringLiteral("linked_playlist_ping_sha256")).toString());
+        QCOMPARE(golden.value(QStringLiteral("playlist_sync_settings_sha256")).toString(), expected.value(QStringLiteral("playlist_sync_settings_sha256")).toString());
+        QCOMPARE(golden.value(QStringLiteral("transfer_progress_sha256")).toString(), expected.value(QStringLiteral("transfer_progress_sha256")).toString());
+        QCOMPARE(golden.value(QStringLiteral("screening_marker_sha256")).toString(), expected.value(QStringLiteral("screening_marker_sha256")).toString());
+        QCOMPARE(*wrappedItemDek, expected.value(QStringLiteral("epoch_item_dek_wrap")).toObject().value(QStringLiteral("wrapped_b64")).toString());
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCrypto)
