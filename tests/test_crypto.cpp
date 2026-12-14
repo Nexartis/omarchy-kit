@@ -1304,6 +1304,24 @@ private slots:
             VaultMerkleProof tampered = *proof;
             tampered.leafSha256Hex[0] = (tampered.leafSha256Hex[0] == QLatin1Char('0')) ? QLatin1Char('1') : QLatin1Char('0');
             QVERIFY(!VaultBundleCrypto::verifyChunkMerkleProof(tampered));
+
+            // Parity check: wrong chunkIndex swaps left/right expectation against sibling path
+            if (leaves.size() > 1) {
+                VaultMerkleProof swappedIdx = *proof;
+                swappedIdx.chunkIndex = (i % 2 == 0) ? (i + 1 < leaves.size() ? i + 1 : i - 1) : (i - 1);
+                QVERIFY(!VaultBundleCrypto::verifyChunkMerkleProof(swappedIdx));
+            }
+            // Depth check: truncated or extra sibling rejected
+            VaultMerkleProof truncated = *proof;
+            truncated.siblings.removeLast();
+            QVERIFY(!VaultBundleCrypto::verifyChunkMerkleProof(truncated));
+            // Bounds check: out-of-range index or totalChunks < 1 rejected
+            VaultMerkleProof badBounds = *proof;
+            badBounds.chunkIndex = leaves.size();
+            QVERIFY(!VaultBundleCrypto::verifyChunkMerkleProof(badBounds));
+            badBounds.chunkIndex = 0;
+            badBounds.totalChunks = 0;
+            QVERIFY(!VaultBundleCrypto::verifyChunkMerkleProof(badBounds));
         }
 
         VaultPointerV1 ptr;
