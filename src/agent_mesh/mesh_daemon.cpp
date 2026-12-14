@@ -393,7 +393,7 @@ QJsonObject MeshDaemon::dispatchRpc(
         return handleMeshSend(id, p);
     }
     if (method == QLatin1String("mesh.receive_envelope")) {
-        return handleMeshReceiveEnvelope(id, p);
+        return handleMeshReceiveEnvelope(id, p, peer);
     }
     if (method == QLatin1String("mesh.poll")) {
         return handleMeshPoll(id, p);
@@ -754,7 +754,7 @@ QJsonObject MeshDaemon::handleMeshSend(const QJsonValue &id, const QJsonObject &
     });
 }
 
-QJsonObject MeshDaemon::handleMeshReceiveEnvelope(const QJsonValue &id, const QJsonObject &params) {
+QJsonObject MeshDaemon::handleMeshReceiveEnvelope(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer) {
     if (!peerKeyStore_) {
         return Core::makeJsonRpcError(id, Core::kJsonRpcInternalError, QStringLiteral("peer key store unavailable"));
     }
@@ -764,7 +764,9 @@ QJsonObject MeshDaemon::handleMeshReceiveEnvelope(const QJsonValue &id, const QJ
     }
     const QString expectedRecipientDid = params.value(QStringLiteral("expected_recipient_did")).toString().trimmed();
     const bool requirePqc = params.value(QStringLiteral("require_pqc_sender_sig")).toBool(false);
-    const bool allowLoopbackHttp = params.value(QStringLiteral("allow_loopback_http")).toBool(false);
+    // Only trusted UI scope may permit loopback HTTP grant URLs (prevents non-sandboxed
+    // same-UID peers from admitting cleartext loopback pointers into mesh_inbox).
+    const bool allowLoopbackHttp = peer.isTrustedUiScope && params.value(QStringLiteral("allow_loopback_http")).toBool(false);
 
     QString envErr;
     const auto envOpt = Crypto::RelayEnvelopeV1::fromJson(
