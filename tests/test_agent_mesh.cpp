@@ -4136,6 +4136,79 @@ private slots:
             const QJsonObject unsignedCard = blankCaps.toUnsignedA2aCard();
             QVERIFY(!unsignedCard.value(QStringLiteral("skills")).toArray().isEmpty());
         }
+
+        // ====================================================================
+        // 6. Auto SQLCipher provisioning, plaintext sqlcipher_export migration, and nonce pruning
+        // ====================================================================
+        {
+            const QString plainDb = tmp.path() + QStringLiteral("/legacy_plain.db");
+            {
+                SqliteStore sPlain;
+                SqliteStoreOpenOptions pOpts;
+                pOpts.dbPath = plainDb;
+                pOpts.privacyTier = PrivacyTier::Standard;
+                QVERIFY(sPlain.open(pOpts).ok);
+                ThreadRow row;
+                row.threadId = QStringLiteral("thr_migrate_1");
+                row.contextId = QStringLiteral("personal");
+                row.kind = QStringLiteral("task");
+                row.title = QStringLiteral("Survives Migration");
+                QVERIFY(sPlain.upsertThread(row));
+            }
+            {
+                QFile pf(plainDb);
+                QVERIFY(pf.open(QIODevice::ReadOnly));
+                QVERIFY(pf.read(16).startsWith("SQLite format 3"));
+            }
+
+            QString kErr;
+            const QString keyHex = SqliteStore::loadOrProvisionKeyHex(
+                plainDb,
+                QStringLiteral("omarchy-test-cred"),
+                QStringLiteral("OMARCHY_TEST_NONEXISTENT_KEY_ENV"),
+                &kErr
+            );
+            QVERIFY2(SqliteStore::isValidEncryptionKeyHex(keyHex), qPrintable(kErr));
+
+            SqliteStore sEnc;
+            SqliteStoreOpenOptions eOpts;
+            eOpts.dbPath = plainDb;
+            eOpts.privacyTier = PrivacyTier::Standard;
+            eOpts.encryptionKeyHex = keyHex;
+            const auto migRes = sEnc.open(eOpts);
+            QVERIFY2(migRes.ok, qPrintable(migRes.message));
+            const auto loadedTh = sEnc.getThread(QStringLiteral("thr_migrate_1"));
+            QVERIFY(loadedTh.has_value());
+            QCOMPARE(loadedTh->title, QStringLiteral("Survives Migration"));
+            {
+                QFile ef(plainDb);
+                QVERIFY(ef.open(QIODevice::ReadOnly));
+                QVERIFY(!ef.read(16).startsWith("SQLite format 3"));
+            }
+
+            // ActionGate consumedNonces_ pruning removes expired in-memory nonces
+            qint64 fakeClock = 1000000;
+            ActionGate gate(nullptr, nullptr, [&fakeClock]() { return fakeClock; });
+            GateChallengeRequest gReq;
+            gReq.tier = GateTier::ExceptionGate;
+            gReq.actionKind = QStringLiteral("vault.send");
+            gReq.contextId = QStringLiteral("personal");
+            gReq.scope = QStringLiteral("op");
+            gReq.summary = QStringLiteral("Send clip");
+            gReq.ttlMs = 10000;
+            const GateChallenge ch = gate.createChallenge(gReq);
+            fakeClock += 500;
+            QVERIFY(gate.rearmChallenge(ch.challengeId));
+            fakeClock += 500;
+            PeerProvenance uiPeer;
+            uiPeer.verified = true;
+            uiPeer.uid = ::geteuid();
+            uiPeer.inInitUserNs = true;
+            uiPeer.isTrustedUiScope = true;
+            QVERIFY(!gate.resolveExceptionGate(ch.challengeId, ch.nonce, GateResolutionAction::Deny, uiPeer).allowed);
+            fakeClock += 20000;
+            QVERIFY(gate.pruneExpired(fakeClock) >= 1);
+        }
     }
 };
 

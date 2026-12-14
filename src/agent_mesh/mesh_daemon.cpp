@@ -182,6 +182,20 @@ bool MeshDaemon::start(const MeshDaemonOptions &options, QString *errorOut) {
     if (options_.dbPath.trimmed().isEmpty()) {
         options_.dbPath = Core::FsUtil::xdgStateDir(QStringLiteral("omarchy-meshd")) + QStringLiteral("/mesh.db");
     }
+    if (options_.encryptionKeyHex.trimmed().isEmpty() && options_.dbPath.trimmed() != QLatin1String(":memory:")) {
+        QString keyErr;
+        const QString provisioned = SqliteStore::loadOrProvisionKeyHex(
+            options_.dbPath,
+            QStringLiteral("omarchy-meshd-db-key"),
+            QStringLiteral("OMARCHY_MESHD_DB_KEY"),
+            &keyErr
+        );
+        if (provisioned.isEmpty()) {
+            if (errorOut) *errorOut = keyErr;
+            return false;
+        }
+        options_.encryptionKeyHex = provisioned;
+    }
     if (options_.lockDir.trimmed().isEmpty()) {
         options_.lockDir = PrivacyShieldLock::defaultLockDir();
     }
@@ -381,6 +395,7 @@ QJsonObject MeshDaemon::dispatchRpc(
         || (method == QLatin1String("mesh.poll"))
         || (method == QLatin1String("mesh.ack"))
         || (method == QLatin1String("mesh.threads"))
+        || (method == QLatin1String("mesh.admission.upsert"))
         || (method == QLatin1String("gate.challenge"))
         || (method == QLatin1String("gate.resolve"));
 
@@ -426,6 +441,9 @@ QJsonObject MeshDaemon::dispatchRpc(
     }
     if (method == QLatin1String("mesh.threads")) {
         return handleMeshThreads(id, p);
+    }
+    if (method == QLatin1String("mesh.admission.upsert")) {
+        return handleMeshAdmissionUpsert(id, p, peer);
     }
     if (method == QLatin1String("grants.mint")) {
         return handleGrantsMint(id, p, peer);
@@ -973,6 +991,69 @@ QJsonObject MeshDaemon::handleMeshThreads(const QJsonValue &id, const QJsonObjec
         arr.append(t.toJson());
     }
     return Core::makeJsonRpcResult(id, QJsonObject{{QStringLiteral("threads"), arr}});
+}
+
+QJsonObject MeshDaemon::handleMeshAdmissionUpsert(
+    const QJsonValue &id,
+    const QJsonObject &params,
+    const Core::PeerProvenance &peer
+) {
+    if (!peer.verified || peer.isSandboxProcess || peer.isBrowserOrigin) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("peer denied access to mesh.admission.upsert"));
+    }
+
+    const QString peerDid = params.value(QStringLiteral("peer_did")).toString().trimmed();
+    if (peerDid.isEmpty() || peerDid.size() > 256) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("peer_did is required"));
+    }
+    const QString ctxId = params.value(QStringLiteral("context_id")).toString(options_.activeContextId).trimmed();
+    if (!PeerAdmissionPolicyStore::isValidContextSlug(ctxId)) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid context_id"));
+    }
+
+    QStringList admitKinds;
+    const QJsonValue kindsVal = params.contains(QStringLiteral("allowed_kinds"))
+        ? params.value(QStringLiteral("allowed_kinds"))
+        : params.value(QStringLiteral("admit_kinds"));
+    if (kindsVal.isArray()) {
+        for (const QJsonValue &kv : kindsVal.toArray()) {
+            const QString k = kv.toString().trimmed().toLower();
+            if (!k.isEmpty()) {
+                admitKinds.append(k);
+            }
+        }
+    }
+    if (admitKinds.isEmpty()) {
+        admitKinds = QStringList{QStringLiteral("message")};
+    }
+
+    const QString decision = params.value(QStringLiteral("decision")).toString(QStringLiteral("allow")).trimmed().toLower();
+    PeerAdmissionPolicy policy;
+    policy.peerDid = peerDid;
+    policy.contextId = ctxId;
+    policy.minAssuranceRung = qBound(0, params.value(QStringLiteral("min_assurance_rung")).toInt(0), 4);
+    policy.admitKinds = admitKinds;
+    policy.maxInboundTier = Core::parsePrivacyTier(
+        params.value(QStringLiteral("max_inbound_tier")).toString(QStringLiteral("standard"))
+    );
+    const auto parsedMem = parseMemoryAdmissionMode(
+        params.value(QStringLiteral("memory_admission_mode")).toString(QStringLiteral("quarantine_untrusted"))
+    );
+    if (!parsedMem.has_value()) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid memory_admission_mode"));
+    }
+    policy.memoryAdmissionMode = *parsedMem;
+    policy.enabled = params.value(QStringLiteral("enabled")).toBool(decision != QLatin1String("deny"));
+
+    QString err;
+    if (!admissionStore_->upsertPolicy(policy, &err)) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, err);
+    }
+    return Core::makeJsonRpcResult(id, QJsonObject{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("peer_did"), peerDid},
+        {QStringLiteral("context_id"), ctxId},
+    });
 }
 
 QJsonObject MeshDaemon::handleGrantsMint(

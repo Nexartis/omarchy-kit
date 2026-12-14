@@ -573,6 +573,95 @@ def verify_a2a_agent_card_v1_vectors() -> None:
             assert rejected, f"tampered card unexpectedly passed EdDSA verification: {adv['name']}"
 
 
+def verify_vault_wire_v1_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "vault_wire_v1.json").read_text("utf-8"))
+    assert doc.get("schema") == "omarchy.vault-wire-vectors/v1"
+    dek32 = bytes.fromhex(doc["dek32_hex"])
+    assert len(dek32) == 32
+    bundle_id = doc["bundle_id"]
+    domain_id = doc["domain_id"]
+    manifest_bytes = doc["manifest_json"].encode("utf-8")
+    manifest_sha = sha256_hex(manifest_bytes)
+    assert manifest_sha == doc["manifest_sha256"]
+
+    chunk0_aad = json.dumps(
+        {
+            "bundle_id": bundle_id,
+            "chunk_idx": 0,
+            "domain_id": domain_id,
+            "is_final": False,
+            "manifest_sha256": manifest_sha,
+            "total_chunks": doc["total_chunks"],
+            "v": 1,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    assert chunk0_aad == doc["chunk0_aad"]
+
+    salt = f"{bundle_id}:{manifest_sha}".encode("utf-8")
+    k0 = hkdf_sha256(dek32, salt, b"omarchy.vault-chunk/v1" + (0).to_bytes(8, "little"), 32)
+    n0 = hkdf_sha256(dek32, salt, b"omarchy.vault-nonce/v1" + (0).to_bytes(8, "little"), 12)
+    assert k0.hex() == doc["chunk0_key_hex"]
+    assert n0.hex() == doc["chunk0_nonce_hex"]
+
+    l0 = bytes.fromhex(doc["chunk0_leaf_sha256"])
+    l1 = bytes.fromhex(doc["chunk1_leaf_sha256"])
+    merkle_root = hashlib.sha256(b"\x01" + l0 + l1).hexdigest()
+    assert merkle_root == doc["ciphertext_merkle_sha256"]
+
+    ptr = doc["pointer"]
+    assert ptr["schema"] == "omarchy.vault-pointer/v1"
+    assert ptr["ciphertext_merkle_sha256"] == merkle_root
+    wrapped_raw = base64.b64decode(doc["wrapped_dek_b64"])
+    assert len(wrapped_raw) == 1180
+
+
+def verify_media_companion_v1_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "media_companion_v1.json").read_text("utf-8"))
+    assert doc.get("schema") == "omarchy.media-companion-vectors/v1"
+
+    jcs_pairs = [
+        ("media_sidecar", "media_sidecar_jcs", "media_sidecar_sha256"),
+        ("linked_playlist", "linked_playlist_jcs", "linked_playlist_sha256"),
+        ("linked_playlist_ping", "linked_playlist_ping_jcs", "linked_playlist_ping_sha256"),
+        ("playlist_sync_settings", "playlist_sync_settings_jcs", "playlist_sync_settings_sha256"),
+        ("transfer_progress", "transfer_progress_jcs", "transfer_progress_sha256"),
+        ("screening_marker", "screening_marker_jcs", "screening_marker_sha256"),
+    ]
+    for obj_key, jcs_key, sha_key in jcs_pairs:
+        canon_bytes = jcs_canonicalize(doc[obj_key])
+        assert canon_bytes.decode("utf-8") == doc[jcs_key], f"JCS mismatch on {obj_key}"
+        assert sha256_hex(canon_bytes) == doc[sha_key], f"SHA-256 mismatch on {obj_key}"
+
+    wrap_vec = doc["epoch_item_dek_wrap"]
+    epoch_dek = bytes.fromhex(wrap_vec["epoch_dek32_hex"])
+    item_dek = bytes.fromhex(wrap_vec["item_dek32_hex"])
+    nonce12 = bytes.fromhex(wrap_vec["nonce12_hex"])
+    wrapped_raw = base64.b64decode(wrap_vec["wrapped_b64"])
+    assert len(wrapped_raw) == 60
+    assert wrapped_raw[:12] == nonce12
+    if HAS_CRYPTOGRAPHY:
+        aad_bytes = wrap_vec["aad_json"].encode("utf-8")
+        wrap_key = hkdf_sha256(epoch_dek, b"omarchy.linked-playlist-item-dek/v1", aad_bytes, 32)
+        unwrapped = AESGCM(wrap_key).decrypt(wrapped_raw[:12], wrapped_raw[12:], aad_bytes)
+        assert unwrapped == item_dek
+
+    # Verify owner wrapped_epoch_dek_b64 is real 1180B X-Wing ciphertext (no dummy 0x07 filler)
+    owner_wrap = base64.b64decode(doc["linked_playlist"]["members"][0]["wrapped_epoch_dek_b64"])
+    assert len(owner_wrap) == 1180
+    assert owner_wrap != b"\x07" * 1180
+
+    # Verify adversarial fixtures fail shape bounds
+    adv = doc["adversarial"]
+    assert "extra_field" in adv["unknown_key"]
+    assert "X-Amz-Signature" in adv["presigned_grant_url"]["grant_url"]
+    assert adv["invalid_range_end_ms"]["range_end_ms"] <= adv["invalid_range_end_ms"]["timecode_ms"]
+    live_ids = {it["item_id"] for it in adv["tombstoned_live_item"]["items"]}
+    tomb_ids = {tb["item_id"] for tb in adv["tombstoned_live_item"]["tombstones"]}
+    assert live_ids & tomb_ids
+
+
 def main() -> int:
     verify_xwing_vectors()
     verify_jcs_vectors()
@@ -580,8 +669,10 @@ def main() -> int:
     verify_delegation_vectors()
     verify_privacy_status_rpc_vectors()
     verify_a2a_agent_card_v1_vectors()
+    verify_vault_wire_v1_vectors()
+    verify_media_companion_v1_vectors()
     print(
-        f"PASS: all 6 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
+        f"PASS: all 8 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
     )
     return 0
 

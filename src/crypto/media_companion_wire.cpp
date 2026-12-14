@@ -300,7 +300,8 @@ bool isSafeExternalUrl(const QString &raw, bool allowLoopbackHttp) {
     }
     if (allowLoopbackHttp && scheme == QLatin1String("http")) {
         const QString h = url.host().toLower();
-        return h == QLatin1String("127.0.0.1") || h == QLatin1String("localhost");
+        return h == QLatin1String("127.0.0.1") || h == QLatin1String("localhost")
+            || h == QLatin1String("::1") || h == QLatin1String("[::1]");
     }
     return false;
 }
@@ -366,7 +367,7 @@ std::optional<MediaSidecarLineageV1> MediaSidecarLineageV1::fromJson(const QJson
     if (!readEnumString(
             obj,
             QStringLiteral("studio_app"),
-            {"open-creator-studio", "dj-squircle-studio", "showrunner-media-studio", "manual"},
+            {"open-creator-studio", "dj-squircle-studio", "showrunner-media-studio", "omarchy-rocks", "manual"},
             out.studioApp,
             QStringLiteral("$.lineage"),
             errorOut)
@@ -651,7 +652,7 @@ std::optional<LinkedPlaylistMemberV1> LinkedPlaylistMemberV1::fromJson(const QJs
 }
 
 QJsonObject LinkedPlaylistVaultRefV1::toJson() const {
-    return QJsonObject{
+    QJsonObject out{
         {QStringLiteral("bundle_id"), bundleId},
         {QStringLiteral("chunk_size_bytes"), chunkSizeBytes},
         {QStringLiteral("ciphertext_merkle_sha256"), ciphertextMerkleSha256},
@@ -661,6 +662,19 @@ QJsonObject LinkedPlaylistVaultRefV1::toJson() const {
         {QStringLiteral("total_chunks"), totalChunks},
         {QStringLiteral("total_ciphertext_bytes"), totalCiphertextBytes},
     };
+    if (plaintextTotalBytes.has_value()) {
+        out.insert(QStringLiteral("plaintext_total_bytes"), *plaintextTotalBytes);
+    }
+    if (payloadOffsetBytes.has_value()) {
+        out.insert(QStringLiteral("payload_offset_bytes"), *payloadOffsetBytes);
+    }
+    if (payloadLengthBytes.has_value()) {
+        out.insert(QStringLiteral("payload_length_bytes"), *payloadLengthBytes);
+    }
+    if (!mimeType.trimmed().isEmpty()) {
+        out.insert(QStringLiteral("mime_type"), mimeType.trimmed());
+    }
+    return out;
 }
 
 std::optional<LinkedPlaylistVaultRefV1> LinkedPlaylistVaultRefV1::fromJson(
@@ -668,12 +682,31 @@ std::optional<LinkedPlaylistVaultRefV1> LinkedPlaylistVaultRefV1::fromJson(
     QString *errorOut,
     bool allowLoopbackHttp
 ) {
-    if (!checkExactKeys(
-            obj,
-            {"bundle_id", "grant_url", "manifest_sha256", "ciphertext_merkle_sha256", "chunk_size_bytes", "total_chunks", "total_ciphertext_bytes", "epoch_wrapped_item_dek_b64"},
-            QStringLiteral("$.items[].vault_ref"),
-            errorOut)) {
-        return std::nullopt;
+    static const QSet<QString> kRequiredKeys{
+        QStringLiteral("bundle_id"),
+        QStringLiteral("grant_url"),
+        QStringLiteral("manifest_sha256"),
+        QStringLiteral("ciphertext_merkle_sha256"),
+        QStringLiteral("chunk_size_bytes"),
+        QStringLiteral("total_chunks"),
+        QStringLiteral("total_ciphertext_bytes"),
+        QStringLiteral("epoch_wrapped_item_dek_b64"),
+    };
+    static const QSet<QString> kOptionalKeys{
+        QStringLiteral("plaintext_total_bytes"),
+        QStringLiteral("payload_offset_bytes"),
+        QStringLiteral("payload_length_bytes"),
+        QStringLiteral("mime_type"),
+    };
+    for (const QString &k : obj.keys()) {
+        if (!kRequiredKeys.contains(k) && !kOptionalKeys.contains(k)) {
+            return failNull<LinkedPlaylistVaultRefV1>(errorOut, QStringLiteral("unknown key \"%1\" at $.items[].vault_ref").arg(k));
+        }
+    }
+    for (const QString &req : kRequiredKeys) {
+        if (!obj.contains(req)) {
+            return failNull<LinkedPlaylistVaultRefV1>(errorOut, QStringLiteral("missing key \"%1\" at $.items[].vault_ref").arg(req));
+        }
     }
     LinkedPlaylistVaultRefV1 out;
     if (!readStrictNonEmptyString(obj, QStringLiteral("bundle_id"), 128, out.bundleId, QStringLiteral("$.items[].vault_ref"), errorOut)
@@ -703,6 +736,47 @@ std::optional<LinkedPlaylistVaultRefV1> LinkedPlaylistVaultRefV1::fromJson(
         return failNull<LinkedPlaylistVaultRefV1>(
             errorOut,
             QStringLiteral("epoch_wrapped_item_dek_b64 decoded length must be exact 60 bytes"));
+    }
+    if (obj.contains(QStringLiteral("plaintext_total_bytes")) && !obj.value(QStringLiteral("plaintext_total_bytes")).isNull()) {
+        qint64 ptBytes = 0;
+        if (!readStrictSafeInt(obj, QStringLiteral("plaintext_total_bytes"), 1, JcsCanonicalizer::kMaxSafeInteger, ptBytes, QStringLiteral("$.items[].vault_ref"), errorOut)) {
+            return std::nullopt;
+        }
+        out.plaintextTotalBytes = ptBytes;
+    }
+    if (obj.contains(QStringLiteral("payload_offset_bytes")) && !obj.value(QStringLiteral("payload_offset_bytes")).isNull()) {
+        qint64 offBytes = 0;
+        if (!readStrictSafeInt(obj, QStringLiteral("payload_offset_bytes"), 0, JcsCanonicalizer::kMaxSafeInteger, offBytes, QStringLiteral("$.items[].vault_ref"), errorOut)) {
+            return std::nullopt;
+        }
+        out.payloadOffsetBytes = offBytes;
+    }
+    if (obj.contains(QStringLiteral("payload_length_bytes")) && !obj.value(QStringLiteral("payload_length_bytes")).isNull()) {
+        qint64 lenBytes = 0;
+        if (!readStrictSafeInt(obj, QStringLiteral("payload_length_bytes"), 1, JcsCanonicalizer::kMaxSafeInteger, lenBytes, QStringLiteral("$.items[].vault_ref"), errorOut)) {
+            return std::nullopt;
+        }
+        out.payloadLengthBytes = lenBytes;
+    }
+    if (out.plaintextTotalBytes.has_value()) {
+        const qint64 off = out.payloadOffsetBytes.value_or(0);
+        const qint64 len = out.payloadLengthBytes.value_or(0);
+        if (off > *out.plaintextTotalBytes || len > (*out.plaintextTotalBytes - off)) {
+            return failNull<LinkedPlaylistVaultRefV1>(errorOut, QStringLiteral("vault_ref payload range exceeds plaintext_total_bytes"));
+        }
+    } else if (out.payloadOffsetBytes.has_value() || out.payloadLengthBytes.has_value()) {
+        return failNull<LinkedPlaylistVaultRefV1>(errorOut, QStringLiteral("vault_ref payload_offset_bytes/payload_length_bytes require plaintext_total_bytes"));
+    }
+    if (obj.contains(QStringLiteral("mime_type")) && !obj.value(QStringLiteral("mime_type")).isNull()) {
+        QString mt;
+        if (!readStrictNonEmptyString(obj, QStringLiteral("mime_type"), 128, mt, QStringLiteral("$.items[].vault_ref"), errorOut)) {
+            return std::nullopt;
+        }
+        static const QRegularExpression kMimeRe(QStringLiteral("\\A[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+\\z"));
+        if (!kMimeRe.match(mt).hasMatch()) {
+            return failNull<LinkedPlaylistVaultRefV1>(errorOut, QStringLiteral("invalid mime_type in vault_ref"));
+        }
+        out.mimeType = mt;
     }
     return out;
 }
@@ -765,7 +839,7 @@ std::optional<LinkedPlaylistItemV1> LinkedPlaylistItemV1::fromJson(
     if (!readEnumString(
             obj,
             QStringLiteral("workflow_status"),
-            {"pending", "screening", "approved", "needs_fix", "rejected", "delivered"},
+            {"pending", "screening", "approved", "needs_fix", "rejected", "delivered", "published"},
             out.workflowStatus,
             QStringLiteral("$.items[]"),
             errorOut)) {
@@ -1096,7 +1170,8 @@ std::optional<PlaylistSyncAutoFiltersV1> PlaylistSyncAutoFiltersV1::fromJson(con
         }
         const QString s = w.toString();
         if (s != QLatin1String("pending") && s != QLatin1String("screening") && s != QLatin1String("approved")
-            && s != QLatin1String("needs_fix") && s != QLatin1String("rejected") && s != QLatin1String("delivered")) {
+            && s != QLatin1String("needs_fix") && s != QLatin1String("rejected") && s != QLatin1String("delivered")
+            && s != QLatin1String("published")) {
             return failNull<PlaylistSyncAutoFiltersV1>(errorOut, QStringLiteral("invalid workflow_statuses enum"));
         }
         out.workflowStatuses.append(s);
@@ -1141,7 +1216,7 @@ std::optional<PlaylistSyncExpandedRulesV1> PlaylistSyncExpandedRulesV1::fromJson
         return failNull<PlaylistSyncExpandedRulesV1>(errorOut, QStringLiteral("custom_max_mbps must be null unless bandwidth_profile is custom_mbps"));
     }
     qint64 mpc = 0;
-    if (!readStrictSafeInt(obj, QStringLiteral("max_parallel_chunks"), 1, 12, mpc, QStringLiteral("$.expanded_rules"), errorOut)) {
+    if (!readStrictSafeInt(obj, QStringLiteral("max_parallel_chunks"), 1, 16, mpc, QStringLiteral("$.expanded_rules"), errorOut)) {
         return std::nullopt;
     }
     out.maxParallelChunks = static_cast<int>(mpc);
@@ -1468,6 +1543,12 @@ std::optional<ScreeningMarkerV1> ScreeningMarkerV1::fromJson(const QJsonObject &
         return failNull<ScreeningMarkerV1>(errorOut, QStringLiteral("$.note must be a string <= 2000 chars"));
     }
     out.note = noteVal.toString();
+    for (const QChar ch : out.note) {
+        const ushort u = ch.unicode();
+        if (u == 0x007Fu || (u < 0x0020u && u != 0x0009u && u != 0x000Au && u != 0x000Du)) {
+            return failNull<ScreeningMarkerV1>(errorOut, QStringLiteral("$.note must not contain ASCII control characters"));
+        }
+    }
 
     if (!readNullableString(obj, QStringLiteral("target_studio_app"), 64, out.targetStudioApp, QStringLiteral("$"), errorOut)) {
         return std::nullopt;

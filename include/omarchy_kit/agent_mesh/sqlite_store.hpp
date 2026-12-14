@@ -302,6 +302,12 @@ public:
 
     static bool hasSqlCipherSupport();
     static bool isValidEncryptionKeyHex(const QString &keyHex);
+    static QString loadOrProvisionKeyHex(
+        const QString &dbPath,
+        const QString &credentialName,
+        const QString &envVarName,
+        QString *errorOut = nullptr
+    );
 
     SqliteOpenResult open(const SqliteStoreOpenOptions &options);
     void close();

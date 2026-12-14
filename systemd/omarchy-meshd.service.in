@@ -8,6 +8,8 @@ After=omarchy-meshd.socket
 [Service]
 Type=simple
 ExecStart=@OMARCHYKIT_MESHD_EXEC@
+# Optional systemd-creds secret for SQLCipher DB encryption (`mesh.db`):
+# LoadCredentialEncrypted=omarchy-meshd-db-key:/etc/credstore.encrypted/omarchy-meshd-db-key
 Restart=on-failure
 RestartSec=2s
 UMask=0077

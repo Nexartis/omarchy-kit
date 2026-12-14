@@ -122,6 +122,10 @@ struct LinkedPlaylistVaultRefV1 {
     qint64 totalChunks = 1;
     qint64 totalCiphertextBytes = 0;
     QString epochWrappedItemDekB64;
+    std::optional<qint64> plaintextTotalBytes;
+    std::optional<qint64> payloadOffsetBytes;
+    std::optional<qint64> payloadLengthBytes;
+    QString mimeType;
 
     QJsonObject toJson() const;
     static std::optional<LinkedPlaylistVaultRefV1> fromJson(

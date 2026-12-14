@@ -161,7 +161,8 @@ void ActionGate::recordConsumedNonceLocked(
     qint64 expiresAtMs,
     qint64 wallNow
 ) {
-    consumedNonces_.insert(nonce);
+    const qint64 effectiveExpiry = expiresAtMs > 0 ? expiresAtMs : (wallNow + 24LL * 3600LL * 1000LL);
+    consumedNonces_.insert(nonce, effectiveExpiry);
     if (oplogStore_ && oplogStore_->isOpen()) {
         (void)oplogStore_->consumeNonce(nonce, challengeId, expiresAtMs, wallNow);
         (void)oplogStore_->pruneExpiredNonces(wallNow);
@@ -210,6 +211,30 @@ int ActionGate::pruneExpired(qint64 nowMsOverride) {
             ++removed;
         } else {
             ++it;
+        }
+    }
+    for (auto it = consumedNonces_.begin(); it != consumedNonces_.end();) {
+        if (it.value() > 0 && it.value() <= wallNow) {
+            it = consumedNonces_.erase(it);
+            ++removed;
+        } else {
+            ++it;
+        }
+    }
+    constexpr int kMaxConsumedNonces = 10000;
+    if (consumedNonces_.size() > kMaxConsumedNonces) {
+        QVector<QPair<qint64, QString>> entries;
+        entries.reserve(consumedNonces_.size());
+        for (auto it = consumedNonces_.constBegin(); it != consumedNonces_.constEnd(); ++it) {
+            entries.append({it.value(), it.key()});
+        }
+        std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+            return a.first < b.first;
+        });
+        const int excess = consumedNonces_.size() - kMaxConsumedNonces;
+        for (int i = 0; i < excess; ++i) {
+            consumedNonces_.remove(entries.at(i).second);
+            ++removed;
         }
     }
     if (oplogStore_ && oplogStore_->isOpen()) {

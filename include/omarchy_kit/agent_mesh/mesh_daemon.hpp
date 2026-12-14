@@ -77,6 +77,7 @@ private:
     QJsonObject handleMeshPoll(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleMeshAck(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleMeshThreads(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleMeshAdmissionUpsert(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleGrantsMint(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleGrantsVerify(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleGrantsRevoke(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);

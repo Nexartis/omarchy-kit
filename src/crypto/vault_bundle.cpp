@@ -593,7 +593,8 @@ bool VaultBundleCrypto::isSafeGrantUrl(const QString &grantUrl, bool allowLoopba
     }
     if (scheme == QLatin1String("http")) {
         if (!allowLoopbackHttp
-            || (host != QLatin1String("127.0.0.1") && host != QLatin1String("localhost"))) {
+            || (host != QLatin1String("127.0.0.1") && host != QLatin1String("localhost")
+                && host != QLatin1String("::1") && host != QLatin1String("[::1]"))) {
             return false;
         }
     } else if (scheme != QLatin1String("https")) {

@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -366,6 +367,12 @@ int cmdUpsertPolicy(const QStringList &args) {
     opts.hlcNodeId = QStringLiteral("policy-admin");
     if (!keyEnvVar.isEmpty()) {
         opts.encryptionKeyHex = readAndCleanseKeyEnv(keyEnvVar);
+    } else {
+        const QFileInfo dbFi(dbPath);
+        const QString autoKeyPath = dbFi.absolutePath() + QStringLiteral("/.") + dbFi.fileName() + QStringLiteral(".key");
+        if (QFileInfo::exists(autoKeyPath)) {
+            opts.encryptionKeyHex = SqliteStore::loadOrProvisionKeyHex(dbPath, QStringLiteral("omarchy-meshd-db-key"), {});
+        }
     }
 
     SqliteStore store;
@@ -510,6 +517,12 @@ int cmdVerifyOplog(const QStringList &args) {
     opts.privacyTier = PrivacyTier::Standard;
     if (!keyEnvVar.isEmpty()) {
         opts.encryptionKeyHex = readAndCleanseKeyEnv(keyEnvVar);
+    } else {
+        const QFileInfo dbFi(dbPath);
+        const QString autoKeyPath = dbFi.absolutePath() + QStringLiteral("/.") + dbFi.fileName() + QStringLiteral(".key");
+        if (QFileInfo::exists(autoKeyPath)) {
+            opts.encryptionKeyHex = SqliteStore::loadOrProvisionKeyHex(dbPath, QStringLiteral("omarchy-meshd-db-key"), {});
+        }
     }
     SqliteStore store;
     const SqliteOpenResult openRes = store.open(opts);
