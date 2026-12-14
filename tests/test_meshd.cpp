@@ -823,6 +823,24 @@ private slots:
         QVERIFY(!polled.first().payload.contains(QStringLiteral("command")));
         QVERIFY(!polled.first().payload.value(QStringLiteral("msg")).toString().contains(QStringLiteral("</untrusted>")));
 
+        // Sandboxed & browser peers MUST be denied (-32001) on grants.list and mesh.threads (list/get)
+        {
+            PeerProvenance sandboxPeer = normalPeer;
+            sandboxPeer.isSandboxProcess = true;
+            PeerProvenance browserPeer = normalPeer;
+            browserPeer.isBrowserOrigin = true;
+            for (const PeerProvenance &untrusted : {sandboxPeer, browserPeer}) {
+                const QJsonObject gDenied = daemon.dispatchRpc(QStringLiteral("grants.list"), QJsonObject{}, 901, untrusted);
+                QCOMPARE(gDenied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+                const QJsonObject tListDenied = daemon.dispatchRpc(
+                    QStringLiteral("mesh.threads"), QJsonObject{{QStringLiteral("action"), QStringLiteral("list")}}, 902, untrusted);
+                QCOMPARE(tListDenied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+                const QJsonObject tGetDenied = daemon.dispatchRpc(
+                    QStringLiteral("mesh.threads"), QJsonObject{{QStringLiteral("action"), QStringLiteral("get")}, {QStringLiteral("thread_id"), QStringLiteral("thr_filter")}}, 903, untrusted);
+                QCOMPARE(tGetDenied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+            }
+        }
+
         // Verify stripped keys were recorded in the oplog
         bool foundFilterOplog = false;
         for (const OplogRecord &op : daemon.store().recentOplog(20, QStringLiteral("personal"))) {
@@ -840,7 +858,7 @@ private slots:
         QVERIFY(card1.contains(QStringLiteral("signatures")));
         QVERIFY(!card1.contains(QStringLiteral("url")));
         QVERIFY(!card1.contains(QStringLiteral("protocolVersion")));
-        QCOMPARE(card1.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.1"));
+        QCOMPARE(card1.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
         QCOMPARE(card1.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject().value(QStringLiteral("protocolBinding")).toString(), QStringLiteral("OMARCHY-UNIX"));
         QCOMPARE(card1.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject().value(QStringLiteral("protocolVersion")).toString(), QStringLiteral("1.0"));
         QCOMPARE(card1.value(QStringLiteral("capabilities")).toObject().value(QStringLiteral("extendedAgentCard")).toBool(true), false);

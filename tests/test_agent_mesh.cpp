@@ -1913,7 +1913,7 @@ private slots:
         QVERIFY2(verifyAgentCard(combined, signer.ed25519PubkeyB64(), mlPub, &cardErr), qPrintable(cardErr));
         QVERIFY(!combined.contains(QStringLiteral("url")));
         QVERIFY(!combined.contains(QStringLiteral("protocolVersion")));
-        QCOMPARE(combined.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.1"));
+        QCOMPARE(combined.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
         const QJsonObject combIface = combined.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject();
         QCOMPARE(
             combIface.value(QStringLiteral("url")).toString(),
@@ -1955,7 +1955,7 @@ private slots:
 
         AppIdentity id;
         id.appId = QStringLiteral("omarchy-mcp-2b");
-        id.version = QStringLiteral("0.2.1");
+        id.version = QStringLiteral("0.3.2");
         McpServer mcp(id, &store, &gate);
 
         mcp.registerTool(
@@ -3377,7 +3377,7 @@ private slots:
             ActionGate gate(&store, nullptr);
             AppIdentity id;
             id.appId = QStringLiteral("omarchy-mcp-v021");
-            id.version = QStringLiteral("0.2.1");
+            id.version = QStringLiteral("0.3.2");
             McpServer mcp(id, &store, &gate);
 
             std::stop_token tokA;
@@ -3716,7 +3716,7 @@ private slots:
             ActionGate raceGate(&raceStore, nullptr);
             AppIdentity raceId;
             raceId.appId = QStringLiteral("omarchy-mcp-teardown-race");
-            raceId.version = QStringLiteral("0.2.1");
+            raceId.version = QStringLiteral("0.3.2");
 
             McpRequestContext raceCtx;
             raceCtx.protocolVersion = QStringLiteral("2026-07-28");
@@ -4063,7 +4063,7 @@ private slots:
                 const QJsonObject nonUiHealth = daemon.dispatchRpc(m, QJsonObject{}, 1, normalPeer).value(QStringLiteral("result")).toObject();
                 QVERIFY(!nonUiHealth.contains(QStringLiteral("active_context_id")));
                 QCOMPARE(nonUiHealth.value(QStringLiteral("redacted")).toBool(), true);
-                QCOMPARE(nonUiHealth.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.1"));
+                QCOMPARE(nonUiHealth.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
 
                 const QJsonObject uiHealth = daemon.dispatchRpc(m, QJsonObject{}, 2, trustedUi).value(QStringLiteral("result")).toObject();
                 QCOMPARE(uiHealth.value(QStringLiteral("active_context_id")).toString(), QStringLiteral("healthcare"));
@@ -4117,7 +4117,7 @@ private slots:
                 const QJsonObject card = AgentsDirProjection::projectCombinedWellKnownCard(dir, signer);
                 QString cardErr;
                 QVERIFY2(verifyAgentCard(card, signer.ed25519PubkeyB64(), mlPub, &cardErr), qPrintable(cardErr));
-                QCOMPARE(card.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.1"));
+                QCOMPARE(card.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
                 const QJsonArray skills = card.value(QStringLiteral("skills")).toArray();
                 QVERIFY(!skills.isEmpty());
                 for (const QJsonValue &sv : skills) {

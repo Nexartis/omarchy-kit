@@ -1324,6 +1324,20 @@ private slots:
             QVERIFY(!VaultBundleCrypto::verifyChunkMerkleProof(badBounds));
         }
 
+        // Odd-tail width equivocation guard: valid 4-chunk proof for index 2 MUST fail if mutated to totalChunks = 3
+        {
+            QVector<QByteArray> fourLeaves;
+            for (int i = 0; i < 4; ++i) {
+                fourLeaves.append(VaultBundleCrypto::computeChunkLeafHash32(i, QByteArray(128, static_cast<char>('A' + i))));
+            }
+            const auto proof4 = VaultBundleCrypto::buildChunkMerkleProof(fourLeaves, 2);
+            QVERIFY(proof4.has_value());
+            QVERIFY(VaultBundleCrypto::verifyChunkMerkleProof(*proof4));
+            VaultMerkleProof equivocated = *proof4;
+            equivocated.totalChunks = 3;
+            QVERIFY(!VaultBundleCrypto::verifyChunkMerkleProof(equivocated));
+        }
+
         VaultPointerV1 ptr;
         ptr.bundleId = QStringLiteral("vb_stream_512k_01");
         ptr.cubiDomain = QStringLiteral("vault.tony.op.voyager-api.link");

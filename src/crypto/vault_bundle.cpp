@@ -1148,6 +1148,7 @@ bool VaultBundleCrypto::verifyChunkMerkleProof(const VaultMerkleProof &proof) {
         return false;
     }
     qint64 idx = proof.chunkIndex;
+    qint64 levelWidth = proof.totalChunks;
     for (const VaultMerkleProofStep &step : proof.siblings) {
         if (!isLowerHex64(step.sha256Hex)) {
             return false;
@@ -1158,6 +1159,9 @@ bool VaultBundleCrypto::verifyChunkMerkleProof(const VaultMerkleProof &proof) {
         }
         const QByteArray sib = QByteArray::fromHex(step.sha256Hex.toLatin1());
         if (sib.size() != 32) {
+            return false;
+        }
+        if ((idx % 2) == 0 && idx == levelWidth - 1 && sib != cur) {
             return false;
         }
         QByteArray combined;
@@ -1172,6 +1176,7 @@ bool VaultBundleCrypto::verifyChunkMerkleProof(const VaultMerkleProof &proof) {
         }
         cur = sha256(combined);
         idx /= 2;
+        levelWidth = (levelWidth + 1) / 2;
     }
     return QString::fromLatin1(cur.toHex()) == proof.rootSha256Hex;
 }

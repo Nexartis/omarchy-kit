@@ -226,6 +226,7 @@ QStringList InboundSchemaFilter::allowedKeysForKind(const QString &kind) {
             QStringLiteral("summary_label"),
             QStringLiteral("total_chunks"),
             QStringLiteral("total_ciphertext_bytes"),
+            QStringLiteral("vault_scope"),
             QStringLiteral("wrapped_dek_b64"),
         };
     }

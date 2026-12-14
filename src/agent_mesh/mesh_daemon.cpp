@@ -246,10 +246,34 @@ bool MeshDaemon::start(const MeshDaemonOptions &options, QString *errorOut) {
     // Check systemd socket activation first (PosixListenFds)
     const Core::ListenFdsResult listenFds = Core::PosixListenFds::parseFromEnvironment(/*unsetEnvironment=*/true);
     int activatedFd = -1;
-    if (listenFds.activated && listenFds.valid) {
+    if (listenFds.activated) {
+        if (!listenFds.valid) {
+            if (errorOut) {
+                *errorOut = listenFds.error.isEmpty() ? QStringLiteral("invalid LISTEN_FDS environment") : listenFds.error;
+            }
+            for (const auto &entry : listenFds.fds) {
+                if (entry.fd >= 0) {
+                    ::close(entry.fd);
+                }
+            }
+            stop();
+            return false;
+        }
         activatedFd = listenFds.findFdByName(QStringLiteral("mesh"));
         if (activatedFd < 0 && !listenFds.fds.isEmpty() && listenFds.fds.first().isSocket) {
             activatedFd = listenFds.fds.first().fd;
+        }
+        for (const auto &entry : listenFds.fds) {
+            if (entry.fd >= 0 && entry.fd != activatedFd) {
+                ::close(entry.fd);
+            }
+        }
+        if (activatedFd < 0) {
+            if (errorOut) {
+                *errorOut = QStringLiteral("systemd socket activation provided no usable mesh socket fd");
+            }
+            stop();
+            return false;
         }
     }
 
@@ -297,7 +321,7 @@ QString MeshDaemon::socketPath() const {
 Core::HealthV2Report MeshDaemon::healthReport() const {
     Core::HealthV2Report rep;
     rep.service = QStringLiteral("omarchy-meshd");
-    rep.version = QStringLiteral("0.2.1");
+    rep.version = QStringLiteral("0.3.2");
     rep.bootId = bootId_;
     rep.epoch = 1;
     rep.activeContextId = options_.activeContextId;
@@ -346,18 +370,17 @@ QJsonObject MeshDaemon::dispatchRpc(
     }
 
     const QJsonObject p = params.toObject();
-    const bool isThreadCreate = (method == QLatin1String("mesh.threads"))
-        && (p.value(QStringLiteral("action")).toString(QStringLiteral("list")).trimmed().toLower() == QLatin1String("create"));
     const bool isPrivilegedStateOrInboxMethod =
         (method == QLatin1String("privacy.shield.enable"))
         || (method == QLatin1String("privacy.shield.disable"))
         || (method == QLatin1String("grants.mint"))
         || (method == QLatin1String("grants.revoke"))
+        || (method == QLatin1String("grants.list"))
         || (method == QLatin1String("mesh.send"))
         || (method == QLatin1String("mesh.receive_envelope"))
         || (method == QLatin1String("mesh.poll"))
         || (method == QLatin1String("mesh.ack"))
-        || isThreadCreate
+        || (method == QLatin1String("mesh.threads"))
         || (method == QLatin1String("gate.challenge"))
         || (method == QLatin1String("gate.resolve"));
 
