@@ -43,12 +43,12 @@ OmarchyKit splits cleanly into six static/QML library targets plus the headless 
    - `MediaCompanionCrypto` (`media_companion_v1` / `spec/vectors/media_companion_v1.json`) — MIT media companion and linked playlist wire codecs (`omarchy.media-sidecar/v1`, `omarchy.linked-playlist/v1`, `omarchy.linked-playlist-ping/v1`, `omarchy.playlist-sync-settings/v1`, `omarchy.transfer-progress/v1`, `omarchy.screening-marker/v1`), exact 60-byte epoch-wrapped item DEKs (`12B nonce || 32B ciphertext || 16B tag`), and monotonic role-checked manifest transition validation (`validateManifestTransition`)
 
 4. **`OmarchyKit::AgentMesh`** (`STATIC`, links `OmarchyKit::Core`, `OmarchyKit::Dbus`, `OmarchyKit::Crypto`, `PkgConfig::SQLCIPHER` or `SQLite3::SQLite3` — zero `Qt6::Gui`):
-   - `SqliteStore` — WAL-mode SQLite/SQLCipher store (schema `v2`) with fail-closed `SqlCipherRequired` enforcement for `local_only` and `existence_hidden` contexts, `0600` enforcement on DB + `-wal`/`-shm` sidecars, HLC timestamps, durable `pending_elicitations` / `gate_challenges` / `consumed_nonces` / `task_groups`, atomic thread/inbox delivery, replay rejection, and pre-TX PQC signed oplog
+   - `SqliteStore` — WAL-mode SQLite/SQLCipher store (schema `v2`) with `SqliteStore::loadOrProvisionKeyHex()` (env var -> `$CREDENTIALS_DIRECTORY/<credential>` via `LoadCredentialEncrypted=` -> auto-provisioned `0600` `O_NOFOLLOW | O_CREAT | O_EXCL` sibling `.<db>.key` + `OPENSSL_cleanse`), automatic atomic `sqlcipher_export` migration of legacy plaintext SQLite DBs, fail-closed `SqlCipherRequired` enforcement for `local_only` and `existence_hidden` contexts, `0600` enforcement on DB + `-wal`/`-shm` sidecars, HLC timestamps, durable `pending_elicitations` / `gate_challenges` / `consumed_nonces` / `task_groups`, atomic thread/inbox delivery, replay rejection, and pre-TX PQC signed oplog
    - `TaskGroupCoordinator` — structured multi-agent parallelism with bounded concurrency (`CollectAll`, `FailFast`, `FirstSuccess`), deterministic fan-in ordering, and hierarchical `CancellationRegistry` wiring
    - `TaintLatch` & `InboundSchemaFilter` — zero-trust context-in defenses: strictly monotonic upward taint latch forcing `ExceptionGate` on mutations / blocking persistent memory writes, plus per-kind inbound JSON allowlisting and tag/control-char sanitization
    - `PrivacyShieldLock` — kernel-backed `flock(LOCK_EX | LOCK_NB)` locks under `/run/user/$UID/omarchy/privacy-shield.d` (`0700` dir, `0600` lock files, automatic kernel release on crash)
-   - `MeshDaemon` & `MeshClient` — local `AF_UNIX` NDJSON-RPC 2.0 broker (`privacy.status`, `privacy.shield.enable`, `privacy.shield.disable`, `mesh.send`, `mesh.receive_envelope`, `mesh.poll`, `mesh.ack`, `mesh.threads`, `grants.*`, `gate.*`, `agents.card`, `health.v2`)
-   - `RuntimeGrantStore`, `PeerAdmissionPolicy`, `ActionGate`, `ConsentStore`, `AgentsDirProjection` (with detached Ed25519 manifest signature verification via `loadAgentsDirVerified`), `OmarchyHostProbe`
+   - `MeshDaemon` & `MeshClient` — local `AF_UNIX` NDJSON-RPC 2.0 broker (`privacy.status`, `privacy.shield.enable`, `privacy.shield.disable`, `mesh.send`, `mesh.receive_envelope`, `mesh.poll`, `mesh.ack`, `mesh.threads`, `mesh.admission.upsert`, `grants.*`, `gate.*`, `agents.card`, `health.v2`)
+   - `RuntimeGrantStore`, `PeerAdmissionPolicy`, `ActionGate` (with TTL-expired & bounded `kMaxConsumedNonces = 10000` `consumedNonces` pruning via `ActionGate::pruneExpired()` + `SqliteStore::pruneExpiredNonces()`), `ConsentStore`, `AgentsDirProjection` (with detached Ed25519 manifest signature verification via `loadAgentsDirVerified`), `OmarchyHostProbe`
    - `AcpClient`, `AcpServer`, `McpServer`, `HeadlessCliClient` — converged ACP v1/v2, MCP `2025-11-25` & `2026-07-28`/SEP-2663, and headless CLI integration with strict allowlisting, `PidfdProcessGuard`, `PrivacyRedactor` egress guard, and fail-closed peer checks
 
 5. **`OmarchyKit::PlatformGui`** (`STATIC`, links `OmarchyKit::Core`, `OmarchyKit::Dbus`, `Qt6::Gui`, `Qt6::Quick`):
@@ -110,6 +110,7 @@ cmake --build build --target omarchy_kit_ui_qml_qmllint
 | `OMARCHYKIT_BUILD_MESHD` | `ON` | Build `omarchy-meshd` and install systemd user units |
 | `OMARCHYKIT_BUILD_PLATFORM_GUI` | `ON` | Build `OmarchyKit::PlatformGui` |
 | `OMARCHYKIT_BUILD_UI` | `ON` | Build `OmarchyKit::UI` (`Omarchy.UI` QML module) |
+| `OMARCHYKIT_BUILD_CRYPTO_ONLY` | `OFF` | Build only `Core` + `Crypto` (forces Linux-only targets `OFF`) |
 | `OMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK` | `ON` | Allow vanilla `SQLite3` when `sqlcipher` is absent |
 | `OMARCHYKIT_SANITIZERS` | `OFF` | Enable `-fsanitize=address,undefined` |
 | `OMARCHYKIT_SYSTEMD_USER_DIR` | auto | Systemd user unit install path (`share/systemd/user` for `*/.local` prefixes, else `${CMAKE_INSTALL_LIBDIR}/systemd/user`) |
@@ -153,7 +154,7 @@ omarchy-meshd \
   [--trusted-ui-binary <basename>]
 ```
 
-Supports systemd socket activation (`LISTEN_PID` / `LISTEN_FDS` / `LISTEN_FDNAMES=mesh`) automatically via `PosixListenFds`.
+When `--encryption-key-env` is omitted, `omarchy-meshd` resolves the DB key in priority order via `SqliteStore::loadOrProvisionKeyHex`: `OMARCHY_MESHD_DB_KEY` -> `$CREDENTIALS_DIRECTORY/omarchy-meshd-db-key` (`LoadCredentialEncrypted=`) -> auto-provisioned `0600` sibling `.<db>.key` file, migrating any legacy plaintext DB in place via `sqlcipher_export`. Supports systemd socket activation (`LISTEN_PID` / `LISTEN_FDS` / `LISTEN_FDNAMES=mesh`) via `UnixJsonRpcServer::listenSocketDescriptor` (`adoptedListenFd_` + `QSocketNotifier` + `::accept4`, `ownsSocketFile_ = false`) so daemon restarts never unlink systemd-managed sockets.
 
 ### Operator CLI Subcommands
 
@@ -175,7 +176,7 @@ omarchy-meshd shield off [--shield-id <id>]
 
 ### Systemd User Units
 
-When `OMARCHYKIT_BUILD_MESHD=ON`, `cmake --install` installs `omarchy-meshd.socket` (`ListenStream=%t/omarchy/mesh.sock`, `FileDescriptorName=mesh`, `SocketMode=0600`, `DirectoryMode=0700`) and hardened `omarchy-meshd.service` (`UMask=0077`, `NoNewPrivileges=yes`, `LockPersonality=yes`, `RestrictNamespaces=yes`, `MemoryDenyWriteExecute=yes`, `RestrictAddressFamilies=AF_UNIX`) into `share/systemd/user` for `*/.local` prefixes (or `${CMAKE_INSTALL_LIBDIR}/systemd/user` for `/usr` system packages, overridable via `-DOMARCHYKIT_SYSTEMD_USER_DIR=`).
+When `OMARCHYKIT_BUILD_MESHD=ON`, `cmake --install` installs `omarchy-meshd.socket` (`ListenStream=%t/omarchy/mesh.sock`, `FileDescriptorName=mesh`, `SocketMode=0600`, `DirectoryMode=0700`) and hardened `omarchy-meshd.service` (`LoadCredentialEncrypted=omarchy-meshd-db-key:...`, `UMask=0077`, `NoNewPrivileges=yes`, `LockPersonality=yes`, `RestrictNamespaces=yes`, `MemoryDenyWriteExecute=yes`, `RestrictAddressFamilies=AF_UNIX`) into `share/systemd/user` for `*/.local` prefixes (or `${CMAKE_INSTALL_LIBDIR}/systemd/user` for `/usr` system packages, overridable via `-DOMARCHYKIT_SYSTEMD_USER_DIR=`). Systemd sockets survive service-only restarts without unlinking `%t/omarchy/mesh.sock`.
 
 ```bash
 systemctl --user daemon-reload
