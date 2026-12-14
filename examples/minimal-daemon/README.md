@@ -1,10 +1,10 @@
 # Minimal Headless Daemon Example (`omarchy_minimal_daemon`)
 
-Demonstrates consuming the headless `OmarchyKit::AgentMesh` target via `find_package(OmarchyKit 0.2 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh)` without linking `Qt6::Gui` or `Qt6::Quick`, and querying a running `omarchy-meshd` broker via `MeshClient::status()`.
+Demonstrates consuming the headless `OmarchyKit::AgentMesh` target via `find_package(OmarchyKit 0.3 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh)` without linking `Qt6::Gui` or `Qt6::Quick`, and querying a running `omarchy-meshd` broker via `MeshClient::status()`.
 
 ## Build & Run
 
-Ensure OmarchyKit `0.2.x` is installed into a prefix (for example `~/.local` via `./scripts/install.sh` or `/usr`):
+Ensure OmarchyKit `0.3.x` is installed into a prefix (for example `~/.local` via `./scripts/install.sh` or `/usr`):
 
 ```bash
 cmake -S examples/minimal-daemon -B build-minimal-daemon -G Ninja \

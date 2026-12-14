@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Headless consumer: requests only Core, Dbus, Crypto, and AgentMesh (zero Qt6::Gui/Quick)
-find_package(OmarchyKit 0.2 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh)
+find_package(OmarchyKit 0.3 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh)
 
 add_executable(minimal-daemon main.cpp)
 target_link_libraries(minimal-daemon PRIVATE OmarchyKit::AgentMesh)

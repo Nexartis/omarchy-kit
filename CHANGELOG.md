@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.3.2] - 2026-12-14
 
+### Added & Changed
+- **Automatic SQLCipher Keying & Migration (`SqliteStore::loadOrProvisionKeyHex`, `omarchy-meshd`):** Resolved DB keys in order (env var / `OMARCHY_MESHD_DB_KEY` -> `$CREDENTIALS_DIRECTORY/omarchy-meshd-db-key` via `LoadCredentialEncrypted=` -> auto-provisioned `0600` `O_NOFOLLOW | O_CREAT | O_EXCL` sibling `.<db>.key` + `OPENSSL_cleanse`) and added atomic in-place `sqlcipher_export` migration from legacy plaintext SQLite databases.
+- **Dynamic Peer Admission & Nonce Pruning (`MeshDaemon`, `ActionGate`):** Added `mesh.admission.upsert` JSON-RPC method (blocking sandboxed/browser peers) to upsert `PeerAdmissionPolicy`, and bounded `ActionGate::consumedNonces_` (`kMaxConsumedNonces = 10000` + TTL expiry pruning via `ActionGate::pruneExpired()` and `SqliteStore::pruneExpiredNonces()`).
+- **`MediaCompanionV1` `v1.1-rc` Wire Parity:** Extended `vault_ref` with optional `plaintext_total_bytes`, `payload_offset_bytes`, `payload_length_bytes`, and `mime_type` fields and regenerated `spec/vectors/media_companion_v1.json` with real X-Wing wrapping (all 8 vectors verified in `spec/vectors/verify_vectors.py`).
+
 ### Fixed & Security
 - **Systemd Socket-Activation Preservation (`UnixJsonRpcServer`):** Adopted `LISTEN_FDS` descriptors via `QSocketNotifier` + `::accept4(SOCK_NONBLOCK | SOCK_CLOEXEC)` instead of `QLocalServer::listen(qintptr)` so `UnixJsonRpcServer::stop()` never unlinks systemd-managed sockets via `QLocalServer::close()`, and made `MeshDaemon::start` fail closed on invalid `LISTEN_FDS`.
 - **Merkle Odd-Tail Truncation Equivocation (`VaultBundleCrypto::verifyChunkMerkleProof`):** Enforced `(idx % 2) == 0 && idx == levelWidth - 1 && sib != cur` across levels so trees cannot equivocate across `[2^(k-1)+1, 2^k]`.
