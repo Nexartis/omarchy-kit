@@ -1,4 +1,4 @@
-# Nexartis OmarchyKit (`OmarchyKit` v0.3.1)
+# Nexartis OmarchyKit (`OmarchyKit` v0.3.2)
 
 Pure MIT-licensed C++20 / Qt 6 (`6.8+`) / OpenSSL (`3.5+`) foundational SDK for headless Omarchy daemons, post-quantum cryptographic identity and delegation, 4-plane local agent mesh orchestration, and Omarchy desktop UI integration.
 

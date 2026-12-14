@@ -382,12 +382,20 @@ LockDirInspection PrivacyShieldLock::inspectLockDir(const QString &lockDir, bool
             }
         } else {
             // Acquired flock immediately -> stale lock file from dead process.
-            (void)::flock(fd, LOCK_UN);
-            ::close(fd);
+            // Unlink while still holding LOCK_EX (after inode verification) to avoid unlinking a concurrent acquirer's lock.
             out.staleLocks.append(name);
             if (unlinkStale) {
-                (void)::unlink(rawFile.constData());
+                struct stat fdSt {};
+                struct stat pathSt {};
+                if (::fstat(fd, &fdSt) == 0
+                    && ::lstat(rawFile.constData(), &pathSt) == 0
+                    && fdSt.st_dev == pathSt.st_dev
+                    && fdSt.st_ino == pathSt.st_ino) {
+                    (void)::unlink(rawFile.constData());
+                }
             }
+            (void)::flock(fd, LOCK_UN);
+            ::close(fd);
         }
     }
 

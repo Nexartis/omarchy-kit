@@ -1913,7 +1913,7 @@ private slots:
         QVERIFY2(verifyAgentCard(combined, signer.ed25519PubkeyB64(), mlPub, &cardErr), qPrintable(cardErr));
         QVERIFY(!combined.contains(QStringLiteral("url")));
         QVERIFY(!combined.contains(QStringLiteral("protocolVersion")));
-        QCOMPARE(combined.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.1"));
+        QCOMPARE(combined.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
         const QJsonObject combIface = combined.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject();
         QCOMPARE(
             combIface.value(QStringLiteral("url")).toString(),
@@ -1955,7 +1955,7 @@ private slots:
 
         AppIdentity id;
         id.appId = QStringLiteral("omarchy-mcp-2b");
-        id.version = QStringLiteral("0.2.1");
+        id.version = QStringLiteral("0.3.2");
         McpServer mcp(id, &store, &gate);
 
         mcp.registerTool(
@@ -3377,7 +3377,7 @@ private slots:
             ActionGate gate(&store, nullptr);
             AppIdentity id;
             id.appId = QStringLiteral("omarchy-mcp-v021");
-            id.version = QStringLiteral("0.2.1");
+            id.version = QStringLiteral("0.3.2");
             McpServer mcp(id, &store, &gate);
 
             std::stop_token tokA;
@@ -3716,7 +3716,7 @@ private slots:
             ActionGate raceGate(&raceStore, nullptr);
             AppIdentity raceId;
             raceId.appId = QStringLiteral("omarchy-mcp-teardown-race");
-            raceId.version = QStringLiteral("0.2.1");
+            raceId.version = QStringLiteral("0.3.2");
 
             McpRequestContext raceCtx;
             raceCtx.protocolVersion = QStringLiteral("2026-07-28");
@@ -4063,7 +4063,7 @@ private slots:
                 const QJsonObject nonUiHealth = daemon.dispatchRpc(m, QJsonObject{}, 1, normalPeer).value(QStringLiteral("result")).toObject();
                 QVERIFY(!nonUiHealth.contains(QStringLiteral("active_context_id")));
                 QCOMPARE(nonUiHealth.value(QStringLiteral("redacted")).toBool(), true);
-                QCOMPARE(nonUiHealth.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.1"));
+                QCOMPARE(nonUiHealth.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
 
                 const QJsonObject uiHealth = daemon.dispatchRpc(m, QJsonObject{}, 2, trustedUi).value(QStringLiteral("result")).toObject();
                 QCOMPARE(uiHealth.value(QStringLiteral("active_context_id")).toString(), QStringLiteral("healthcare"));
@@ -4117,7 +4117,7 @@ private slots:
                 const QJsonObject card = AgentsDirProjection::projectCombinedWellKnownCard(dir, signer);
                 QString cardErr;
                 QVERIFY2(verifyAgentCard(card, signer.ed25519PubkeyB64(), mlPub, &cardErr), qPrintable(cardErr));
-                QCOMPARE(card.value(QStringLiteral("version")).toString(), QStringLiteral("0.2.1"));
+                QCOMPARE(card.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
                 const QJsonArray skills = card.value(QStringLiteral("skills")).toArray();
                 QVERIFY(!skills.isEmpty());
                 for (const QJsonValue &sv : skills) {
@@ -4135,6 +4135,79 @@ private slots:
             blankCaps.name = QStringLiteral("Blank Caps");
             const QJsonObject unsignedCard = blankCaps.toUnsignedA2aCard();
             QVERIFY(!unsignedCard.value(QStringLiteral("skills")).toArray().isEmpty());
+        }
+
+        // ====================================================================
+        // 6. Auto SQLCipher provisioning, plaintext sqlcipher_export migration, and nonce pruning
+        // ====================================================================
+        {
+            const QString plainDb = tmp.path() + QStringLiteral("/legacy_plain.db");
+            {
+                SqliteStore sPlain;
+                SqliteStoreOpenOptions pOpts;
+                pOpts.dbPath = plainDb;
+                pOpts.privacyTier = PrivacyTier::Standard;
+                QVERIFY(sPlain.open(pOpts).ok);
+                ThreadRow row;
+                row.threadId = QStringLiteral("thr_migrate_1");
+                row.contextId = QStringLiteral("personal");
+                row.kind = QStringLiteral("task");
+                row.title = QStringLiteral("Survives Migration");
+                QVERIFY(sPlain.upsertThread(row));
+            }
+            {
+                QFile pf(plainDb);
+                QVERIFY(pf.open(QIODevice::ReadOnly));
+                QVERIFY(pf.read(16).startsWith("SQLite format 3"));
+            }
+
+            QString kErr;
+            const QString keyHex = SqliteStore::loadOrProvisionKeyHex(
+                plainDb,
+                QStringLiteral("omarchy-test-cred"),
+                QStringLiteral("OMARCHY_TEST_NONEXISTENT_KEY_ENV"),
+                &kErr
+            );
+            QVERIFY2(SqliteStore::isValidEncryptionKeyHex(keyHex), qPrintable(kErr));
+
+            SqliteStore sEnc;
+            SqliteStoreOpenOptions eOpts;
+            eOpts.dbPath = plainDb;
+            eOpts.privacyTier = PrivacyTier::Standard;
+            eOpts.encryptionKeyHex = keyHex;
+            const auto migRes = sEnc.open(eOpts);
+            QVERIFY2(migRes.ok, qPrintable(migRes.message));
+            const auto loadedTh = sEnc.getThread(QStringLiteral("thr_migrate_1"));
+            QVERIFY(loadedTh.has_value());
+            QCOMPARE(loadedTh->title, QStringLiteral("Survives Migration"));
+            {
+                QFile ef(plainDb);
+                QVERIFY(ef.open(QIODevice::ReadOnly));
+                QVERIFY(!ef.read(16).startsWith("SQLite format 3"));
+            }
+
+            // ActionGate consumedNonces_ pruning removes expired in-memory nonces
+            qint64 fakeClock = 1000000;
+            ActionGate gate(nullptr, nullptr, [&fakeClock]() { return fakeClock; });
+            GateChallengeRequest gReq;
+            gReq.tier = GateTier::ExceptionGate;
+            gReq.actionKind = QStringLiteral("vault.send");
+            gReq.contextId = QStringLiteral("personal");
+            gReq.scope = QStringLiteral("op");
+            gReq.summary = QStringLiteral("Send clip");
+            gReq.ttlMs = 10000;
+            const GateChallenge ch = gate.createChallenge(gReq);
+            fakeClock += 500;
+            QVERIFY(gate.rearmChallenge(ch.challengeId));
+            fakeClock += 500;
+            PeerProvenance uiPeer;
+            uiPeer.verified = true;
+            uiPeer.uid = ::geteuid();
+            uiPeer.inInitUserNs = true;
+            uiPeer.isTrustedUiScope = true;
+            QVERIFY(!gate.resolveExceptionGate(ch.challengeId, ch.nonce, GateResolutionAction::Deny, uiPeer).allowed);
+            fakeClock += 20000;
+            QVERIFY(gate.pruneExpired(fakeClock) >= 1);
         }
     }
 };

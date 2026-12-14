@@ -158,7 +158,7 @@ private:
     mutable std::mutex mutex_;
     QHash<QString, GateChallenge> challenges_;
     QHash<QString, SteadyTiming> steadyTimings_;
-    QSet<QString> consumedNonces_;
+    QHash<QString, qint64> consumedNonces_;
 };
 
 } // namespace OmarchyKit::AgentMesh

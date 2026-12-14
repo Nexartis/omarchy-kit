@@ -6,6 +6,7 @@
 #include "omarchy_kit/crypto/pqc_primitives.hpp"
 
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <fcntl.h>
 #include <stdexcept>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -688,6 +690,282 @@ bool SqliteStore::isValidEncryptionKeyHex(const QString &keyHex) {
     return kHex64Re.match(keyHex.trimmed()).hasMatch();
 }
 
+namespace {
+
+bool readOwnerOnlyHex64File(const QString &path, QString &hexOut, QString *errorOut) {
+    const QByteArray rawPath = QFile::encodeName(path);
+    const int fd = ::open(rawPath.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to open SQLCipher key file: ") + path;
+        }
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0077) != 0) {
+        ::close(fd);
+        if (errorOut) {
+            *errorOut = QStringLiteral("SQLCipher key file failed ownership or 0600/0400 permission check: ") + path;
+        }
+        return false;
+    }
+    QByteArray buf(256, '\0');
+    const ssize_t n = ::read(fd, buf.data(), buf.size());
+    ::close(fd);
+    if (n <= 0 || n >= 256) {
+        if (!buf.isEmpty()) {
+            OPENSSL_cleanse(buf.data(), static_cast<size_t>(buf.size()));
+        }
+        if (errorOut) {
+            *errorOut = QStringLiteral("Invalid SQLCipher key file size: ") + path;
+        }
+        return false;
+    }
+    buf.truncate(static_cast<int>(n));
+    const QString text = QString::fromLatin1(buf.trimmed());
+    OPENSSL_cleanse(buf.data(), static_cast<size_t>(buf.size()));
+    if (!SqliteStore::isValidEncryptionKeyHex(text)) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("SQLCipher key file does not contain a valid 64-hex key: ") + path;
+        }
+        return false;
+    }
+    hexOut = text.toLower();
+    return true;
+}
+
+bool hasPlaintextSqliteHeader(const QString &dbPath) {
+    const QByteArray raw = QFile::encodeName(dbPath);
+    const int fd = ::open(raw.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    char hdr[16] {};
+    const ssize_t n = ::read(fd, hdr, sizeof(hdr));
+    ::close(fd);
+    static constexpr char kMagic[16] = {'S', 'Q', 'L', 'i', 't', 'e', ' ', 'f', 'o', 'r', 'm', 'a', 't', ' ', '3', '\0'};
+    return n == 16 && std::memcmp(hdr, kMagic, 16) == 0;
+}
+
+bool migratePlaintextSqliteToSqlCipher(const QString &dbPath, const QString &keyHexLower, QString *errorOut) {
+    const QString tmpPath = dbPath + QStringLiteral(".enc.tmp.") + QString::number(::getpid());
+    const QByteArray rawDb = QFile::encodeName(dbPath);
+    const QByteArray rawTmp = QFile::encodeName(tmpPath);
+
+    (void)::unlink(rawTmp.constData());
+    const int preFd = ::open(rawTmp.constData(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (preFd < 0) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to allocate temporary encrypted migration database");
+        }
+        return false;
+    }
+    ::close(preFd);
+
+    sqlite3 *plainDb = nullptr;
+    if (sqlite3_open_v2(rawDb.constData(), &plainDb, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to open plaintext database for SQLCipher migration");
+        }
+        if (plainDb) {
+            sqlite3_close_v2(plainDb);
+        }
+        (void)::unlink(rawTmp.constData());
+        return false;
+    }
+
+    auto cleanupFail = [&](const QString &msg) -> bool {
+        if (errorOut) {
+            *errorOut = msg;
+        }
+        if (plainDb) {
+            sqlite3_close_v2(plainDb);
+            plainDb = nullptr;
+        }
+        (void)::unlink(rawTmp.constData());
+        return false;
+    };
+
+    QString sqlErr;
+    (void)execSql(plainDb, "PRAGMA wal_checkpoint(TRUNCATE);", &sqlErr);
+
+    const QByteArray keyClause = QByteArray("x'") + keyHexLower.toLatin1() + QByteArray("'");
+    char *attachSql = sqlite3_mprintf("ATTACH DATABASE %Q AS encrypted KEY %Q;", rawTmp.constData(), keyClause.constData());
+    if (!attachSql) {
+        return cleanupFail(QStringLiteral("Out of memory formatting SQLCipher ATTACH"));
+    }
+    const bool attachOk = execSql(plainDb, attachSql, &sqlErr);
+    OPENSSL_cleanse(attachSql, std::strlen(attachSql));
+    sqlite3_free(attachSql);
+    if (!attachOk) {
+        return cleanupFail(QStringLiteral("Failed SQLCipher ATTACH migration: ") + sqlErr);
+    }
+
+    if (!execSql(plainDb, "PRAGMA encrypted.cipher_page_size = 4096;", &sqlErr)
+        || !execSql(plainDb, "SELECT sqlcipher_export('encrypted');", &sqlErr)
+        || !execSql(plainDb, "DETACH DATABASE encrypted;", &sqlErr)) {
+        return cleanupFail(QStringLiteral("Failed sqlcipher_export migration: ") + sqlErr);
+    }
+
+    sqlite3_close_v2(plainDb);
+    plainDb = nullptr;
+
+    struct stat tmpSt {};
+    const int chkFd = ::open(rawTmp.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (chkFd < 0 || ::fstat(chkFd, &tmpSt) != 0 || tmpSt.st_size < 4096 || ::chmod(rawTmp.constData(), 0600) != 0) {
+        if (chkFd >= 0) {
+            ::close(chkFd);
+        }
+        (void)::unlink(rawTmp.constData());
+        if (errorOut) {
+            *errorOut = QStringLiteral("Encrypted migration output validation failed");
+        }
+        return false;
+    }
+    (void)::fsync(chkFd);
+    ::close(chkFd);
+
+    if (hasPlaintextSqliteHeader(tmpPath)) {
+        (void)::unlink(rawTmp.constData());
+        if (errorOut) {
+            *errorOut = QStringLiteral("Encrypted migration output still has plaintext SQLite header");
+        }
+        return false;
+    }
+
+    if (::rename(rawTmp.constData(), rawDb.constData()) != 0) {
+        (void)::unlink(rawTmp.constData());
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed atomic rename of migrated SQLCipher database");
+        }
+        return false;
+    }
+
+    const QByteArray walPath = QFile::encodeName(dbPath + QStringLiteral("-wal"));
+    const QByteArray shmPath = QFile::encodeName(dbPath + QStringLiteral("-shm"));
+    (void)::unlink(walPath.constData());
+    (void)::unlink(shmPath.constData());
+    return true;
+}
+
+} // namespace
+
+QString SqliteStore::loadOrProvisionKeyHex(
+    const QString &dbPath,
+    const QString &credentialName,
+    const QString &envVarName,
+    QString *errorOut
+) {
+    if (!hasSqlCipherSupport()) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("SQLCipher support is required for database key provisioning");
+        }
+        return {};
+    }
+
+    if (!envVarName.trimmed().isEmpty()) {
+        QString envVal = qEnvironmentVariable(envVarName.trimmed().toUtf8().constData()).trimmed();
+        if (!envVal.isEmpty()) {
+            const bool valid = isValidEncryptionKeyHex(envVal);
+            if (!valid) {
+                OPENSSL_cleanse(envVal.data(), static_cast<size_t>(envVal.size()) * sizeof(QChar));
+                if (errorOut) {
+                    *errorOut = QStringLiteral("Invalid 64-hex SQLCipher key in environment variable: ") + envVarName;
+                }
+                return {};
+            }
+            const QString lowered = envVal.toLower();
+            OPENSSL_cleanse(envVal.data(), static_cast<size_t>(envVal.size()) * sizeof(QChar));
+            return lowered;
+        }
+    }
+
+    const QString credDir = qEnvironmentVariable("CREDENTIALS_DIRECTORY").trimmed();
+    if (!credDir.isEmpty() && !credentialName.trimmed().isEmpty()) {
+        const QString credPath = QDir(credDir).filePath(credentialName.trimmed());
+        if (QFileInfo::exists(credPath)) {
+            QString hexKey;
+            if (!readOwnerOnlyHex64File(credPath, hexKey, errorOut)) {
+                return {};
+            }
+            return hexKey;
+        }
+    }
+
+    const QString cleanDb = dbPath.trimmed();
+    if (cleanDb.isEmpty() || cleanDb == QLatin1String(":memory:")) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Cannot provision keyfile for empty or :memory: database path");
+        }
+        return {};
+    }
+
+    const QFileInfo dbFi(cleanDb);
+    QString dirErr;
+    if (!Core::FsUtil::ensurePrivateDir0700(dbFi.absolutePath(), &dirErr)) {
+        if (errorOut) {
+            *errorOut = dirErr;
+        }
+        return {};
+    }
+
+    const QString keyPath = dbFi.absolutePath() + QStringLiteral("/.") + dbFi.fileName() + QStringLiteral(".key");
+    struct stat st {};
+    const QByteArray rawKeyPath = QFile::encodeName(keyPath);
+    if (::lstat(rawKeyPath.constData(), &st) == 0) {
+        QString existing;
+        if (!readOwnerOnlyHex64File(keyPath, existing, errorOut)) {
+            return {};
+        }
+        return existing;
+    }
+
+    QByteArray raw32 = Crypto::randomBytes(32);
+    if (raw32.size() != 32) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to generate 256-bit SQLCipher key");
+        }
+        return {};
+    }
+    QByteArray hexBytes = raw32.toHex();
+    OPENSSL_cleanse(raw32.data(), static_cast<size_t>(raw32.size()));
+
+    const int fd = ::open(rawKeyPath.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        if (errno == EEXIST) {
+            OPENSSL_cleanse(hexBytes.data(), static_cast<size_t>(hexBytes.size()));
+            QString raced;
+            if (readOwnerOnlyHex64File(keyPath, raced, errorOut)) {
+                return raced;
+            }
+            return {};
+        }
+        OPENSSL_cleanse(hexBytes.data(), static_cast<size_t>(hexBytes.size()));
+        if (errorOut) {
+            *errorOut = QStringLiteral("Failed to create SQLCipher keyfile: ") + keyPath;
+        }
+        return {};
+    }
+
+    QByteArray payload = hexBytes + '\n';
+    const ssize_t written = ::write(fd, payload.constData(), static_cast<size_t>(payload.size()));
+    const int fsyncRc = ::fsync(fd);
+    ::close(fd);
+    OPENSSL_cleanse(payload.data(), static_cast<size_t>(payload.size()));
+    if (written != payload.size() || fsyncRc != 0) {
+        OPENSSL_cleanse(hexBytes.data(), static_cast<size_t>(hexBytes.size()));
+        (void)::unlink(rawKeyPath.constData());
+        if (errorOut) {
+            *errorOut = QStringLiteral("Short write creating SQLCipher keyfile: ") + keyPath;
+        }
+        return {};
+    }
+
+    const QString result = QString::fromLatin1(hexBytes);
+    OPENSSL_cleanse(hexBytes.data(), static_cast<size_t>(hexBytes.size()));
+    return result;
+}
+
 SqliteOpenResult SqliteStore::open(const SqliteStoreOpenOptions &options) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     close();
@@ -791,6 +1069,12 @@ SqliteOpenResult SqliteStore::open(const SqliteStoreOpenOptions &options) {
         QString dirErr;
         if (!Core::FsUtil::ensurePrivateDir0700(fi.absolutePath(), &dirErr)) {
             return fail(SqliteOpenError::PermissionError, QStringLiteral("PermissionError"), dirErr);
+        }
+        if (!trimmedKey.isEmpty() && fi.exists() && hasPlaintextSqliteHeader(cleanPath)) {
+            QString migErr;
+            if (!migratePlaintextSqliteToSqlCipher(cleanPath, trimmedKey.toLower(), &migErr)) {
+                return fail(SqliteOpenError::MigrationFailed, QStringLiteral("MigrationFailed"), migErr);
+            }
         }
     }
 

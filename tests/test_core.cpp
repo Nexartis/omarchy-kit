@@ -16,12 +16,14 @@
 #include <atomic>
 #include <cerrno>
 #include <csignal>
+#include <cstring>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
@@ -1125,6 +1127,50 @@ private slots:
             delete th;
         }
         server.stop();
+    }
+
+    void testUnixJsonRpcAdoptedListenFdDoesNotUnlinkOnStop() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString sockPath = tmp.path() + QStringLiteral("/systemd-activated.sock");
+        const QByteArray pathBytes = QFile::encodeName(sockPath);
+
+        const int listenFd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        QVERIFY(listenFd >= 0);
+
+        sockaddr_un addr {};
+        addr.sun_family = AF_UNIX;
+        QVERIFY(static_cast<std::size_t>(pathBytes.size()) < sizeof(addr.sun_path));
+        std::memcpy(addr.sun_path, pathBytes.constData(), static_cast<std::size_t>(pathBytes.size()) + 1);
+        QCOMPARE(::bind(listenFd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)), 0);
+        QCOMPARE(::listen(listenFd, 16), 0);
+
+        UnixJsonRpcServer server;
+        server.setRequestHandler([](const QString &method, const QJsonValue &, const QJsonValue &id, const PeerProvenance &) {
+            return makeJsonRpcResult(id, QJsonObject{{QStringLiteral("method"), method}});
+        });
+        QString err;
+        QVERIFY2(server.listenSocketDescriptor(listenFd, &err), qPrintable(err));
+        QVERIFY(server.isListening());
+        QCOMPARE(server.socketPath(), sockPath);
+
+        QThread *clientThread = QThread::create([&]() {
+            QString callErr;
+            const QJsonObject rep = UnixJsonRpcClient::call(sockPath, QStringLiteral("ping.adopted"), QJsonObject{}, 2000, kDefaultMaxJsonRpcFrameBytes, &callErr);
+            QVERIFY2(callErr.isEmpty(), qPrintable(callErr));
+            QCOMPARE(rep.value(QStringLiteral("result")).toObject().value(QStringLiteral("method")).toString(), QStringLiteral("ping.adopted"));
+        });
+        clientThread->start();
+        while (!clientThread->isFinished()) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+        QVERIFY(clientThread->wait(2000));
+        delete clientThread;
+
+        server.stop();
+        QVERIFY(!server.isListening());
+        // Critical systemd socket-activation invariant: stopping the daemon MUST NOT unlink the activated socket path!
+        QVERIFY2(QFileInfo::exists(sockPath), "UnixJsonRpcServer::stop() unlinked systemd-activated socket path");
     }
 };
 

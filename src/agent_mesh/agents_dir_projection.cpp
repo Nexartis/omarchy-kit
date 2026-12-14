@@ -716,7 +716,7 @@ QJsonObject AgentsDirProjection::projectCombinedWellKnownCard(
         {QStringLiteral("schema"), QStringLiteral("a2a.agent-card/v1")},
         {QStringLiteral("name"), serviceName},
         {QStringLiteral("description"), QStringLiteral("Omarchy Local Mesh Agent Directory Projection")},
-        {QStringLiteral("version"), QStringLiteral("0.2.1")},
+        {QStringLiteral("version"), QStringLiteral("0.3.2")},
         {QStringLiteral("supportedInterfaces"), buildSupportedInterfaces(effectiveUrl)},
         {QStringLiteral("defaultInputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},
         {QStringLiteral("defaultOutputModes"), QJsonArray{QStringLiteral("text/plain"), QStringLiteral("application/json")}},

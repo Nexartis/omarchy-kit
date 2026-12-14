@@ -4,6 +4,15 @@ All notable changes to Nexartis OmarchyKit are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-14
+
+### Fixed & Security
+- **Systemd Socket-Activation Preservation (`UnixJsonRpcServer`):** Adopted `LISTEN_FDS` descriptors via `QSocketNotifier` + `::accept4(SOCK_NONBLOCK | SOCK_CLOEXEC)` instead of `QLocalServer::listen(qintptr)` so `UnixJsonRpcServer::stop()` never unlinks systemd-managed sockets via `QLocalServer::close()`, and made `MeshDaemon::start` fail closed on invalid `LISTEN_FDS`.
+- **Merkle Odd-Tail Truncation Equivocation (`VaultBundleCrypto::verifyChunkMerkleProof`):** Enforced `(idx % 2) == 0 && idx == levelWidth - 1 && sib != cur` across levels so trees cannot equivocate across `[2^(k-1)+1, 2^k]`.
+- **`InboundSchemaFilter` & `MeshDaemon` Access Control:** Preserved `vault_scope` in `vault_pointer` payloads and blocked sandboxed/browser peers (`-32001`) from `grants.list` and all `mesh.threads` actions.
+- **`PrivacyShieldLock::inspectLockDir` Stale Unlink Race:** Verified `fstat`/`lstat` identity and unlinked stale lock files while still holding `LOCK_EX` before unlocking/closing.
+- **Release Metadata Parity:** Aligned `CMakeLists.txt`, `packaging/PKGBUILD`, daemon/card version strings, and `CHANGELOG.md` at `0.3.2`.
+
 ## [0.3.1] - 2026-12-14
 
 ### Security

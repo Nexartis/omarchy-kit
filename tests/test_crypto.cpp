@@ -1324,6 +1324,20 @@ private slots:
             QVERIFY(!VaultBundleCrypto::verifyChunkMerkleProof(badBounds));
         }
 
+        // Odd-tail width equivocation guard: valid 4-chunk proof for index 2 MUST fail if mutated to totalChunks = 3
+        {
+            QVector<QByteArray> fourLeaves;
+            for (int i = 0; i < 4; ++i) {
+                fourLeaves.append(VaultBundleCrypto::computeChunkLeafHash32(i, QByteArray(128, static_cast<char>('A' + i))));
+            }
+            const auto proof4 = VaultBundleCrypto::buildChunkMerkleProof(fourLeaves, 2);
+            QVERIFY(proof4.has_value());
+            QVERIFY(VaultBundleCrypto::verifyChunkMerkleProof(*proof4));
+            VaultMerkleProof equivocated = *proof4;
+            equivocated.totalChunks = 3;
+            QVERIFY(!VaultBundleCrypto::verifyChunkMerkleProof(equivocated));
+        }
+
         VaultPointerV1 ptr;
         ptr.bundleId = QStringLiteral("vb_stream_512k_01");
         ptr.cubiDomain = QStringLiteral("vault.tony.op.voyager-api.link");
@@ -1351,9 +1365,8 @@ private slots:
         const QString assetSha = QStringLiteral("b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f");
         const QString manifestSha = QStringLiteral("edbc66ce8be4f0921c9a3f074b307d69c431c33fbdb3c85e7901536b84989ec4");
         const QString merkleSha = QStringLiteral("c594f67bf7b7bc67aba0d522ca6f350180dc4f2768fe9a59d86356b74a134ab1");
-        const QString dummyXWingWrap = QString::fromLatin1(QByteArray(kVaultWrappedDekBinaryBytes, '\x07').toBase64());
 
-        // 1. Deterministic epoch item DEK wrap/unwrap
+        // 1. Deterministic epoch item DEK wrap/unwrap + real deterministic X-Wing epoch DEK wrap
         const QByteArray epochDek32 = QByteArray::fromHex(
             "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
         );
@@ -1366,6 +1379,36 @@ private slots:
         const QString itemId = QStringLiteral("lpi_01JFXITEM0001");
 
         QString err;
+        const QByteArray ownerSeed32 = QByteArray::fromHex(
+            "4141414141414141414141414141414141414141414141414141414141414141"
+        );
+        const XWingKem::KeyPair ownerKp = XWingKem::deriveKeyPairFromSeed(ownerSeed32);
+        QVERIFY(ownerKp.isValid());
+        const QByteArray ownerEncapSeed64 = QByteArray::fromHex(
+            "4242424242424242424242424242424242424242424242424242424242424242"
+            "4343434343434343434343434343434343434343434343434343434343434343"
+        );
+        const QByteArray ownerWrapNonce12 = QByteArray::fromHex("11223344556677889900aabb");
+        const QString epochWrapBundleId = QStringLiteral("vb_ep_01JFXTESTPLAYLIST1");
+        const auto realXWingEpochWrap = VaultBundleCrypto::wrapDekForRecipientXWing(
+            epochDek32,
+            ownerKp.publicKey1216(),
+            epochWrapBundleId,
+            manifestSha,
+            ownerEncapSeed64,
+            ownerWrapNonce12,
+            &err
+        );
+        QVERIFY2(realXWingEpochWrap.has_value(), qPrintable(err));
+        const auto unwrappedEpochDek = VaultBundleCrypto::unwrapDekForRecipientXWing(
+            *realXWingEpochWrap,
+            ownerKp,
+            epochWrapBundleId,
+            manifestSha,
+            &err
+        );
+        QVERIFY2(unwrappedEpochDek.has_value(), qPrintable(err));
+        QCOMPARE(*unwrappedEpochDek, epochDek32);
         const auto wrappedItemDek = MediaCompanionCrypto::wrapItemDekWithEpochDek(
             epochDek32, itemDek32, playlistId, epoch, itemId, itemWrapNonce12, &err);
         QVERIFY2(wrappedItemDek.has_value(), qPrintable(err));
@@ -1429,7 +1472,7 @@ private slots:
             QStringLiteral("owner"),
             QStringLiteral("ozzy.local"),
             QStringLiteral("spk_owner_01"),
-            dummyXWingWrap,
+            *realXWingEpochWrap,
         });
         LinkedPlaylistItemV1 lpItem;
         lpItem.itemId = itemId;
@@ -1511,6 +1554,54 @@ private slots:
         marker.targetStudioApp = QStringLiteral("open-creator-studio");
         marker.cubicleThreadId = QStringLiteral("thr_01JFX");
         QVERIFY2(ScreeningMarkerV1::fromJson(marker.toJson(), &err).has_value(), qPrintable(err));
+
+        // 2b. Extended parity & RAM-streaming LinkedPlaylistVaultRefV1 fields
+        {
+            LinkedPlaylistVaultRefV1 streamRef = *lpItem.vaultRef;
+            streamRef.plaintextTotalBytes = 524288;
+            streamRef.payloadOffsetBytes = 1024;
+            streamRef.payloadLengthBytes = 495768;
+            streamRef.mimeType = QStringLiteral("video/mp4");
+            const auto parsedStreamRef = LinkedPlaylistVaultRefV1::fromJson(streamRef.toJson(), &err);
+            QVERIFY2(parsedStreamRef.has_value(), qPrintable(err));
+            QCOMPARE(*parsedStreamRef->plaintextTotalBytes, qint64(524288));
+            QCOMPARE(*parsedStreamRef->payloadOffsetBytes, qint64(1024));
+            QCOMPARE(*parsedStreamRef->payloadLengthBytes, qint64(495768));
+            QCOMPARE(parsedStreamRef->mimeType, QStringLiteral("video/mp4"));
+
+            QJsonObject overflowRef = streamRef.toJson();
+            overflowRef.insert(QStringLiteral("payload_length_bytes"), 524288);
+            QVERIFY(!LinkedPlaylistVaultRefV1::fromJson(overflowRef).has_value());
+
+            QJsonObject pubLpObj = lp.toJson();
+            QJsonArray pubItems = pubLpObj.value(QStringLiteral("items")).toArray();
+            QJsonObject item0 = pubItems.first().toObject();
+            item0.insert(QStringLiteral("workflow_status"), QStringLiteral("published"));
+            pubItems[0] = item0;
+            pubLpObj.insert(QStringLiteral("items"), pubItems);
+            QVERIFY2(LinkedPlaylistV1::fromJson(pubLpObj, &err).has_value(), qPrintable(err));
+
+            QJsonObject rocksSc = sidecar.toJson();
+            QJsonObject lin = rocksSc.value(QStringLiteral("lineage")).toObject();
+            lin.insert(QStringLiteral("studio_app"), QStringLiteral("omarchy-rocks"));
+            rocksSc.insert(QStringLiteral("lineage"), lin);
+            QVERIFY2(MediaSidecarV1::fromJson(rocksSc, &err).has_value(), qPrintable(err));
+
+            QJsonObject sync16 = syncSettings.toJson();
+            QJsonObject rules16 = sync16.value(QStringLiteral("expanded_rules")).toObject();
+            rules16.insert(QStringLiteral("max_parallel_chunks"), 16);
+            sync16.insert(QStringLiteral("expanded_rules"), rules16);
+            QVERIFY2(PlaylistSyncSettingsV1::fromJson(sync16, &err).has_value(), qPrintable(err));
+
+            QJsonObject v6Ping = ping.toJson();
+            v6Ping.insert(QStringLiteral("grant_url"), QStringLiteral("http://[::1]:8787/api/v1/vault/dom/bundles/vb_1/download-grant"));
+            QVERIFY2(LinkedPlaylistPingV1::fromJson(v6Ping, &err, /*allowLoopbackHttp=*/true).has_value(), qPrintable(err));
+            QVERIFY(!LinkedPlaylistPingV1::fromJson(v6Ping, nullptr, /*allowLoopbackHttp=*/false).has_value());
+
+            QJsonObject ctrlNote = marker.toJson();
+            ctrlNote.insert(QStringLiteral("note"), QStringLiteral("Bad\x07 bell"));
+            QVERIFY(!ScreeningMarkerV1::fromJson(ctrlNote).has_value());
+        }
 
         // 3. Adversarial invalid payloads
         QJsonObject unknownKeyObj = marker.toJson();

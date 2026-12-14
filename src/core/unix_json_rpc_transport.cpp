@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <fcntl.h>
 #include <limits>
 #include <mutex>
 #include <poll.h>
@@ -455,22 +456,51 @@ bool UnixJsonRpcServer::listenSocketDescriptor(qintptr socketDescriptor, QString
         setErr(errorOut, QStringLiteral("invalid socket descriptor"));
         return false;
     }
-    if (!server_) {
-        server_ = new QLocalServer(this);
-        connect(server_, &QLocalServer::newConnection, this, &UnixJsonRpcServer::onNewConnection);
-    }
-    if (!server_->listen(socketDescriptor)) {
-        setErr(errorOut, server_->errorString());
+
+    const int fd = static_cast<int>(socketDescriptor);
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        setErr(errorOut, QStringLiteral("failed to set O_NONBLOCK on adopted listening descriptor"));
         return false;
     }
-    socketPath_ = server_->fullServerName();
+    const int fdFlags = ::fcntl(fd, F_GETFD, 0);
+    if (fdFlags >= 0) {
+        (void)::fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC);
+    }
+
+    sockaddr_un un {};
+    socklen_t unLen = sizeof(un);
+    if (::getsockname(fd, reinterpret_cast<sockaddr *>(&un), &unLen) == 0 && un.sun_family == AF_UNIX) {
+        const qsizetype pathOffset = static_cast<qsizetype>(offsetof(sockaddr_un, sun_path));
+        if (static_cast<qsizetype>(unLen) > pathOffset && un.sun_path[0] != '\0') {
+            const qsizetype rawLen = static_cast<qsizetype>(unLen) - pathOffset;
+            const qsizetype nulIdx = QByteArray::fromRawData(un.sun_path, rawLen).indexOf('\0');
+            const qsizetype len = (nulIdx >= 0) ? nulIdx : rawLen;
+            socketPath_ = QFile::decodeName(QByteArray(un.sun_path, len));
+        }
+    }
+
+    // Do NOT adopt systemd LISTEN_FDS through QLocalServer::listen(qintptr):
+    // Qt 6's QLocalServerPrivate::closeServer() calls QFile::remove(fullServerName),
+    // which would unlink the systemd-managed socket path on service stop/restart.
+    adoptedListenFd_ = fd;
     ownsSocketFile_ = false;
+    adoptedNotifier_ = std::make_unique<QSocketNotifier>(adoptedListenFd_, QSocketNotifier::Read, this);
+    connect(adoptedNotifier_.get(), &QSocketNotifier::activated, this, &UnixJsonRpcServer::onAdoptedAcceptReady);
     startIdleTimerIfNeeded();
     return true;
 }
 
 void UnixJsonRpcServer::stop() {
     stopIdleTimer();
+    if (adoptedNotifier_) {
+        adoptedNotifier_->setEnabled(false);
+        adoptedNotifier_.reset();
+    }
+    if (adoptedListenFd_ >= 0) {
+        ::close(adoptedListenFd_);
+        adoptedListenFd_ = -1;
+    }
     const QList<std::shared_ptr<ClientState>> states = clients_.values();
     clients_.clear();
     connectionsById_.clear();
@@ -506,7 +536,7 @@ void UnixJsonRpcServer::stop() {
 }
 
 bool UnixJsonRpcServer::isListening() const {
-    return server_ != nullptr && server_->isListening();
+    return (server_ != nullptr && server_->isListening()) || adoptedListenFd_ >= 0;
 }
 
 bool UnixJsonRpcServer::sendNotification(
@@ -598,51 +628,80 @@ void UnixJsonRpcServer::onNewConnection() {
         if (!sock) {
             continue;
         }
-        if (clients_.size() >= options_.maxClients) {
-            sock->abort();
-            sock->deleteLater();
-            continue;
-        }
-
-        const qintptr fd = sock->socketDescriptor();
-        const PeerProvenance prov = PeerProvenance::inspectUnixPeer(static_cast<int>(fd), extraTrustedUiBinaries_);
-        if (!prov.verified) {
-            sock->abort();
-            sock->deleteLater();
-            continue;
-        }
-
-        const int currentPidCount = pidConnectionCounts_.value(prov.pid, 0);
-        if (currentPidCount >= options_.maxConnectionsPerPid) {
-            sock->abort();
-            sock->deleteLater();
-            continue;
-        }
-
-        auto state = std::make_shared<ClientState>();
-        state->connectionId = ++nextConnectionId_;
-        state->socket = sock;
-        state->provenance = prov;
-        state->connCancelId = QStringLiteral("conn:%1").arg(state->connectionId);
-        state->lastActivityMs = QDateTime::currentMSecsSinceEpoch();
-        state->pidCounted = true;
-        pidConnectionCounts_.insert(prov.pid, currentPidCount + 1);
-
-        if (cancellationRegistry_) {
-            (void)cancellationRegistry_->registerToken(state->connCancelId);
-        }
-
-        clients_.insert(sock, state);
-        connectionsById_.insert(state->connectionId, state);
-
-        connect(sock, &QLocalSocket::readyRead, this, [this, sock]() {
-            handleReadyRead(sock);
-        });
-        connect(sock, &QLocalSocket::disconnected, this, [this, sock]() {
-            handleDisconnected(sock);
-        });
-        emit clientConnected(prov);
+        attachClientSocket(sock);
     }
+}
+
+void UnixJsonRpcServer::onAdoptedAcceptReady() {
+    if (adoptedListenFd_ < 0) {
+        return;
+    }
+    for (;;) {
+        const int clientFd = ::accept4(adoptedListenFd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (clientFd < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        auto *sock = new QLocalSocket(this);
+        if (!sock->setSocketDescriptor(clientFd, QLocalSocket::ConnectedState, QIODevice::ReadWrite)) {
+            sock->deleteLater();
+            ::close(clientFd);
+            continue;
+        }
+        attachClientSocket(sock);
+    }
+}
+
+void UnixJsonRpcServer::attachClientSocket(QLocalSocket *sock) {
+    if (!sock) {
+        return;
+    }
+    if (clients_.size() >= options_.maxClients) {
+        sock->abort();
+        sock->deleteLater();
+        return;
+    }
+
+    const qintptr fd = sock->socketDescriptor();
+    const PeerProvenance prov = PeerProvenance::inspectUnixPeer(static_cast<int>(fd), extraTrustedUiBinaries_);
+    if (!prov.verified) {
+        sock->abort();
+        sock->deleteLater();
+        return;
+    }
+
+    const int currentPidCount = pidConnectionCounts_.value(prov.pid, 0);
+    if (currentPidCount >= options_.maxConnectionsPerPid) {
+        sock->abort();
+        sock->deleteLater();
+        return;
+    }
+
+    auto state = std::make_shared<ClientState>();
+    state->connectionId = ++nextConnectionId_;
+    state->socket = sock;
+    state->provenance = prov;
+    state->connCancelId = QStringLiteral("conn:%1").arg(state->connectionId);
+    state->lastActivityMs = QDateTime::currentMSecsSinceEpoch();
+    state->pidCounted = true;
+    pidConnectionCounts_.insert(prov.pid, currentPidCount + 1);
+
+    if (cancellationRegistry_) {
+        (void)cancellationRegistry_->registerToken(state->connCancelId);
+    }
+
+    clients_.insert(sock, state);
+    connectionsById_.insert(state->connectionId, state);
+
+    connect(sock, &QLocalSocket::readyRead, this, [this, sock]() {
+        handleReadyRead(sock);
+    });
+    connect(sock, &QLocalSocket::disconnected, this, [this, sock]() {
+        handleDisconnected(sock);
+    });
+    emit clientConnected(prov);
 }
 
 void UnixJsonRpcServer::handleReadyRead(QLocalSocket *socket) {

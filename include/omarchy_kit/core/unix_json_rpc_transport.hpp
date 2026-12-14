@@ -12,6 +12,7 @@
 #include <QLocalSocket>
 #include <QObject>
 #include <QPointer>
+#include <QSocketNotifier>
 #include <QString>
 #include <QTimer>
 
@@ -141,6 +142,8 @@ private:
     struct ServerLifecycle;
 
     void onNewConnection();
+    void onAdoptedAcceptReady();
+    void attachClientSocket(QLocalSocket *sock);
     void handleReadyRead(QLocalSocket *socket);
     void drainClientFrames(const std::shared_ptr<ClientState> &state);
     void dispatchFrame(const std::shared_ptr<ClientState> &state, const QByteArray &line);
@@ -170,6 +173,8 @@ private:
     AsyncRequestHandler asyncHandler_;
     QStringList extraTrustedUiBinaries_;
     QLocalServer *server_ = nullptr;
+    int adoptedListenFd_ = -1;
+    std::unique_ptr<QSocketNotifier> adoptedNotifier_;
     QTimer *idleTimer_ = nullptr;
     QString socketPath_;
     bool ownsSocketFile_ = false;
