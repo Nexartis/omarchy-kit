@@ -696,8 +696,13 @@ std::optional<LinkedPlaylistVaultRefV1> LinkedPlaylistVaultRefV1::fromJson(
         || !readStrictNonEmptyString(obj, QStringLiteral("epoch_wrapped_item_dek_b64"), 4096, out.epochWrappedItemDekB64, QStringLiteral("$.items[].vault_ref"), errorOut)) {
         return std::nullopt;
     }
-    if (!isCanonicalBase64InRange(out.epochWrappedItemDekB64, 48, 2048)) {
-        return failNull<LinkedPlaylistVaultRefV1>(errorOut, QStringLiteral("epoch_wrapped_item_dek_b64 decoded length out of [48, 2048]"));
+    if (!isCanonicalBase64InRange(
+            out.epochWrappedItemDekB64,
+            kEpochWrappedItemDekBinaryBytes,
+            kEpochWrappedItemDekBinaryBytes)) {
+        return failNull<LinkedPlaylistVaultRefV1>(
+            errorOut,
+            QStringLiteral("epoch_wrapped_item_dek_b64 decoded length must be exact 60 bytes"));
     }
     return out;
 }
@@ -1576,6 +1581,58 @@ std::optional<QByteArray> MediaCompanionCrypto::unwrapItemDekWithEpochDek(
         return failNull<QByteArray>(errorOut, errorOut && !errorOut->isEmpty() ? *errorOut : QStringLiteral("epoch item DEK unwrap failed"));
     }
     return dec;
+}
+
+bool MediaCompanionCrypto::validateManifestTransition(
+    const LinkedPlaylistV1 &prev,
+    const LinkedPlaylistV1 &next,
+    QString *errorOut
+) {
+    if (prev.playlistId != next.playlistId) {
+        if (errorOut) *errorOut = QStringLiteral("playlist_id mismatch across transition");
+        return false;
+    }
+    if (next.epoch < prev.epoch) {
+        if (errorOut) *errorOut = QStringLiteral("epoch rollback rejected");
+        return false;
+    }
+    if (next.epoch == prev.epoch && next.revision <= prev.revision) {
+        if (errorOut) *errorOut = QStringLiteral("non-monotonic revision rejected");
+        return false;
+    }
+    const QString prevHash = prev.sha256Hex(errorOut);
+    if (prevHash.isEmpty() || !next.parentRevisionSha256.has_value() || *next.parentRevisionSha256 != prevHash) {
+        if (errorOut) *errorOut = QStringLiteral("parent_revision_sha256 must match prior manifest sha256");
+        return false;
+    }
+    QString authorRole;
+    for (const auto &m : prev.members) {
+        if (m.kid == next.authorKid) {
+            authorRole = m.role;
+            break;
+        }
+    }
+    if (authorRole != QLatin1String("owner") && authorRole != QLatin1String("editor")) {
+        if (errorOut) *errorOut = QStringLiteral("author_kid is not an authorized owner or editor in prior epoch");
+        return false;
+    }
+    const bool epochChanged = next.epoch > prev.epoch;
+    bool membersChanged = prev.members.size() != next.members.size();
+    if (!membersChanged) {
+        for (int i = 0; i < prev.members.size(); ++i) {
+            if (prev.members.at(i).kid != next.members.at(i).kid
+                || prev.members.at(i).role != next.members.at(i).role
+                || prev.members.at(i).wrappedEpochDekB64 != next.members.at(i).wrappedEpochDekB64) {
+                membersChanged = true;
+                break;
+            }
+        }
+    }
+    if ((epochChanged || membersChanged) && authorRole != QLatin1String("owner")) {
+        if (errorOut) *errorOut = QStringLiteral("only an owner may advance epoch or modify members");
+        return false;
+    }
+    return true;
 }
 
 } // namespace OmarchyKit::Crypto

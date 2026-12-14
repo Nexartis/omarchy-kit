@@ -336,6 +336,17 @@ public:
         const QString &itemId,
         QString *errorOut = nullptr
     );
+
+    // Enforces honest monotonic playlist epoch/revision transitions:
+    // - Same playlistId, strictly advancing (epoch, revision)
+    // - parentRevisionSha256 binds to prev.sha256Hex()
+    // - authorKid must be an active member in prev.members (viewer forbidden;
+    //   only owner may mutate members or advance epoch)
+    static bool validateManifestTransition(
+        const LinkedPlaylistV1 &prev,
+        const LinkedPlaylistV1 &next,
+        QString *errorOut = nullptr
+    );
 };
 
 } // namespace OmarchyKit::Crypto
