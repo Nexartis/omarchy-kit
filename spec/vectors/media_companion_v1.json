@@ -1,0 +1,314 @@
+{
+    "adversarial": {
+        "invalid_range_end_ms": {
+            "asset_sha256": "b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f",
+            "author_kid": "dev_owner_01",
+            "category": "pacing",
+            "created_at": "2026-12-14T05:07:00Z",
+            "cubicle_thread_id": "thr_01JFX",
+            "linked_playlist_id": "lp_01JFXTESTPLAYLIST1",
+            "marker_id": "sm_01JFXMARKER001",
+            "note": "Trim 1.5s dead air before bass drop",
+            "range_end_ms": 42300,
+            "schema": "omarchy.screening-marker/v1",
+            "take_group_id": "tg_01JFX9K2ABCDEF",
+            "target_studio_app": "open-creator-studio",
+            "timecode_ms": 42300,
+            "v": 1,
+            "verdict": "needs_fix"
+        },
+        "presigned_grant_url": {
+            "author_kid": "dev_owner_01",
+            "epoch": 3,
+            "grant_url": "https://r2.cloudflarestorage.com/bucket/blob?X-Amz-Signature=deadbeef",
+            "manifest_bundle_id": "vb_01JFXMANIFEST01",
+            "manifest_sha256": "edbc66ce8be4f0921c9a3f074b307d69c431c33fbdb3c85e7901536b84989ec4",
+            "playlist_id": "lp_01JFXTESTPLAYLIST1",
+            "revision": 1,
+            "schema": "omarchy.linked-playlist-ping/v1",
+            "updated_at": "2026-12-14T05:05:00Z",
+            "v": 1
+        },
+        "tombstoned_live_item": {
+            "author_kid": "dev_owner_01",
+            "cubi_domain": "tony.cubicube.com",
+            "domain_id": "dom_tony_creator_01",
+            "epoch": 3,
+            "items": [
+                {
+                    "added_at": "2026-12-14T05:04:00Z",
+                    "added_by_kid": "dev_owner_01",
+                    "duration_ms": 6040,
+                    "external_url": null,
+                    "item_id": "lpi_01JFXITEM0001",
+                    "kind": "vault_blob",
+                    "ocme_did": null,
+                    "order_key": "a0",
+                    "sha256": "b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f",
+                    "take_group_id": "tg_01JFX9K2ABCDEF",
+                    "take_number": 4,
+                    "title": "Midnight Loft Intro (Take 4)",
+                    "vault_ref": {
+                        "bundle_id": "vb_01JXYZTEST0001",
+                        "chunk_size_bytes": 4194304,
+                        "ciphertext_merkle_sha256": "c594f67bf7b7bc67aba0d522ca6f350180dc4f2768fe9a59d86356b74a134ab1",
+                        "epoch_wrapped_item_dek_b64": "ESIzRFVmd4iZqrvMIW1AzTVFk6VHQytdOHgpwDdZNIDtAoecM0G0acLD+itpHO0WgLZF47fJ4AOgBjOC",
+                        "grant_url": "https://cubicube.com/api/v1/vault/dom_tony_creator_01/bundles/vb_01JXYZTEST0001/download-grant",
+                        "manifest_sha256": "edbc66ce8be4f0921c9a3f074b307d69c431c33fbdb3c85e7901536b84989ec4",
+                        "total_chunks": 1,
+                        "total_ciphertext_bytes": 498704
+                    },
+                    "workflow_status": "screening"
+                }
+            ],
+            "members": [
+                {
+                    "kid": "dev_owner_01",
+                    "label": "ozzy.local",
+                    "role": "owner",
+                    "wrapped_epoch_dek_b64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw==",
+                    "xwing_spk_kid": "spk_owner_01"
+                }
+            ],
+            "parent_revision_sha256": null,
+            "playlist_id": "lp_01JFXTESTPLAYLIST1",
+            "revision": 1,
+            "schema": "omarchy.linked-playlist/v1",
+            "sync_mode": "collaborative_append",
+            "title": "Channel 10 Launch Dailies",
+            "tombstones": [
+                {
+                    "deleted_at": "2026-12-14T05:06:00Z",
+                    "deleted_by_kid": "dev_owner_01",
+                    "item_id": "lpi_01JFXITEM0001"
+                }
+            ],
+            "updated_at": "2026-12-14T05:05:00Z",
+            "v": 1
+        },
+        "unknown_key": {
+            "asset_sha256": "b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f",
+            "author_kid": "dev_owner_01",
+            "category": "pacing",
+            "created_at": "2026-12-14T05:07:00Z",
+            "cubicle_thread_id": "thr_01JFX",
+            "extra_field": 1,
+            "linked_playlist_id": "lp_01JFXTESTPLAYLIST1",
+            "marker_id": "sm_01JFXMARKER001",
+            "note": "Trim 1.5s dead air before bass drop",
+            "range_end_ms": 43800,
+            "schema": "omarchy.screening-marker/v1",
+            "take_group_id": "tg_01JFX9K2ABCDEF",
+            "target_studio_app": "open-creator-studio",
+            "timecode_ms": 42300,
+            "v": 1,
+            "verdict": "needs_fix"
+        }
+    },
+    "epoch_item_dek_wrap": {
+        "aad_json": "{\"epoch\":3,\"item_id\":\"lpi_01JFXITEM0001\",\"playlist_id\":\"lp_01JFXTESTPLAYLIST1\",\"v\":1}",
+        "epoch": 3,
+        "epoch_dek32_hex": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+        "item_dek32_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "item_id": "lpi_01JFXITEM0001",
+        "nonce12_hex": "112233445566778899aabbcc",
+        "playlist_id": "lp_01JFXTESTPLAYLIST1",
+        "wrapped_b64": "ESIzRFVmd4iZqrvMIW1AzTVFk6VHQytdOHgpwDdZNIDtAoecM0G0acLD+itpHO0WgLZF47fJ4AOgBjOC"
+    },
+    "linked_playlist": {
+        "author_kid": "dev_owner_01",
+        "cubi_domain": "tony.cubicube.com",
+        "domain_id": "dom_tony_creator_01",
+        "epoch": 3,
+        "items": [
+            {
+                "added_at": "2026-12-14T05:04:00Z",
+                "added_by_kid": "dev_owner_01",
+                "duration_ms": 6040,
+                "external_url": null,
+                "item_id": "lpi_01JFXITEM0001",
+                "kind": "vault_blob",
+                "ocme_did": null,
+                "order_key": "a0",
+                "sha256": "b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f",
+                "take_group_id": "tg_01JFX9K2ABCDEF",
+                "take_number": 4,
+                "title": "Midnight Loft Intro (Take 4)",
+                "vault_ref": {
+                    "bundle_id": "vb_01JXYZTEST0001",
+                    "chunk_size_bytes": 4194304,
+                    "ciphertext_merkle_sha256": "c594f67bf7b7bc67aba0d522ca6f350180dc4f2768fe9a59d86356b74a134ab1",
+                    "epoch_wrapped_item_dek_b64": "ESIzRFVmd4iZqrvMIW1AzTVFk6VHQytdOHgpwDdZNIDtAoecM0G0acLD+itpHO0WgLZF47fJ4AOgBjOC",
+                    "grant_url": "https://cubicube.com/api/v1/vault/dom_tony_creator_01/bundles/vb_01JXYZTEST0001/download-grant",
+                    "manifest_sha256": "edbc66ce8be4f0921c9a3f074b307d69c431c33fbdb3c85e7901536b84989ec4",
+                    "total_chunks": 1,
+                    "total_ciphertext_bytes": 498704
+                },
+                "workflow_status": "screening"
+            }
+        ],
+        "members": [
+            {
+                "kid": "dev_owner_01",
+                "label": "ozzy.local",
+                "role": "owner",
+                "wrapped_epoch_dek_b64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw==",
+                "xwing_spk_kid": "spk_owner_01"
+            }
+        ],
+        "parent_revision_sha256": null,
+        "playlist_id": "lp_01JFXTESTPLAYLIST1",
+        "revision": 1,
+        "schema": "omarchy.linked-playlist/v1",
+        "sync_mode": "collaborative_append",
+        "title": "Channel 10 Launch Dailies",
+        "tombstones": [
+        ],
+        "updated_at": "2026-12-14T05:05:00Z",
+        "v": 1
+    },
+    "linked_playlist_jcs": "{\"author_kid\":\"dev_owner_01\",\"cubi_domain\":\"tony.cubicube.com\",\"domain_id\":\"dom_tony_creator_01\",\"epoch\":3,\"items\":[{\"added_at\":\"2026-12-14T05:04:00Z\",\"added_by_kid\":\"dev_owner_01\",\"duration_ms\":6040,\"external_url\":null,\"item_id\":\"lpi_01JFXITEM0001\",\"kind\":\"vault_blob\",\"ocme_did\":null,\"order_key\":\"a0\",\"sha256\":\"b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f\",\"take_group_id\":\"tg_01JFX9K2ABCDEF\",\"take_number\":4,\"title\":\"Midnight Loft Intro (Take 4)\",\"vault_ref\":{\"bundle_id\":\"vb_01JXYZTEST0001\",\"chunk_size_bytes\":4194304,\"ciphertext_merkle_sha256\":\"c594f67bf7b7bc67aba0d522ca6f350180dc4f2768fe9a59d86356b74a134ab1\",\"epoch_wrapped_item_dek_b64\":\"ESIzRFVmd4iZqrvMIW1AzTVFk6VHQytdOHgpwDdZNIDtAoecM0G0acLD+itpHO0WgLZF47fJ4AOgBjOC\",\"grant_url\":\"https://cubicube.com/api/v1/vault/dom_tony_creator_01/bundles/vb_01JXYZTEST0001/download-grant\",\"manifest_sha256\":\"edbc66ce8be4f0921c9a3f074b307d69c431c33fbdb3c85e7901536b84989ec4\",\"total_chunks\":1,\"total_ciphertext_bytes\":498704},\"workflow_status\":\"screening\"}],\"members\":[{\"kid\":\"dev_owner_01\",\"label\":\"ozzy.local\",\"role\":\"owner\",\"wrapped_epoch_dek_b64\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw==\",\"xwing_spk_kid\":\"spk_owner_01\"}],\"parent_revision_sha256\":null,\"playlist_id\":\"lp_01JFXTESTPLAYLIST1\",\"revision\":1,\"schema\":\"omarchy.linked-playlist/v1\",\"sync_mode\":\"collaborative_append\",\"title\":\"Channel 10 Launch Dailies\",\"tombstones\":[],\"updated_at\":\"2026-12-14T05:05:00Z\",\"v\":1}",
+    "linked_playlist_ping": {
+        "author_kid": "dev_owner_01",
+        "epoch": 3,
+        "grant_url": "https://cubicube.com/api/v1/vault/dom_tony_creator_01/bundles/vb_01JFXMANIFEST01/download-grant",
+        "manifest_bundle_id": "vb_01JFXMANIFEST01",
+        "manifest_sha256": "edbc66ce8be4f0921c9a3f074b307d69c431c33fbdb3c85e7901536b84989ec4",
+        "playlist_id": "lp_01JFXTESTPLAYLIST1",
+        "revision": 1,
+        "schema": "omarchy.linked-playlist-ping/v1",
+        "updated_at": "2026-12-14T05:05:00Z",
+        "v": 1
+    },
+    "linked_playlist_ping_jcs": "{\"author_kid\":\"dev_owner_01\",\"epoch\":3,\"grant_url\":\"https://cubicube.com/api/v1/vault/dom_tony_creator_01/bundles/vb_01JFXMANIFEST01/download-grant\",\"manifest_bundle_id\":\"vb_01JFXMANIFEST01\",\"manifest_sha256\":\"edbc66ce8be4f0921c9a3f074b307d69c431c33fbdb3c85e7901536b84989ec4\",\"playlist_id\":\"lp_01JFXTESTPLAYLIST1\",\"revision\":1,\"schema\":\"omarchy.linked-playlist-ping/v1\",\"updated_at\":\"2026-12-14T05:05:00Z\",\"v\":1}",
+    "linked_playlist_ping_sha256": "c0f018330f535bf5a19f4a19e559dfef87e42ffb38682d165f956ea5c221e81b",
+    "linked_playlist_sha256": "634d634af777fdcf5c7034ffbfcae0b45663a2296e8870162c980a0ca10c7b81",
+    "media_sidecar": {
+        "asset": {
+            "created_at": "2026-12-14T05:00:00Z",
+            "duration_ms": 6040,
+            "mime_type": "video/mp4",
+            "sha256": "b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f",
+            "size_bytes": 495768,
+            "title": "Midnight Loft Intro"
+        },
+        "lineage": {
+            "cubicle_thread_id": "thr_01JFX",
+            "parent_sha256": null,
+            "project_slug": "dj-squircle-sets",
+            "source_session_id": "sess_01JFX",
+            "studio_app": "open-creator-studio",
+            "studio_version": "0.9.4",
+            "take_group_id": "tg_01JFX9K2ABCDEF",
+            "take_number": 4
+        },
+        "provenance": {
+            "c2pa_manifest_sha256": "edbc66ce8be4f0921c9a3f074b307d69c431c33fbdb3c85e7901536b84989ec4",
+            "c2pa_present": true,
+            "ocme_content_did": null,
+            "ocme_media_did": null,
+            "ocme_split_sheet_did": null,
+            "ocme_status": "not_uploaded",
+            "share_with_showrunners_default": false
+        },
+        "schema": "omarchy.media-sidecar/v1",
+        "technical": {
+            "audio_codec": "aac",
+            "bpm": 124,
+            "fps_den": 1001,
+            "fps_num": 30000,
+            "height": 1080,
+            "integrated_lufs": -14.1,
+            "musical_key": "Am",
+            "true_peak_dbtp": -1.2,
+            "video_codec": "h264",
+            "width": 1920
+        },
+        "v": 1,
+        "workflow": {
+            "crate_hints": [
+                "ch10-intake"
+            ],
+            "tags": [
+                "loft-party",
+                "intro"
+            ],
+            "triage_state": "needs_review"
+        }
+    },
+    "media_sidecar_jcs": "{\"asset\":{\"created_at\":\"2026-12-14T05:00:00Z\",\"duration_ms\":6040,\"mime_type\":\"video/mp4\",\"sha256\":\"b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f\",\"size_bytes\":495768,\"title\":\"Midnight Loft Intro\"},\"lineage\":{\"cubicle_thread_id\":\"thr_01JFX\",\"parent_sha256\":null,\"project_slug\":\"dj-squircle-sets\",\"source_session_id\":\"sess_01JFX\",\"studio_app\":\"open-creator-studio\",\"studio_version\":\"0.9.4\",\"take_group_id\":\"tg_01JFX9K2ABCDEF\",\"take_number\":4},\"provenance\":{\"c2pa_manifest_sha256\":\"edbc66ce8be4f0921c9a3f074b307d69c431c33fbdb3c85e7901536b84989ec4\",\"c2pa_present\":true,\"ocme_content_did\":null,\"ocme_media_did\":null,\"ocme_split_sheet_did\":null,\"ocme_status\":\"not_uploaded\",\"share_with_showrunners_default\":false},\"schema\":\"omarchy.media-sidecar/v1\",\"technical\":{\"audio_codec\":\"aac\",\"bpm\":124,\"fps_den\":1001,\"fps_num\":30000,\"height\":1080,\"integrated_lufs\":-14.1,\"musical_key\":\"Am\",\"true_peak_dbtp\":-1.2,\"video_codec\":\"h264\",\"width\":1920},\"v\":1,\"workflow\":{\"crate_hints\":[\"ch10-intake\"],\"tags\":[\"loft-party\",\"intro\"],\"triage_state\":\"needs_review\"}}",
+    "media_sidecar_sha256": "90e7f7a5e8d745324e9e762c2d48a61f86b71eef3a9d44ca25d931bcd07b843e",
+    "playlist_sync_settings": {
+        "expanded_rules": {
+            "auto_sync_filters": {
+                "latest_take_only": true,
+                "max_item_size_mb": null,
+                "workflow_statuses": [
+                ]
+            },
+            "bandwidth_profile": "unlimited",
+            "cache_budget_bytes": null,
+            "custom_max_mbps": null,
+            "eviction_policy": "lru_unpinned",
+            "max_parallel_chunks": 4,
+            "metered_network": "manual_only",
+            "retention_ttl_days": null
+        },
+        "mode": "metadata_only",
+        "playlist_id": "lp_01JFXTESTPLAYLIST1",
+        "schema": "omarchy.playlist-sync-settings/v1",
+        "v": 1
+    },
+    "playlist_sync_settings_jcs": "{\"expanded_rules\":{\"auto_sync_filters\":{\"latest_take_only\":true,\"max_item_size_mb\":null,\"workflow_statuses\":[]},\"bandwidth_profile\":\"unlimited\",\"cache_budget_bytes\":null,\"custom_max_mbps\":null,\"eviction_policy\":\"lru_unpinned\",\"max_parallel_chunks\":4,\"metered_network\":\"manual_only\",\"retention_ttl_days\":null},\"mode\":\"metadata_only\",\"playlist_id\":\"lp_01JFXTESTPLAYLIST1\",\"schema\":\"omarchy.playlist-sync-settings/v1\",\"v\":1}",
+    "playlist_sync_settings_sha256": "4a3e186daaaaea4ef9340ffaa0e581bfec67e204e284bf867af50486dcec2ab0",
+    "schema": "omarchy.media-companion-vectors/v1",
+    "screening_marker": {
+        "asset_sha256": "b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f",
+        "author_kid": "dev_owner_01",
+        "category": "pacing",
+        "created_at": "2026-12-14T05:07:00Z",
+        "cubicle_thread_id": "thr_01JFX",
+        "linked_playlist_id": "lp_01JFXTESTPLAYLIST1",
+        "marker_id": "sm_01JFXMARKER001",
+        "note": "Trim 1.5s dead air before bass drop",
+        "range_end_ms": 43800,
+        "schema": "omarchy.screening-marker/v1",
+        "take_group_id": "tg_01JFX9K2ABCDEF",
+        "target_studio_app": "open-creator-studio",
+        "timecode_ms": 42300,
+        "v": 1,
+        "verdict": "needs_fix"
+    },
+    "screening_marker_jcs": "{\"asset_sha256\":\"b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f\",\"author_kid\":\"dev_owner_01\",\"category\":\"pacing\",\"created_at\":\"2026-12-14T05:07:00Z\",\"cubicle_thread_id\":\"thr_01JFX\",\"linked_playlist_id\":\"lp_01JFXTESTPLAYLIST1\",\"marker_id\":\"sm_01JFXMARKER001\",\"note\":\"Trim 1.5s dead air before bass drop\",\"range_end_ms\":43800,\"schema\":\"omarchy.screening-marker/v1\",\"take_group_id\":\"tg_01JFX9K2ABCDEF\",\"target_studio_app\":\"open-creator-studio\",\"timecode_ms\":42300,\"v\":1,\"verdict\":\"needs_fix\"}",
+    "screening_marker_sha256": "137298431ac260b8907a59b1491c40cab23b8d6f35147f29d8fb23943c264d8e",
+    "transfer_progress": {
+        "active_downloads": 1,
+        "aggregate_bytes_downloaded": 4194304,
+        "aggregate_bytes_total": 8388608,
+        "cloud_items": 1,
+        "eta_seconds": 1,
+        "items": [
+            {
+                "bundle_id": "vb_01JXYZTEST0001",
+                "bytes_downloaded": 4194304,
+                "bytes_total": 8388608,
+                "completed_chunks": 1,
+                "error_message": null,
+                "priority": "interactive",
+                "sha256": "b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f",
+                "state": "downloading",
+                "total_chunks": 2
+            }
+        ],
+        "local_items": 1,
+        "playlist_id": "lp_01JFXTESTPLAYLIST1",
+        "privacy_shield_paused": false,
+        "schema": "omarchy.transfer-progress/v1",
+        "speed_bytes_per_sec": 41943040,
+        "total_items": 2,
+        "updated_at": "2026-12-14T05:06:00Z",
+        "v": 1
+    },
+    "transfer_progress_jcs": "{\"active_downloads\":1,\"aggregate_bytes_downloaded\":4194304,\"aggregate_bytes_total\":8388608,\"cloud_items\":1,\"eta_seconds\":1,\"items\":[{\"bundle_id\":\"vb_01JXYZTEST0001\",\"bytes_downloaded\":4194304,\"bytes_total\":8388608,\"completed_chunks\":1,\"error_message\":null,\"priority\":\"interactive\",\"sha256\":\"b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f\",\"state\":\"downloading\",\"total_chunks\":2}],\"local_items\":1,\"playlist_id\":\"lp_01JFXTESTPLAYLIST1\",\"privacy_shield_paused\":false,\"schema\":\"omarchy.transfer-progress/v1\",\"speed_bytes_per_sec\":41943040,\"total_items\":2,\"updated_at\":\"2026-12-14T05:06:00Z\",\"v\":1}",
+    "transfer_progress_sha256": "ac7ddb2223d43957a2d7b8f66803eea03f9e334cf18c66bdc5a8bfebf513e014"
+}

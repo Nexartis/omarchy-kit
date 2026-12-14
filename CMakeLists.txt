@@ -179,6 +179,7 @@ if(OMARCHYKIT_BUILD_CRYPTO)
         include/omarchy_kit/crypto/delegation_chain_verifier.hpp
         include/omarchy_kit/crypto/device_identity.hpp
         include/omarchy_kit/crypto/jcs_canonicalizer.hpp
+        include/omarchy_kit/crypto/media_companion_wire.hpp
         include/omarchy_kit/crypto/peer_key_store.hpp
         include/omarchy_kit/crypto/pqc_primitives.hpp
         include/omarchy_kit/crypto/receipt_signer.hpp
@@ -188,6 +189,7 @@ if(OMARCHYKIT_BUILD_CRYPTO)
         src/crypto/delegation_chain_verifier.cpp
         src/crypto/device_identity.cpp
         src/crypto/jcs_canonicalizer.cpp
+        src/crypto/media_companion_wire.cpp
         src/crypto/peer_key_store.cpp
         src/crypto/pqc_primitives.cpp
         src/crypto/receipt_signer.cpp
