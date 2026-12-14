@@ -40,6 +40,7 @@ struct McpToolSpec {
     QJsonObject inputSchema;
     GateTier gateTier = GateTier::AutoAllow;
     bool readOnlyHint = false;
+    bool sensitiveReadHint = false;
     bool destructiveHint = false;
     bool openWorldHint = false;
 

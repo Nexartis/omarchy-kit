@@ -10,6 +10,7 @@
 #include "omarchy_kit/core/health_v2.hpp"
 #include "omarchy_kit/core/unix_json_rpc_transport.hpp"
 #include "omarchy_kit/crypto/device_identity.hpp"
+#include "omarchy_kit/crypto/peer_key_store.hpp"
 
 #include <QObject>
 #include <QString>
@@ -57,6 +58,7 @@ public:
     RuntimeGrantStore &grants() { return *grantStore_; }
     PeerAdmissionPolicyStore &admissionPolicies() { return *admissionStore_; }
     ActionGate &actionGate() { return *actionGate_; }
+    Crypto::PeerKeyStore &peerKeyStore() { return *peerKeyStore_; }
 
     Core::HealthV2Report healthReport() const;
     QJsonObject dispatchRpc(
@@ -71,6 +73,7 @@ private:
     QJsonObject handlePrivacyShieldEnable(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handlePrivacyShieldDisable(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleMeshSend(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleMeshReceiveEnvelope(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleMeshPoll(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleMeshAck(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleMeshThreads(const QJsonValue &id, const QJsonObject &params);
@@ -90,6 +93,7 @@ private:
     std::unique_ptr<RuntimeGrantStore> grantStore_;
     std::unique_ptr<PeerAdmissionPolicyStore> admissionStore_;
     std::unique_ptr<ActionGate> actionGate_;
+    std::unique_ptr<Crypto::PeerKeyStore> peerKeyStore_;
     std::unique_ptr<Core::UnixJsonRpcServer> rpcServer_;
     std::map<QString, std::unique_ptr<PrivacyShieldLock>> heldLocks_;
     QString cachedAgentsCardKey_;

@@ -2,6 +2,8 @@
 #include "omarchy_kit/agent_mesh/agents_dir_projection.hpp"
 
 #include "omarchy_kit/core/fs_util.hpp"
+#include "omarchy_kit/crypto/jcs_canonicalizer.hpp"
+#include "omarchy_kit/crypto/pqc_primitives.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -176,7 +178,7 @@ QJsonObject normalizeA2aSkill(
 
 } // namespace
 
-QJsonObject AcpAgentManifest::toManifestJson() const {
+QJsonObject AcpAgentManifest::toUnsignedManifestJson() const {
     QJsonArray caps;
     for (const QString &c : capabilities) {
         caps.append(c);
@@ -196,6 +198,21 @@ QJsonObject AcpAgentManifest::toManifestJson() const {
         {QStringLiteral("capabilities"), caps},
         {QStringLiteral("skills"), skills},
     };
+}
+
+QJsonObject AcpAgentManifest::toManifestJson() const {
+    QJsonObject obj = toUnsignedManifestJson();
+    if (!signerEd25519PubkeyB64.isEmpty() && !signatureEd25519B64.isEmpty()) {
+        obj.insert(
+            QStringLiteral("signature"),
+            QJsonObject{
+                {QStringLiteral("alg"), QStringLiteral("ed25519")},
+                {QStringLiteral("signer_ed25519_pk_b64"), signerEd25519PubkeyB64},
+                {QStringLiteral("sig_ed25519_b64"), signatureEd25519B64},
+            }
+        );
+    }
+    return obj;
 }
 
 QJsonObject AcpAgentManifest::toUnsignedA2aCard(const QString &baseUrl) const {
@@ -323,6 +340,19 @@ std::optional<AcpAgentManifest> AcpAgentManifest::fromJson(const QJsonObject &ob
         }
     }
     m.skills = obj.value(QStringLiteral("skills")).toArray();
+    if (obj.contains(QStringLiteral("signature"))) {
+        const QJsonValue sigVal = obj.value(QStringLiteral("signature"));
+        if (!sigVal.isObject()) {
+            return fail(QStringLiteral("invalid signature object in agents.d manifest"));
+        }
+        const QJsonObject sigObj = sigVal.toObject();
+        const QString alg = sigObj.value(QStringLiteral("alg")).toString().trimmed().toLower();
+        if (alg != QLatin1String("ed25519")) {
+            return fail(QStringLiteral("unsupported manifest signature alg: ") + alg);
+        }
+        m.signerEd25519PubkeyB64 = sigObj.value(QStringLiteral("signer_ed25519_pk_b64")).toString().trimmed();
+        m.signatureEd25519B64 = sigObj.value(QStringLiteral("sig_ed25519_b64")).toString().trimmed();
+    }
     return m;
 }
 
@@ -509,6 +539,96 @@ QVector<AcpAgentManifest> AgentsDirProjection::loadAgentsDir(
         out.append(*parsed);
     }
     return out;
+}
+
+bool AgentsDirProjection::signManifest(
+    AcpAgentManifest &manifest,
+    const Crypto::ReceiptSigner &signer,
+    QString *errorOut
+) {
+    if (!signer.isValid()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid ReceiptSigner");
+        return false;
+    }
+    QString jcsErr;
+    const auto canonical = Crypto::JcsCanonicalizer::canonicalize(manifest.toUnsignedManifestJson(), &jcsErr);
+    if (!canonical.has_value()) {
+        if (errorOut) *errorOut = QStringLiteral("manifest canonicalization failed: ") + jcsErr;
+        return false;
+    }
+    const QByteArray sig = signer.signRawEd25519(*canonical);
+    if (sig.size() != 64) {
+        if (errorOut) *errorOut = QStringLiteral("Ed25519 manifest signing failed");
+        return false;
+    }
+    manifest.signerEd25519PubkeyB64 = signer.ed25519PubkeyB64();
+    manifest.signatureEd25519B64 = QString::fromLatin1(sig.toBase64());
+    return true;
+}
+
+bool AgentsDirProjection::verifyManifestSignature(
+    const AcpAgentManifest &manifest,
+    const QStringList &pinnedPubkeysB64,
+    QString *errorOut
+) {
+    if (manifest.signerEd25519PubkeyB64.isEmpty() || manifest.signatureEd25519B64.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("manifest signature missing");
+        return false;
+    }
+    if (!pinnedPubkeysB64.isEmpty() && !pinnedPubkeysB64.contains(manifest.signerEd25519PubkeyB64)) {
+        if (errorOut) *errorOut = QStringLiteral("manifest signer pubkey is not in pinned allowlist");
+        return false;
+    }
+    const auto pkDec = QByteArray::fromBase64Encoding(
+        manifest.signerEd25519PubkeyB64.toLatin1(),
+        QByteArray::Base64Encoding | QByteArray::AbortOnBase64DecodingErrors
+    );
+    const auto sigDec = QByteArray::fromBase64Encoding(
+        manifest.signatureEd25519B64.toLatin1(),
+        QByteArray::Base64Encoding | QByteArray::AbortOnBase64DecodingErrors
+    );
+    if (!pkDec || pkDec.decoded.size() != 32 || !sigDec || sigDec.decoded.size() != 64) {
+        if (errorOut) *errorOut = QStringLiteral("malformed Ed25519 pubkey or signature encoding");
+        return false;
+    }
+    QString jcsErr;
+    const auto canonical = Crypto::JcsCanonicalizer::canonicalize(manifest.toUnsignedManifestJson(), &jcsErr);
+    if (!canonical.has_value()) {
+        if (errorOut) *errorOut = QStringLiteral("manifest canonicalization failed: ") + jcsErr;
+        return false;
+    }
+    if (!Crypto::verifyEd25519Raw(pkDec.decoded, *canonical, sigDec.decoded)) {
+        if (errorOut) *errorOut = QStringLiteral("Ed25519 manifest signature verification failed");
+        return false;
+    }
+    return true;
+}
+
+QVector<AcpAgentManifest> AgentsDirProjection::loadAgentsDirVerified(
+    const QString &agentsDir,
+    const QHash<QString, QStringList> &requiredPinnedPubkeysByAgentId,
+    QStringList *warningsOut
+) {
+    const QVector<AcpAgentManifest> loaded = loadAgentsDir(agentsDir, warningsOut);
+    QVector<AcpAgentManifest> verified;
+    verified.reserve(loaded.size());
+    for (const AcpAgentManifest &m : loaded) {
+        const auto it = requiredPinnedPubkeysByAgentId.constFind(m.agentId);
+        if (it != requiredPinnedPubkeysByAgentId.constEnd()) {
+            QString sigErr;
+            if (!verifyManifestSignature(m, it.value(), &sigErr)) {
+                if (warningsOut) {
+                    warningsOut->append(
+                        QStringLiteral("%1: rejected untrusted/unsigned manifest (%2)")
+                            .arg(m.agentId, sigErr)
+                    );
+                }
+                continue;
+            }
+        }
+        verified.append(m);
+    }
+    return verified;
 }
 
 QJsonObject AgentsDirProjection::projectSignedAgentCard(

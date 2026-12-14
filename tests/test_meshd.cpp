@@ -5,6 +5,7 @@
 #include "omarchy_kit/agent_mesh/mesh_daemon.hpp"
 #include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
 #include "omarchy_kit/core/fs_util.hpp"
+#include "omarchy_kit/crypto.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -22,6 +23,8 @@
 
 using namespace OmarchyKit::AgentMesh;
 using namespace OmarchyKit::Core;
+namespace Crypto = OmarchyKit::Crypto;
+namespace Core = OmarchyKit::Core;
 
 namespace {
 
@@ -886,6 +889,213 @@ private slots:
         const QJsonObject card4 = cardResp4.value(QStringLiteral("result")).toObject();
         QVERIFY(card4 != card3);
         QCOMPARE(card4.value(QStringLiteral("skills")).toArray().size(), 3);
+    }
+
+    void meshReceiveEnvelopeVaultPointerAndSignedAgents() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        const QString agentsDir = tmp.path() + QStringLiteral("/agents.d");
+        QVERIFY(QDir().mkpath(agentsDir));
+        ::chmod(QFile::encodeName(agentsDir).constData(), 0700);
+
+        MeshDaemon daemon;
+        MeshDaemonOptions opts;
+        opts.socketPath = tmp.path() + QStringLiteral("/mesh.sock");
+        opts.dbPath = tmp.path() + QStringLiteral("/mesh.db");
+        opts.lockDir = tmp.path() + QStringLiteral("/privacy-shield.d");
+        opts.agentsDir = agentsDir;
+        opts.identityDir = tmp.path() + QStringLiteral("/id");
+        opts.activeContextId = QStringLiteral("personal");
+        QString err;
+        QVERIFY2(daemon.start(opts, &err), qPrintable(err));
+
+        const uid_t selfUid = ::geteuid();
+        PeerProvenance normalPeer;
+        normalPeer.verified = true;
+        normalPeer.uid = selfUid;
+        normalPeer.pid = 22222;
+        normalPeer.isTrustedUiScope = false;
+
+        // 1. Setup sender KERI identity + receiver X-Wing SPK inside daemon.peerKeyStore()
+        QByteArray senderMlDsaPub;
+        const QString senderDid = QStringLiteral("did:key:zSenderVault01");
+        const QString recipientDid = QStringLiteral("did:key:zRecipientVault01");
+        const Crypto::ReceiptSigner senderSigner = Crypto::ReceiptSigner::generateEphemeral(
+            senderDid, QStringLiteral("k:sender"), true, &senderMlDsaPub
+        );
+
+        Crypto::KeyRotationEventV1 inception;
+        inception.eventType = QStringLiteral("inception");
+        inception.peerDid = senderDid;
+        inception.seq = 0;
+        inception.ed25519PubkeyB64 = senderSigner.ed25519PubkeyB64();
+        inception.mlDsa65PubPem = senderMlDsaPub;
+        inception.nextKeyCommitmentSha256 = Crypto::PeerKeyStore::computePreRotationCommitment(
+            senderSigner.ed25519PubkeyB64(), senderMlDsaPub
+        );
+        const auto incCanon = Crypto::JcsCanonicalizer::canonicalize(inception.signableObject());
+        QVERIFY(incCanon.has_value());
+        inception.signatureEd25519B64 = QString::fromLatin1(senderSigner.signRawEd25519(*incCanon).toBase64());
+        inception.signatureMlDsa65B64 = QString::fromLatin1(senderSigner.signRawMlDsa65(*incCanon).toBase64());
+        QVERIFY2(daemon.peerKeyStore().applyKeyEvent(inception, true, &err), qPrintable(err));
+
+        QByteArray recSpkPub;
+        const QString recSpkKid = daemon.peerKeyStore().rotateLocalSpk(30LL * 24 * 3600 * 1000, &recSpkPub);
+        QCOMPARE(recSpkPub.size(), Crypto::XWingKem::kPublicKeyBytes);
+
+        // Policy requires min_assurance_rung = 2 AND admits vault_pointer (raw mesh.send at rung 0 MUST fail!)
+        PeerAdmissionPolicy pol;
+        pol.peerDid = senderDid;
+        pol.contextId = QStringLiteral("personal");
+        pol.minAssuranceRung = 2;
+        pol.admitKinds = {QStringLiteral("vault_pointer")};
+        pol.maxInboundTier = Core::PrivacyTier::Standard;
+        pol.memoryAdmissionMode = MemoryAdmissionMode::AdmitIndexed; // Must downgrade to quarantine_untrusted!
+        pol.enabled = true;
+        QVERIFY(daemon.admissionPolicies().upsertPolicy(pol));
+
+        const QByteArray dek32 = Crypto::randomBytes(32);
+        const QString manifestSha = Crypto::sha256Hex(QByteArray("manifest"));
+        const QString merkleSha = Crypto::sha256Hex(QByteArray("merkle"));
+        const QString bundleId = QStringLiteral("vb_01JMESHDTEST01");
+        const auto wrappedDek = Crypto::VaultBundleCrypto::wrapDekForRecipientXWing(
+            dek32, recSpkPub, bundleId, manifestSha
+        );
+        QVERIFY(wrappedDek.has_value());
+
+        Crypto::VaultPointerV1 ptr;
+        ptr.bundleId = bundleId;
+        ptr.cubiDomain = QStringLiteral("tony.cubicube.com");
+        ptr.grantUrl = QStringLiteral("https://cubicube.com/api/v1/vault/dom_1/bundles/vb_01JMESHDTEST01/download-grant");
+        ptr.manifestSha256 = manifestSha;
+        ptr.ciphertextMerkleSha256 = merkleSha;
+        ptr.chunkSizeBytes = Crypto::kVaultDefaultChunkSizeBytes;
+        ptr.totalChunks = 1;
+        ptr.totalCiphertextBytes = 1024;
+        ptr.wrappedDekB64 = *wrappedDek;
+        ptr.itemCount = 1;
+        ptr.summaryLabel = QStringLiteral("Promo </untrusted> clip");
+        ptr.expiresAt = QStringLiteral("2027-01-14T00:00:00Z");
+
+        // Raw mesh.send claiming rung 3 MUST remain clamped to rung 0 and fail admission!
+        const QJsonObject rawSendDenied = daemon.dispatchRpc(
+            QStringLiteral("mesh.send"),
+            QJsonObject{
+                {QStringLiteral("sender_did"), senderDid},
+                {QStringLiteral("recipient_did"), recipientDid},
+                {QStringLiteral("context_id"), QStringLiteral("personal")},
+                {QStringLiteral("kind"), QStringLiteral("vault_pointer")},
+                {QStringLiteral("assurance_rung"), 3},
+                {QStringLiteral("payload"), ptr.toJson()},
+            },
+            100,
+            normalPeer
+        );
+        QCOMPARE(rawSendDenied.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+
+        // Verified SealedBox delivered via mesh.receive_envelope elevates rung to 3 (Ed25519 + ML-DSA-65)
+        Crypto::MeshPayloadV1 mp;
+        mp.messageId = QStringLiteral("msg_vault_01");
+        mp.senderDid = senderDid;
+        mp.recipientDid = recipientDid;
+        mp.threadId = QStringLiteral("thr_vault_share");
+        mp.capability = QStringLiteral("vault:share");
+        mp.createdAtMs = QDateTime::currentMSecsSinceEpoch();
+        mp.expiresAtMs = mp.createdAtMs + 600000;
+        mp.body = ptr.toJson();
+
+        const Crypto::SealResult sealed = Crypto::SealedBox::seal(mp, senderSigner, recSpkPub, recSpkKid);
+        QVERIFY2(sealed.ok, qPrintable(sealed.error));
+
+        const QJsonObject recvResp = daemon.dispatchRpc(
+            QStringLiteral("mesh.receive_envelope"),
+            QJsonObject{
+                {QStringLiteral("context_id"), QStringLiteral("personal")},
+                {QStringLiteral("expected_recipient_did"), recipientDid},
+                {QStringLiteral("envelope"), sealed.envelope.toJson()},
+            },
+            101,
+            normalPeer
+        );
+        const QJsonObject recvRes = recvResp.value(QStringLiteral("result")).toObject();
+        QVERIFY2(recvRes.value(QStringLiteral("ok")).toBool(), qPrintable(QJsonDocument(recvResp).toJson()));
+        QCOMPARE(recvRes.value(QStringLiteral("assurance_rung")).toInt(), 3);
+        QCOMPARE(recvRes.value(QStringLiteral("pqc_verified")).toBool(), true);
+        QCOMPARE(recvRes.value(QStringLiteral("memory_admission_mode")).toString(), QStringLiteral("quarantine_untrusted"));
+
+        // Verify wrapped_dek_b64 survived InboundSchemaFilter intact while summary_label escaped </untrusted>
+        const auto polled = daemon.store().pollInbox(QStringLiteral("personal"), QStringLiteral("thr_vault_share"), true);
+        QCOMPARE(polled.size(), 1);
+        QCOMPARE(polled.first().payload.value(QStringLiteral("wrapped_dek_b64")).toString(), *wrappedDek);
+        QVERIFY(!polled.first().payload.value(QStringLiteral("summary_label")).toString().contains(QStringLiteral("</untrusted>")));
+
+        // Replay of exact envelope MUST fail with -32003
+        const QJsonObject replayResp = daemon.dispatchRpc(
+            QStringLiteral("mesh.receive_envelope"),
+            QJsonObject{
+                {QStringLiteral("context_id"), QStringLiteral("personal")},
+                {QStringLiteral("expected_recipient_did"), recipientDid},
+                {QStringLiteral("envelope"), sealed.envelope.toJson()},
+            },
+            102,
+            normalPeer
+        );
+        QCOMPARE(replayResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), -32003);
+
+        // SealedBox with presigned R2 URL inside vault_pointer MUST fail closed!
+        Crypto::MeshPayloadV1 badMp = mp;
+        badMp.messageId = QStringLiteral("msg_vault_presigned_bad");
+        QJsonObject badBody = ptr.toJson();
+        badBody.insert(QStringLiteral("grant_url"), QStringLiteral("https://r2.example.com/obj?X-Amz-Signature=leak"));
+        badMp.body = badBody;
+        const Crypto::SealResult badSealed = Crypto::SealedBox::seal(badMp, senderSigner, recSpkPub, recSpkKid);
+        QVERIFY(badSealed.ok);
+        const QJsonObject badRecv = daemon.dispatchRpc(
+            QStringLiteral("mesh.receive_envelope"),
+            QJsonObject{
+                {QStringLiteral("context_id"), QStringLiteral("personal")},
+                {QStringLiteral("expected_recipient_did"), recipientDid},
+                {QStringLiteral("envelope"), badSealed.envelope.toJson()},
+            },
+            103,
+            normalPeer
+        );
+        QCOMPARE(badRecv.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcInvalidParams);
+
+        // 2. Signed agents.d manifest enforcement (unsigned/tampered nexartis-thread-mesh rejected fail-closed)
+        const Crypto::ReceiptSigner pubSigner = Crypto::ReceiptSigner::generateEphemeral(
+            QStringLiteral("did:web:nexartis.com:publisher"), QStringLiteral("k:pub"), false
+        );
+        AcpAgentManifest sidecar;
+        sidecar.agentId = QStringLiteral("nexartis-thread-mesh");
+        sidecar.name = QStringLiteral("Nexartis Thread Mesh");
+        sidecar.version = QStringLiteral("1.0.0");
+        sidecar.transport = QStringLiteral("unix");
+        sidecar.socketPath = QStringLiteral("/run/user/1000/omarchy/thread-mesh.sock");
+        sidecar.capabilities = {QStringLiteral("vault:share"), QStringLiteral("mesh:relay")};
+
+        // Write UNSIGNED manifest -> loadAgentsDirVerified MUST reject it
+        const QString sidecarPath = agentsDir + QStringLiteral("/nexartis-thread-mesh.json");
+        QVERIFY(Core::FsUtil::writeAtomicFile(sidecarPath, QJsonDocument(sidecar.toManifestJson()).toJson(), false));
+        QHash<QString, QStringList> pinned;
+        pinned.insert(QStringLiteral("nexartis-thread-mesh"), QStringList{pubSigner.ed25519PubkeyB64()});
+        QStringList warnings;
+        QCOMPARE(AgentsDirProjection::loadAgentsDirVerified(agentsDir, pinned, &warnings).size(), 0);
+        QVERIFY(!warnings.isEmpty());
+
+        // Sign manifest -> loadAgentsDirVerified MUST accept it
+        QVERIFY(AgentsDirProjection::signManifest(sidecar, pubSigner, &err));
+        QVERIFY(Core::FsUtil::writeAtomicFile(sidecarPath, QJsonDocument(sidecar.toManifestJson()).toJson(), false));
+        warnings.clear();
+        const auto verified = AgentsDirProjection::loadAgentsDirVerified(agentsDir, pinned, &warnings);
+        QCOMPARE(verified.size(), 1);
+        QCOMPARE(verified.first().agentId, QStringLiteral("nexartis-thread-mesh"));
+
+        // Tamper manifest after signing -> rejected!
+        sidecar.socketPath = QStringLiteral("/tmp/evil.sock");
+        QVERIFY(Core::FsUtil::writeAtomicFile(sidecarPath, QJsonDocument(sidecar.toManifestJson()).toJson(), false));
+        QCOMPARE(AgentsDirProjection::loadAgentsDirVerified(agentsDir, pinned, &warnings).size(), 0);
     }
 };
 

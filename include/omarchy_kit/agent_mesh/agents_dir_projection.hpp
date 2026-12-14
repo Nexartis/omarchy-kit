@@ -3,6 +3,7 @@
 
 #include "omarchy_kit/crypto/receipt_signer.hpp"
 
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
@@ -36,8 +37,11 @@ struct AcpAgentManifest {
     QStringList capabilities;
     QJsonArray skills;
     QString sourceFile;
+    QString signerEd25519PubkeyB64;
+    QString signatureEd25519B64;
 
     QJsonObject toManifestJson() const;
+    QJsonObject toUnsignedManifestJson() const;
     QJsonObject toUnsignedA2aCard(const QString &baseUrl = {}) const;
 
     static std::optional<AcpAgentManifest> fromJson(const QJsonObject &obj, QString *errorOut = nullptr);
@@ -57,6 +61,26 @@ public:
     static QVector<AcpAgentManifest> loadAgentsDir(
         const QString &agentsDir = {},
         QStringList *warningsOut = nullptr
+    );
+
+    // Enforces detached Ed25519 signature verification against pinned publisher keys for any
+    // agentId present in `requiredPinnedPubkeysByAgentId` (fail-closed if unsigned/invalid).
+    static QVector<AcpAgentManifest> loadAgentsDirVerified(
+        const QString &agentsDir,
+        const QHash<QString, QStringList> &requiredPinnedPubkeysByAgentId,
+        QStringList *warningsOut = nullptr
+    );
+
+    static bool signManifest(
+        AcpAgentManifest &manifest,
+        const Crypto::ReceiptSigner &signer,
+        QString *errorOut = nullptr
+    );
+
+    static bool verifyManifestSignature(
+        const AcpAgentManifest &manifest,
+        const QStringList &pinnedPubkeysB64 = {},
+        QString *errorOut = nullptr
     );
 
     static QJsonObject projectSignedAgentCard(
