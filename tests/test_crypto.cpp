@@ -1288,6 +1288,46 @@ private slots:
         QCOMPARE(golden.value(QStringLiteral("ciphertext_merkle_sha256")).toString(), expected.value(QStringLiteral("ciphertext_merkle_sha256")).toString());
         QCOMPARE(golden.value(QStringLiteral("wrapped_dek_b64")).toString(), expected.value(QStringLiteral("wrapped_dek_b64")).toString());
     }
+
+    void testVaultMerkleProofAndStreamSuite() {
+        QVector<QByteArray> leaves;
+        for (int i = 0; i < 5; ++i) {
+            leaves.append(VaultBundleCrypto::computeChunkLeafHash32(i, QByteArray(128, static_cast<char>('a' + i))));
+        }
+        const QString root = VaultBundleCrypto::computeMerkleRootSha256Hex(leaves);
+        for (int i = 0; i < leaves.size(); ++i) {
+            const auto proof = VaultBundleCrypto::buildChunkMerkleProof(leaves, i);
+            QVERIFY(proof.has_value());
+            QCOMPARE(proof->rootSha256Hex, root);
+            QVERIFY(VaultBundleCrypto::verifyChunkMerkleProof(*proof));
+
+            VaultMerkleProof tampered = *proof;
+            tampered.leafSha256Hex[0] = (tampered.leafSha256Hex[0] == QLatin1Char('0')) ? QLatin1Char('1') : QLatin1Char('0');
+            QVERIFY(!VaultBundleCrypto::verifyChunkMerkleProof(tampered));
+        }
+
+        VaultPointerV1 ptr;
+        ptr.bundleId = QStringLiteral("vb_stream_512k_01");
+        ptr.cubiDomain = QStringLiteral("vault.tony.op.voyager-api.link");
+        ptr.vaultScope = QStringLiteral("op:tony_001");
+        ptr.grantUrl = QStringLiteral("https://vault.tony.op.voyager-api.link/v1/vault/bundles/vb_stream_512k_01/grants");
+        ptr.cipherSuite = QString::fromLatin1(kVaultCipherSuiteStreamV1);
+        ptr.manifestSha256 = QString(64, QLatin1Char('a'));
+        ptr.ciphertextMerkleSha256 = root;
+        ptr.chunkSizeBytes = kVaultStreamChunkSizeBytes;
+        ptr.totalChunks = 5;
+        ptr.totalCiphertextBytes = 5 * (kVaultStreamChunkSizeBytes + 16);
+        ptr.wrappedDekB64 = QString::fromLatin1(QByteArray(kVaultWrappedDekBinaryBytes, '\x42').toBase64());
+        ptr.itemCount = 1;
+        ptr.summaryLabel = QStringLiteral("Streamable master");
+        ptr.expiresAt = QStringLiteral("2026-12-31T00:00:00Z");
+
+        QString err;
+        const auto roundTrip = VaultPointerV1::fromJson(ptr.toJson(), &err);
+        QVERIFY2(roundTrip.has_value(), qPrintable(err));
+        QCOMPARE(roundTrip->cipherSuite, QString::fromLatin1(kVaultCipherSuiteStreamV1));
+        QCOMPARE(roundTrip->vaultScope, QStringLiteral("op:tony_001"));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCrypto)

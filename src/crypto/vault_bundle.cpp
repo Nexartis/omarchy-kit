@@ -447,6 +447,9 @@ QJsonObject VaultPointerV1::toJson() const {
         {QStringLiteral("total_ciphertext_bytes"), totalCiphertextBytes},
         {QStringLiteral("wrapped_dek_b64"), wrappedDekB64},
     };
+    if (!vaultScope.isEmpty()) {
+        obj.insert(QStringLiteral("vault_scope"), vaultScope);
+    }
     return obj;
 }
 
@@ -481,7 +484,8 @@ std::optional<VaultPointerV1> VaultPointerV1::fromJson(
         setErr(errorOut, QStringLiteral("unsafe or presigned grant_url rejected"));
         return std::nullopt;
     }
-    if (suite != QLatin1String(kVaultCipherSuiteV1)) {
+    if (suite != QLatin1String(kVaultCipherSuiteV1)
+        && suite != QLatin1String(kVaultCipherSuiteStreamV1)) {
         setErr(errorOut, QStringLiteral("unsupported vault cipher_suite"));
         return std::nullopt;
     }
@@ -522,6 +526,7 @@ std::optional<VaultPointerV1> VaultPointerV1::fromJson(
     VaultPointerV1 ptr;
     ptr.bundleId = bundleId;
     ptr.cubiDomain = cubiDomain;
+    ptr.vaultScope = obj.value(QStringLiteral("vault_scope")).toString().trimmed();
     ptr.grantUrl = grantUrl;
     ptr.cipherSuite = suite;
     ptr.manifestSha256 = manifestSha;
@@ -1074,6 +1079,84 @@ QString VaultBundleCrypto::computeMerkleRootSha256Hex(const QVector<QByteArray> 
         level = std::move(next);
     }
     return QString::fromLatin1(level.first().toHex());
+}
+
+std::optional<VaultMerkleProof> VaultBundleCrypto::buildChunkMerkleProof(
+    const QVector<QByteArray> &leafHashes32,
+    qint64 chunkIndex
+) {
+    if (leafHashes32.isEmpty() || chunkIndex < 0 || chunkIndex >= leafHashes32.size()) {
+        return std::nullopt;
+    }
+    for (const QByteArray &leaf : leafHashes32) {
+        if (leaf.size() != 32) {
+            return std::nullopt;
+        }
+    }
+    VaultMerkleProof proof;
+    proof.chunkIndex = chunkIndex;
+    proof.totalChunks = leafHashes32.size();
+    proof.leafSha256Hex = QString::fromLatin1(leafHashes32.at(static_cast<int>(chunkIndex)).toHex());
+
+    QVector<QByteArray> level = leafHashes32;
+    int idx = static_cast<int>(chunkIndex);
+    while (level.size() > 1) {
+        const bool isRight = (idx % 2) == 1;
+        const int siblingIdx = isRight ? (idx - 1) : ((idx + 1 < level.size()) ? (idx + 1) : idx);
+        proof.siblings.append(VaultMerkleProofStep{
+            isRight ? QStringLiteral("left") : QStringLiteral("right"),
+            QString::fromLatin1(level.at(siblingIdx).toHex()),
+        });
+        QVector<QByteArray> next;
+        next.reserve((level.size() + 1) / 2);
+        for (int i = 0; i < level.size(); i += 2) {
+            const QByteArray &left = level.at(i);
+            const QByteArray &right = (i + 1 < level.size()) ? level.at(i + 1) : left;
+            QByteArray combined;
+            combined.reserve(1 + 64);
+            combined.append('\x01');
+            combined.append(left);
+            combined.append(right);
+            next.append(sha256(combined));
+        }
+        level = std::move(next);
+        idx /= 2;
+    }
+    proof.rootSha256Hex = QString::fromLatin1(level.first().toHex());
+    return proof;
+}
+
+bool VaultBundleCrypto::verifyChunkMerkleProof(const VaultMerkleProof &proof) {
+    if (!isLowerHex64(proof.leafSha256Hex) || !isLowerHex64(proof.rootSha256Hex)) {
+        return false;
+    }
+    QByteArray cur = QByteArray::fromHex(proof.leafSha256Hex.toLatin1());
+    if (cur.size() != 32) {
+        return false;
+    }
+    for (const VaultMerkleProofStep &step : proof.siblings) {
+        if (!isLowerHex64(step.sha256Hex)) {
+            return false;
+        }
+        const QByteArray sib = QByteArray::fromHex(step.sha256Hex.toLatin1());
+        if (sib.size() != 32) {
+            return false;
+        }
+        QByteArray combined;
+        combined.reserve(1 + 64);
+        combined.append('\x01');
+        if (step.position == QLatin1String("left")) {
+            combined.append(sib);
+            combined.append(cur);
+        } else if (step.position == QLatin1String("right")) {
+            combined.append(cur);
+            combined.append(sib);
+        } else {
+            return false;
+        }
+        cur = sha256(combined);
+    }
+    return QString::fromLatin1(cur.toHex()) == proof.rootSha256Hex;
 }
 
 VaultEncryptResult VaultBundleCrypto::encryptFileToChunkedCiphertext(

@@ -173,6 +173,9 @@ QJsonObject McpToolSpec::toJson() const {
         {QStringLiteral("destructiveHint"), destructiveHint},
         {QStringLiteral("openWorldHint"), openWorldHint},
     };
+    if (sensitiveReadHint) {
+        annotations.insert(QStringLiteral("sensitiveReadHint"), true);
+    }
     return QJsonObject{
         {QStringLiteral("name"), name},
         {QStringLiteral("description"), description},
@@ -1254,7 +1257,7 @@ McpServer::ToolGateEvaluation McpServer::evaluateToolGate(
     GateTier effectiveGateTier = spec.gateTier;
     const bool taintEscalated = ctx.taintLatch
         && ctx.taintLatch->forcesExceptionGateForMutation()
-        && !spec.readOnlyHint;
+        && (!spec.readOnlyHint || spec.sensitiveReadHint);
     eval.taintEscalated = taintEscalated;
     if (taintEscalated) {
         effectiveGateTier = GateTier::ExceptionGate;

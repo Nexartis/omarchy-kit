@@ -18,11 +18,13 @@ inline constexpr const char *kVaultBundleSchemaV1 = "omarchy.vault-bundle/v1";
 inline constexpr const char *kVaultManifestEntryName = ".omarchy-vault-manifest.json";
 inline constexpr const char *kVaultPointerSchemaV1 = "omarchy.vault-pointer/v1";
 inline constexpr const char *kVaultCipherSuiteV1 = "hkdf-sha256+aes-256-gcm-4m";
+inline constexpr const char *kVaultCipherSuiteStreamV1 = "hkdf-sha256+aes-256-gcm-512k";
 inline constexpr const char *kVaultChunkKeyInfoPrefixV1 = "omarchy.vault-chunk/v1";
 inline constexpr const char *kVaultChunkNonceInfoPrefixV1 = "omarchy.vault-nonce/v1";
 inline constexpr const char *kVaultDekWrapSchemaV1 = "omarchy.vault-dek-wrap/v1";
 
 inline constexpr qint64 kVaultMinChunkSizeBytes = 64 * 1024;
+inline constexpr qint64 kVaultStreamChunkSizeBytes = 512 * 1024;
 inline constexpr qint64 kVaultDefaultChunkSizeBytes = 4 * 1024 * 1024;
 inline constexpr qint64 kVaultMaxChunkSizeBytes = 16 * 1024 * 1024;
 inline constexpr int kVaultDekBytes = 32;
@@ -103,10 +105,24 @@ struct VaultUnpackResult {
 // Flat depth-1 claim-check pointer (`<= 4 KiB`) carried inside `omarchy.sealed-box/v1`.
 // SECURITY INVARIANT: Never carries presigned R2 URLs; `grantUrl` is an authenticated
 // Creator Cubi endpoint that enforces live ACL + PoP lease before minting a <=300s GET URL.
+struct VaultMerkleProofStep {
+    QString position; // "left" | "right"
+    QString sha256Hex;
+};
+
+struct VaultMerkleProof {
+    qint64 chunkIndex = 0;
+    qint64 totalChunks = 0;
+    QString leafSha256Hex;
+    QString rootSha256Hex;
+    QVector<VaultMerkleProofStep> siblings;
+};
+
 struct VaultPointerV1 {
     QString schema = QString::fromLatin1(kVaultPointerSchemaV1);
     QString bundleId;
     QString cubiDomain;
+    QString vaultScope; // Optional canonical scope ("op:<id>", "org:<id>", "dom:<id>")
     QString grantUrl;
     QString cipherSuite = QString::fromLatin1(kVaultCipherSuiteV1);
     QString manifestSha256;
@@ -179,6 +195,11 @@ public:
     // Node: SHA256(0x01 || left32 || right32) (odd tail duplicated)
     static QByteArray computeChunkLeafHash32(qint64 chunkIndex, const QByteArray &ciphertextWithTag);
     static QString computeMerkleRootSha256Hex(const QVector<QByteArray> &leafHashes32);
+    static std::optional<VaultMerkleProof> buildChunkMerkleProof(
+        const QVector<QByteArray> &leafHashes32,
+        qint64 chunkIndex
+    );
+    static bool verifyChunkMerkleProof(const VaultMerkleProof &proof);
 
     // Streaming chunked AEAD encryption from inputTarPath -> outputCiphertextPath.
     // `shouldAbort` (optional) is polled before every chunk (e.g., PrivacyShieldLock guard).
