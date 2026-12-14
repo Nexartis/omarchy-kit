@@ -14,12 +14,21 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(OMARCHYKIT_BUILD_TESTS "Build OmarchyKit unit test suites" ${PROJECT_IS_TOP_LEVEL})
+option(OMARCHYKIT_BUILD_CRYPTO_ONLY "Build only portable OmarchyKit::Crypto (+ Core) without Linux-only DBus/AgentMesh/GUI" OFF)
 option(OMARCHYKIT_BUILD_DBUS "Build OmarchyKit::Dbus target" ON)
 option(OMARCHYKIT_BUILD_CRYPTO "Build OmarchyKit::Crypto target" ON)
 option(OMARCHYKIT_BUILD_AGENT_MESH "Build OmarchyKit::AgentMesh target" ON)
 option(OMARCHYKIT_BUILD_MESHD "Build omarchy-meshd headless mesh broker" ON)
 option(OMARCHYKIT_BUILD_PLATFORM_GUI "Build OmarchyKit::PlatformGui target" ON)
 option(OMARCHYKIT_BUILD_UI "Build OmarchyKit::UI QML module target" ON)
+if(OMARCHYKIT_BUILD_CRYPTO_ONLY)
+    set(OMARCHYKIT_BUILD_DBUS OFF CACHE BOOL "" FORCE)
+    set(OMARCHYKIT_BUILD_CRYPTO ON CACHE BOOL "" FORCE)
+    set(OMARCHYKIT_BUILD_AGENT_MESH OFF CACHE BOOL "" FORCE)
+    set(OMARCHYKIT_BUILD_MESHD OFF CACHE BOOL "" FORCE)
+    set(OMARCHYKIT_BUILD_PLATFORM_GUI OFF CACHE BOOL "" FORCE)
+    set(OMARCHYKIT_BUILD_UI OFF CACHE BOOL "" FORCE)
+endif()
 option(OMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK "Allow vanilla SQLite3 for standard contexts when SQLCipher is not installed" ON)
 option(OMARCHYKIT_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 set(OMARCHYKIT_SYSTEMD_USER_DIR "" CACHE STRING "Install directory for systemd user units (defaults to lib/systemd/user, or share/systemd/user for ~/.local prefixes)")
@@ -174,6 +183,7 @@ if(OMARCHYKIT_BUILD_CRYPTO)
         include/omarchy_kit/crypto/pqc_primitives.hpp
         include/omarchy_kit/crypto/receipt_signer.hpp
         include/omarchy_kit/crypto/sealed_box.hpp
+        include/omarchy_kit/crypto/vault_bundle.hpp
         include/omarchy_kit/crypto/xwing_kem.hpp
         src/crypto/delegation_chain_verifier.cpp
         src/crypto/device_identity.cpp
@@ -182,6 +192,7 @@ if(OMARCHYKIT_BUILD_CRYPTO)
         src/crypto/pqc_primitives.cpp
         src/crypto/receipt_signer.cpp
         src/crypto/sealed_box.cpp
+        src/crypto/vault_bundle.cpp
         src/crypto/xwing_kem.cpp
     )
     add_library(OmarchyKit::Crypto ALIAS omarchy_kit_crypto)

@@ -964,6 +964,330 @@ private slots:
             QCOMPARE(nc, QStringLiteral("coar_rung_escalation"));
         }
     }
+
+    void vaultBundleRoundTripAdversarialAndGoldenVectors() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        // 1. Create deterministic multi-chunk input files (> 64 KiB so multi-chunk Merkle runs)
+        const QString srcDir = tmp.path() + QStringLiteral("/src");
+        QVERIFY(QDir().mkpath(srcDir + QStringLiteral("/sub")));
+        const QString fileA = srcDir + QStringLiteral("/alpha.txt");
+        const QString fileB = srcDir + QStringLiteral("/sub/beta.bin");
+        const QByteArray dataA("Hello Omarchy Share Vault — deterministic vector payload!\n");
+        QByteArray dataB(70 * 1024, '\0');
+        for (int i = 0; i < dataB.size(); ++i) {
+            dataB[i] = static_cast<char>((i * 31 + 7) & 0xFF);
+        }
+        {
+            QFile fa(fileA);
+            QVERIFY(fa.open(QIODevice::WriteOnly));
+            QCOMPARE(fa.write(dataA), dataA.size());
+        }
+        {
+            QFile fb(fileB);
+            QVERIFY(fb.open(QIODevice::WriteOnly));
+            QCOMPARE(fb.write(dataB), dataB.size());
+        }
+
+        const QString tarPath = tmp.path() + QStringLiteral("/bundle.tar");
+        const VaultPackResult packed = VaultBundleCrypto::packCanonicalTar(
+            {
+                VaultInputFile{QStringLiteral("sub/beta.bin"), fileB},
+                VaultInputFile{QStringLiteral("alpha.txt"), fileA},
+            },
+            tarPath
+        );
+        QVERIFY2(packed.ok, qPrintable(packed.error));
+        QCOMPARE(packed.manifest.entries.size(), 2);
+        QCOMPARE(packed.manifest.entries.at(0).relPath, QStringLiteral("alpha.txt")); // canonical sort!
+        QCOMPARE(packed.manifest.entries.at(1).relPath, QStringLiteral("sub/beta.bin"));
+
+        const QString bundleId = QStringLiteral("vb_01JXYZTEST0001");
+        const QString domainId = QStringLiteral("dom_tony_creator_01");
+        const QByteArray dek32 = QByteArray::fromHex(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        );
+        const QString encPath = tmp.path() + QStringLiteral("/bundle.enc");
+        const VaultEncryptResult enc = VaultBundleCrypto::encryptFileToChunkedCiphertext(
+            tarPath,
+            encPath,
+            dek32,
+            bundleId,
+            domainId,
+            packed.manifestSha256Hex,
+            kVaultMinChunkSizeBytes // 64 KiB -> 2 chunks
+        );
+        QVERIFY2(enc.ok, qPrintable(enc.error));
+        QCOMPARE(enc.totalChunks, 2);
+        QVERIFY(isLowerHex64(enc.ciphertextMerkleSha256));
+
+        // 2. Mid-chunk abort callback (PrivacyShieldLock simulation) removes partial file cleanly
+        {
+            const QString abortPath = tmp.path() + QStringLiteral("/aborted.enc");
+            int polls = 0;
+            const VaultEncryptResult aborted = VaultBundleCrypto::encryptFileToChunkedCiphertext(
+                tarPath,
+                abortPath,
+                dek32,
+                bundleId,
+                domainId,
+                packed.manifestSha256Hex,
+                kVaultMinChunkSizeBytes,
+                [&polls]() { return ++polls >= 2; }
+            );
+            QVERIFY(!aborted.ok);
+            QVERIFY(aborted.aborted);
+            QVERIFY(!QFileInfo::exists(abortPath));
+            QVERIFY(!QFileInfo::exists(abortPath + QStringLiteral(".part")));
+        }
+
+        // 3. Deterministic X-Wing DEK wrap/unwrap round-trip
+        const QByteArray recSeed32 = QByteArray::fromHex(
+            "1111111111111111111111111111111111111111111111111111111111111111"
+        );
+        const XWingKem::KeyPair recKp = XWingKem::deriveKeyPairFromSeed(recSeed32);
+        QVERIFY(recKp.isValid());
+        const QByteArray encapSeed64 = QByteArray::fromHex(
+            "2222222222222222222222222222222222222222222222222222222222222222"
+            "3333333333333333333333333333333333333333333333333333333333333333"
+        );
+        const QByteArray wrapNonce12 = QByteArray::fromHex("aabbccddeeff001122334455");
+        QString wrapErr;
+        const auto wrappedDek = VaultBundleCrypto::wrapDekForRecipientXWing(
+            dek32,
+            recKp.publicKey1216(),
+            bundleId,
+            packed.manifestSha256Hex,
+            encapSeed64,
+            wrapNonce12,
+            &wrapErr
+        );
+        QVERIFY2(wrappedDek.has_value(), qPrintable(wrapErr));
+
+        const auto unwrappedDek = VaultBundleCrypto::unwrapDekForRecipientXWing(
+            *wrappedDek,
+            recKp,
+            bundleId,
+            packed.manifestSha256Hex,
+            &wrapErr
+        );
+        QVERIFY2(unwrappedDek.has_value(), qPrintable(wrapErr));
+        QCOMPARE(*unwrappedDek, dek32);
+
+        // Wrong bundleId MUST fail DEK unwrap (AAD binding)
+        QVERIFY(!VaultBundleCrypto::unwrapDekForRecipientXWing(
+            *wrappedDek,
+            recKp,
+            QStringLiteral("vb_WRONG_BUNDLE_ID"),
+            packed.manifestSha256Hex
+        ).has_value());
+
+        // 4. VaultPointerV1 validation + presigned URL rejection
+        VaultPointerV1 ptr;
+        ptr.bundleId = bundleId;
+        ptr.cubiDomain = QStringLiteral("tony.cubicube.com");
+        ptr.grantUrl = QStringLiteral("https://cubicube.com/api/v1/vault/dom_tony_creator_01/bundles/vb_01JXYZTEST0001/download-grant");
+        ptr.manifestSha256 = packed.manifestSha256Hex;
+        ptr.ciphertextMerkleSha256 = enc.ciphertextMerkleSha256;
+        ptr.chunkSizeBytes = enc.chunkSizeBytes;
+        ptr.totalChunks = enc.totalChunks;
+        ptr.totalCiphertextBytes = enc.totalCiphertextBytes;
+        ptr.wrappedDekB64 = *wrappedDek;
+        ptr.itemCount = 2;
+        ptr.summaryLabel = QStringLiteral("Day 1 Deep Archive Bundle");
+        ptr.expiresAt = QStringLiteral("2027-01-14T00:00:00Z");
+
+        QString ptrErr;
+        const auto parsedPtr = VaultPointerV1::fromJson(ptr.toJson(), &ptrErr);
+        QVERIFY2(parsedPtr.has_value(), qPrintable(ptrErr));
+
+        // Presigned S3/R2 URL MUST be rejected fail-closed!
+        QJsonObject badPtrJson = ptr.toJson();
+        badPtrJson.insert(
+            QStringLiteral("grant_url"),
+            QStringLiteral("https://r2.cloudflarestorage.com/bucket/blob?X-Amz-Signature=deadbeef")
+        );
+        QVERIFY(!VaultPointerV1::fromJson(badPtrJson).has_value());
+
+        // 5. Decrypt & safe unpack round-trip
+        const QString decTarPath = tmp.path() + QStringLiteral("/dec.tar");
+        const VaultDecryptResult dec = VaultBundleCrypto::decryptChunkedCiphertextToFile(
+            encPath,
+            decTarPath,
+            *unwrappedDek,
+            bundleId,
+            domainId,
+            packed.manifestSha256Hex,
+            enc.ciphertextMerkleSha256,
+            enc.chunkSizeBytes,
+            enc.totalChunks
+        );
+        QVERIFY2(dec.ok, qPrintable(dec.error));
+        QCOMPARE(dec.computedMerkleSha256, enc.ciphertextMerkleSha256);
+
+        const QString outDir = tmp.path() + QStringLiteral("/extracted");
+        const VaultUnpackResult unpacked = VaultBundleCrypto::unpackCanonicalTarSafe(
+            decTarPath,
+            outDir,
+            packed.manifestSha256Hex
+        );
+        QVERIFY2(unpacked.ok, qPrintable(unpacked.error));
+        QCOMPARE(unpacked.extractedFiles.size(), 2);
+        {
+            QFile outA(outDir + QStringLiteral("/alpha.txt"));
+            QVERIFY(outA.open(QIODevice::ReadOnly));
+            QCOMPARE(outA.readAll(), dataA);
+            QFile outB(outDir + QStringLiteral("/sub/beta.bin"));
+            QVERIFY(outB.open(QIODevice::ReadOnly));
+            QCOMPARE(outB.readAll(), dataB);
+        }
+
+        // 6. Adversarial: cross-bundle splice, bitflip, truncation, extraction cap, and Zip-Slip/symlink
+        QVERIFY(!VaultBundleCrypto::decryptChunkedCiphertextToFile(
+            encPath,
+            tmp.path() + QStringLiteral("/bad-splice.tar"),
+            dek32,
+            bundleId,
+            QStringLiteral("dom_OTHER_TENANT"),
+            packed.manifestSha256Hex,
+            enc.ciphertextMerkleSha256,
+            enc.chunkSizeBytes,
+            enc.totalChunks
+        ).ok);
+
+        {
+            QFile origEnc(encPath);
+            QVERIFY(origEnc.open(QIODevice::ReadOnly));
+            QByteArray rawCt = origEnc.readAll();
+
+            // Truncate final chunk
+            const QString truncPath = tmp.path() + QStringLiteral("/trunc.enc");
+            QFile tf(truncPath);
+            QVERIFY(tf.open(QIODevice::WriteOnly));
+            tf.write(rawCt.left(static_cast<int>(kVaultMinChunkSizeBytes + kVaultGcmTagBytes)));
+            tf.close();
+            QVERIFY(!VaultBundleCrypto::decryptChunkedCiphertextToFile(
+                truncPath,
+                tmp.path() + QStringLiteral("/bad-trunc.tar"),
+                dek32,
+                bundleId,
+                domainId,
+                packed.manifestSha256Hex,
+                enc.ciphertextMerkleSha256,
+                enc.chunkSizeBytes,
+                enc.totalChunks
+            ).ok);
+
+            // Bitflip in chunk 0
+            rawCt[100] = static_cast<char>(rawCt[100] ^ 0x01);
+            const QString flipPath = tmp.path() + QStringLiteral("/flip.enc");
+            QFile ff(flipPath);
+            QVERIFY(ff.open(QIODevice::WriteOnly));
+            ff.write(rawCt);
+            ff.close();
+            QVERIFY(!VaultBundleCrypto::decryptChunkedCiphertextToFile(
+                flipPath,
+                tmp.path() + QStringLiteral("/bad-flip.tar"),
+                dek32,
+                bundleId,
+                domainId,
+                packed.manifestSha256Hex,
+                enc.ciphertextMerkleSha256,
+                enc.chunkSizeBytes,
+                enc.totalChunks
+            ).ok);
+        }
+
+        // Extraction byte budget rejection
+        QVERIFY(!VaultBundleCrypto::unpackCanonicalTarSafe(
+            decTarPath,
+            tmp.path() + QStringLiteral("/budget-exceeded"),
+            packed.manifestSha256Hex,
+            1024 // far smaller than 70 KiB
+        ).ok);
+
+        // Path traversal / unsafe path rejection
+        QVERIFY(!VaultBundleCrypto::isSafeRelativeEntryPath(QStringLiteral("../evil.txt")));
+        QVERIFY(!VaultBundleCrypto::isSafeRelativeEntryPath(QStringLiteral("/etc/passwd")));
+        QVERIFY(!VaultBundleCrypto::isSafeRelativeEntryPath(QStringLiteral("a/../../b")));
+        QVERIFY(!VaultBundleCrypto::isSafeRelativeEntryPath(QStringLiteral("a\\b")));
+
+        // Malicious tar with symlink entry ('2') rejected
+        {
+            const QString badTar = tmp.path() + QStringLiteral("/symlink.tar");
+            QFile origTar(decTarPath);
+            QVERIFY(origTar.open(QIODevice::ReadOnly));
+            QByteArray tarBytes = origTar.readAll();
+            // Second header starts after manifest header (512) + manifest padded (512) = 1024
+            const qint64 secondHdrOff = 1024;
+            QVERIFY(tarBytes.size() > secondHdrOff + 512);
+            tarBytes[secondHdrOff + 156] = '2'; // symlink typeflag
+            // Recompute ustar checksum so header passes checksum and hits typeflag guard
+            std::memset(tarBytes.data() + secondHdrOff + 148, ' ', 8);
+            quint64 sum = 0;
+            for (int i = 0; i < 512; ++i) {
+                sum += static_cast<unsigned char>(tarBytes[secondHdrOff + i]);
+            }
+            const QByteArray oct = QByteArray::number(sum, 8).rightJustified(6, '0');
+            std::memcpy(tarBytes.data() + secondHdrOff + 148, oct.constData(), 6);
+            tarBytes[secondHdrOff + 154] = '\0';
+            tarBytes[secondHdrOff + 155] = ' ';
+            QFile bf(badTar);
+            QVERIFY(bf.open(QIODevice::WriteOnly));
+            bf.write(tarBytes);
+            bf.close();
+            QVERIFY(!VaultBundleCrypto::unpackCanonicalTarSafe(
+                badTar,
+                tmp.path() + QStringLiteral("/symlink-out"),
+                packed.manifestSha256Hex
+            ).ok);
+        }
+
+        // 7. Cross-language golden wire vector (C++20 <-> TypeScript/macOS/Agents)
+        QJsonObject golden{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.vault-wire-vectors/v1")},
+            {QStringLiteral("bundle_id"), bundleId},
+            {QStringLiteral("domain_id"), domainId},
+            {QStringLiteral("dek32_hex"), QString::fromLatin1(dek32.toHex())},
+            {QStringLiteral("recipient_xwing_seed32_hex"), QString::fromLatin1(recSeed32.toHex())},
+            {QStringLiteral("recipient_xwing_pub1216_b64"), QString::fromLatin1(recKp.publicKey1216().toBase64())},
+            {QStringLiteral("wrap_encap_seed64_hex"), QString::fromLatin1(encapSeed64.toHex())},
+            {QStringLiteral("wrap_nonce12_hex"), QString::fromLatin1(wrapNonce12.toHex())},
+            {QStringLiteral("chunk_size_bytes"), enc.chunkSizeBytes},
+            {QStringLiteral("total_chunks"), enc.totalChunks},
+            {QStringLiteral("total_ciphertext_bytes"), enc.totalCiphertextBytes},
+            {QStringLiteral("manifest_json"), QString::fromUtf8(packed.manifestJsonBytes)},
+            {QStringLiteral("manifest_sha256"), packed.manifestSha256Hex},
+            {QStringLiteral("tar_sha256"), sha256Hex([&]() { QFile f(tarPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{}; }())},
+            {QStringLiteral("ciphertext_sha256"), sha256Hex([&]() { QFile f(encPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{}; }())},
+            {QStringLiteral("ciphertext_merkle_sha256"), enc.ciphertextMerkleSha256},
+            {QStringLiteral("chunk0_aad"), QString::fromUtf8(VaultBundleCrypto::buildChunkAadBytes(bundleId, domainId, packed.manifestSha256Hex, 0, enc.totalChunks, false))},
+            {QStringLiteral("chunk0_key_hex"), QString::fromLatin1(VaultBundleCrypto::deriveChunkKey32(dek32, bundleId, packed.manifestSha256Hex, 0).toHex())},
+            {QStringLiteral("chunk0_nonce_hex"), QString::fromLatin1(VaultBundleCrypto::deriveChunkNonce12(dek32, bundleId, packed.manifestSha256Hex, 0).toHex())},
+            {QStringLiteral("chunk0_leaf_sha256"), enc.chunks.at(0).leafHashHex},
+            {QStringLiteral("chunk1_leaf_sha256"), enc.chunks.at(1).leafHashHex},
+            {QStringLiteral("wrapped_dek_b64"), *wrappedDek},
+            {QStringLiteral("pointer"), ptr.toJson()},
+        };
+
+        const QString vecPath = QString::fromUtf8(OMARCHYKIT_SOURCE_DIR) + QStringLiteral("/spec/vectors/vault_wire_v1.json");
+        if (qEnvironmentVariable("OMARCHY_WRITE_VAULT_VECTORS") == QLatin1String("1")) {
+            QDir().mkpath(QFileInfo(vecPath).absolutePath());
+            QFile vf(vecPath);
+            QVERIFY(vf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            vf.write(QJsonDocument(golden).toJson(QJsonDocument::Indented));
+            vf.close();
+        }
+        QFile vf(vecPath);
+        QVERIFY2(vf.open(QIODevice::ReadOnly), qPrintable(QStringLiteral("missing golden vector: ") + vecPath));
+        const QJsonObject expected = QJsonDocument::fromJson(vf.readAll()).object();
+        QCOMPARE(golden.value(QStringLiteral("manifest_sha256")).toString(), expected.value(QStringLiteral("manifest_sha256")).toString());
+        QCOMPARE(golden.value(QStringLiteral("tar_sha256")).toString(), expected.value(QStringLiteral("tar_sha256")).toString());
+        QCOMPARE(golden.value(QStringLiteral("ciphertext_sha256")).toString(), expected.value(QStringLiteral("ciphertext_sha256")).toString());
+        QCOMPARE(golden.value(QStringLiteral("ciphertext_merkle_sha256")).toString(), expected.value(QStringLiteral("ciphertext_merkle_sha256")).toString());
+        QCOMPARE(golden.value(QStringLiteral("wrapped_dek_b64")).toString(), expected.value(QStringLiteral("wrapped_dek_b64")).toString());
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCrypto)

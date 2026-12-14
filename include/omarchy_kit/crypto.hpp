@@ -8,4 +8,5 @@
 #include "omarchy_kit/crypto/pqc_primitives.hpp"
 #include "omarchy_kit/crypto/receipt_signer.hpp"
 #include "omarchy_kit/crypto/sealed_box.hpp"
+#include "omarchy_kit/crypto/vault_bundle.hpp"
 #include "omarchy_kit/crypto/xwing_kem.hpp"

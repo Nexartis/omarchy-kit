@@ -210,6 +210,25 @@ QStringList InboundSchemaFilter::allowedKeysForKind(const QString &kind) {
             QStringLiteral("timestamp"),
         };
     }
+    if (k == QLatin1String("vault_pointer")) {
+        return {
+            QStringLiteral("bundle_id"),
+            QStringLiteral("chunk_size_bytes"),
+            QStringLiteral("cipher_suite"),
+            QStringLiteral("ciphertext_merkle_sha256"),
+            QStringLiteral("cubi_domain"),
+            QStringLiteral("expires_at"),
+            QStringLiteral("grant_url"),
+            QStringLiteral("item_count"),
+            QStringLiteral("manifest_sha256"),
+            QStringLiteral("ocme_private_ref"),
+            QStringLiteral("schema"),
+            QStringLiteral("summary_label"),
+            QStringLiteral("total_chunks"),
+            QStringLiteral("total_ciphertext_bytes"),
+            QStringLiteral("wrapped_dek_b64"),
+        };
+    }
     return {
         QStringLiteral("text"),
         QStringLiteral("summary"),
@@ -650,7 +669,9 @@ InboundAdmissionDecision PeerAdmissionPolicyStore::evaluateAndLog(
     ok.reason = QStringLiteral("Inbound message admitted under peer admission policy");
     ok.effectiveMemoryMode = pol->memoryAdmissionMode;
     // Even for read/notification messages reaching local_only, never index untrusted remote content.
-    if (req.contextPrivacyTier == Core::PrivacyTier::LocalOnly
+    // Vault pointers carry untrusted labels/URLs and are always quarantined from direct LLM memory.
+    if ((req.contextPrivacyTier == Core::PrivacyTier::LocalOnly
+         || kind == QLatin1String("vault_pointer"))
         && ok.effectiveMemoryMode == MemoryAdmissionMode::AdmitIndexed) {
         ok.effectiveMemoryMode = MemoryAdmissionMode::QuarantineUntrusted;
     }
