@@ -2068,7 +2068,7 @@ def parse_args() -> argparse.Namespace:
         default=default_binary(
             "OMARCHY_ROCKS_BIN",
             [
-                str(REPO_ROOT.parent / "mvc-omarchy-tv" / "aimvc-omarchy" / "build" / "omarchy-rocks"),
+                str(REPO_ROOT.parent / "omarchy-rocks" / "build" / "omarchy-rocks"),
                 "~/.local/bin/omarchy-rocks",
                 "omarchy-rocks",
             ],
