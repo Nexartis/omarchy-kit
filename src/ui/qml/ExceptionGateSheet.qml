@@ -234,7 +234,7 @@ GlassPanel {
 
                     PillBadge {
                         text: Sanitize.plainText(root.riskClass || "action", 24).toUpperCase()
-                        variant: (root.riskClass === "destructive" || root.riskClass === "egress") ? "live" : "ocme"
+                        variant: (root.riskClass === "destructive" || root.riskClass === "egress") ? "danger" : "ocme"
                         pulsing: false
                     }
 
