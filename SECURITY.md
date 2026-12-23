@@ -12,7 +12,7 @@ Nexartis OmarchyKit is designed around fail-closed local-first security invarian
 
 ## Supported Versions
 
-Security fixes are applied to the current `0.3.x` series on `main`.
+Security fixes are applied to the current `0.3.x` series on `prod`.
 
 ## Reporting a Vulnerability
 
