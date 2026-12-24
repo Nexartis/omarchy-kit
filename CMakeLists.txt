@@ -18,6 +18,7 @@ option(OMARCHYKIT_BUILD_CRYPTO_ONLY "Build only portable OmarchyKit::Crypto (+ C
 option(OMARCHYKIT_BUILD_DBUS "Build OmarchyKit::Dbus target" ON)
 option(OMARCHYKIT_BUILD_CRYPTO "Build OmarchyKit::Crypto target" ON)
 option(OMARCHYKIT_BUILD_AGENT_MESH "Build OmarchyKit::AgentMesh target" ON)
+option(OMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST "Build the same-host playlist review verifier" OFF)
 option(OMARCHYKIT_BUILD_MESHD "Build omarchy-meshd headless mesh broker" ON)
 option(OMARCHYKIT_BUILD_PLATFORM_GUI "Build OmarchyKit::PlatformGui target" ON)
 option(OMARCHYKIT_BUILD_UI "Build OmarchyKit::UI QML module target" ON)
@@ -181,6 +182,7 @@ if(OMARCHYKIT_BUILD_CRYPTO)
         include/omarchy_kit/crypto/jcs_canonicalizer.hpp
         include/omarchy_kit/crypto/media_companion_wire.hpp
         include/omarchy_kit/crypto/peer_key_store.hpp
+        include/omarchy_kit/crypto/playlist_handoff_wire.hpp
         include/omarchy_kit/crypto/pqc_primitives.hpp
         include/omarchy_kit/crypto/receipt_signer.hpp
         include/omarchy_kit/crypto/sealed_box.hpp
@@ -191,6 +193,7 @@ if(OMARCHYKIT_BUILD_CRYPTO)
         src/crypto/jcs_canonicalizer.cpp
         src/crypto/media_companion_wire.cpp
         src/crypto/peer_key_store.cpp
+        src/crypto/playlist_handoff_wire.cpp
         src/crypto/pqc_primitives.cpp
         src/crypto/receipt_signer.cpp
         src/crypto/sealed_box.cpp
@@ -276,6 +279,21 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
     endif()
     omarchy_kit_apply_hardening(omarchy_kit_agent_mesh)
     list(APPEND OMARCHYKIT_EXPORT_TARGETS omarchy_kit_agent_mesh)
+endif()
+
+if(OMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST)
+    if(NOT OMARCHYKIT_BUILD_AGENT_MESH)
+        message(FATAL_ERROR "PlaylistReviewTrust requires OMARCHYKIT_BUILD_AGENT_MESH=ON")
+    endif()
+    add_library(omarchy_kit_playlist_review_trust STATIC
+        include/omarchy_kit/agent_mesh/playlist_review_trust.hpp
+        src/agent_mesh/playlist_review_trust.cpp
+    )
+    add_library(OmarchyKit::PlaylistReviewTrust ALIAS omarchy_kit_playlist_review_trust)
+    set_target_properties(omarchy_kit_playlist_review_trust PROPERTIES EXPORT_NAME PlaylistReviewTrust)
+    target_link_libraries(omarchy_kit_playlist_review_trust PUBLIC OmarchyKit::AgentMesh)
+    omarchy_kit_apply_hardening(omarchy_kit_playlist_review_trust)
+    list(APPEND OMARCHYKIT_EXPORT_TARGETS omarchy_kit_playlist_review_trust)
 endif()
 
 # ----------------------------------------------------------------------------
@@ -506,6 +524,12 @@ if(OMARCHYKIT_BUILD_TESTS)
         omarchy_kit_add_test_exe(omarchy_kit_agent_mesh_tests tests/test_agent_mesh.cpp)
         target_link_libraries(omarchy_kit_agent_mesh_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
         add_test(NAME omarchy_kit_agent_mesh_tests COMMAND omarchy_kit_agent_mesh_tests)
+    endif()
+
+    if(OMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST)
+        omarchy_kit_add_test_exe(omarchy_kit_playlist_review_tests tests/test_playlist_review_trust.cpp)
+        target_link_libraries(omarchy_kit_playlist_review_tests PRIVATE OmarchyKit::PlaylistReviewTrust Qt6::Test)
+        add_test(NAME omarchy_kit_playlist_review_tests COMMAND omarchy_kit_playlist_review_tests)
     endif()
 
     if(OMARCHYKIT_BUILD_MESHD)
