@@ -6,6 +6,7 @@
 #include "omarchy_kit/crypto/jcs_canonicalizer.hpp"
 #include "omarchy_kit/crypto/media_companion_wire.hpp"
 #include "omarchy_kit/crypto/peer_key_store.hpp"
+#include "omarchy_kit/crypto/playlist_handoff_wire.hpp"
 #include "omarchy_kit/crypto/pqc_primitives.hpp"
 #include "omarchy_kit/crypto/receipt_signer.hpp"
 #include "omarchy_kit/crypto/sealed_box.hpp"

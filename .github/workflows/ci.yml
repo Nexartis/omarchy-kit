@@ -96,7 +96,7 @@ jobs:
 
       - name: Configure and build (RelWithDebInfo, ASan + UBSan)
         run: |
-          su tester -c 'cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOMARCHYKIT_SANITIZERS=ON -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF && cmake --build build-asan -j"$(nproc)"'
+          su tester -c 'cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOMARCHYKIT_SANITIZERS=ON -DOMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST=ON -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF && cmake --build build-asan -j"$(nproc)"'
 
       - name: Run CTest suite under ASan + UBSan + LSan
         run: |
