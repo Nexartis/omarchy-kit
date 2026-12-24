@@ -2079,7 +2079,7 @@ def parse_args() -> argparse.Namespace:
         default=default_binary(
             "AURISD_BIN",
             [
-                str(REPO_ROOT.parent / "auris-omarchy-voyager-suite" / "build" / "core" / "aurisd"),
+                str(REPO_ROOT.parent / "voyagersuite-link" / "build" / "core" / "aurisd"),
                 "~/.local/bin/aurisd",
                 "aurisd",
             ],
@@ -2090,7 +2090,7 @@ def parse_args() -> argparse.Namespace:
         default=default_binary(
             "AURIS_CORE_BIN",
             [
-                str(REPO_ROOT.parent / "auris-omarchy-voyager-suite" / "build" / "core" / "auris-core"),
+                str(REPO_ROOT.parent / "voyagersuite-link" / "build" / "core" / "auris-core"),
                 "~/.local/bin/auris-core",
                 "auris-core",
             ],
