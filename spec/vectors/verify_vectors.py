@@ -662,6 +662,39 @@ def verify_media_companion_v1_vectors() -> None:
     assert live_ids & tomb_ids
 
 
+def verify_playlist_handoff_v1_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "agent_collab_handoff_v1.json").read_text(encoding="utf-8"))
+    assert doc.get("_license") == "MIT"
+    assert doc.get("schema_bundle") == "omarchy.agent-collab-handoff-vectors/v1"
+
+    limits = doc["limits"]
+    assert limits["playlist_handoff_max_bytes"] == 65536
+    assert limits["playlist_handoff_max_items"] == 100
+    assert limits["playlist_handoff_max_markers_per_item"] == 20
+    assert limits["intent_brief_max_chars"] == 2048
+
+    enums = doc["closed_enums"]
+    ho = doc["valid_playlist_handoff_v1"]
+    assert ho["schema_version"] == "omarchy.playlist-handoff/v1"
+    assert ho["target_app"] in enums["target_app"]
+    assert ho["specialist_intent"] in enums["specialist_intent"]
+    assert len(ho["intent_brief"]) <= limits["intent_brief_max_chars"]
+    assert len(json.dumps(ho, separators=(",", ":")).encode("utf-8")) <= limits["playlist_handoff_max_bytes"]
+    assert sha256_hex(jcs_canonicalize(ho)) == "45f0075e58d845d175f3e6f8fb1d5519a7685dab11b3c00823327490ada22ade"
+    pl = ho["playlist"]
+    assert pl["item_count"] == len(pl["items"]) <= limits["playlist_handoff_max_items"]
+    for item in pl["items"]:
+        assert re.fullmatch(r"[0-9a-f]{64}", item["asset_sha256"])
+        assert item["media_type"] in enums["media_type"]
+        assert item["screening_verdict"] in enums["screening_verdict"]
+        markers = item.get("screening_markers", [])
+        assert len(markers) <= limits["playlist_handoff_max_markers_per_item"]
+        for mk in markers:
+            assert mk["verdict"] in enums["screening_verdict"]
+            if "range_end_ms" in mk and mk["range_end_ms"] is not None:
+                assert mk["range_end_ms"] > mk["position_ms"]
+
+
 def main() -> int:
     verify_xwing_vectors()
     verify_jcs_vectors()
@@ -671,8 +704,9 @@ def main() -> int:
     verify_a2a_agent_card_v1_vectors()
     verify_vault_wire_v1_vectors()
     verify_media_companion_v1_vectors()
+    verify_playlist_handoff_v1_vectors()
     print(
-        f"PASS: all 8 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
+        f"PASS: all 9 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
     )
     return 0
 
