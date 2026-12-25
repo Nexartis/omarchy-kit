@@ -88,7 +88,7 @@ private slots:
         const SqliteOpenResult okRes = store.open(stdOpts);
         QVERIFY2(okRes.ok, qPrintable(okRes.message));
         QVERIFY(timer.elapsed() < 300);
-        QCOMPARE(store.schemaVersion(), 2);
+        QCOMPARE(store.schemaVersion(), 3);
 
         // Verify DB and any newly created WAL/SHM sidecars are strictly 0600 immediately after open.
         for (const QString &dbArtifact : {
@@ -1160,7 +1160,7 @@ private slots:
             SqliteStore seedStore;
             const SqliteOpenResult open1 = seedStore.open(opts);
             QVERIFY2(open1.ok, qPrintable(open1.message));
-            QCOMPARE(seedStore.schemaVersion(), 2);
+            QCOMPARE(seedStore.schemaVersion(), 3);
 
             ThreadRow thr;
             thr.threadId = QStringLiteral("thr_pre_mig");
@@ -1222,7 +1222,7 @@ private slots:
         SqliteStore migrated;
         const SqliteOpenResult open2 = migrated.open(opts);
         QVERIFY2(open2.ok, qPrintable(open2.message));
-        QCOMPARE(migrated.schemaVersion(), 2);
+        QCOMPARE(migrated.schemaVersion(), 3);
 
         // Pre-existing v1 data survived cleanly.
         const auto survivedThr = migrated.getThread(QStringLiteral("thr_pre_mig"));
@@ -1913,7 +1913,7 @@ private slots:
         QVERIFY2(verifyAgentCard(combined, signer.ed25519PubkeyB64(), mlPub, &cardErr), qPrintable(cardErr));
         QVERIFY(!combined.contains(QStringLiteral("url")));
         QVERIFY(!combined.contains(QStringLiteral("protocolVersion")));
-        QCOMPARE(combined.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
+        QCOMPARE(combined.value(QStringLiteral("version")).toString(), QStringLiteral("0.4.0"));
         const QJsonObject combIface = combined.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject();
         QCOMPARE(
             combIface.value(QStringLiteral("url")).toString(),
@@ -4063,7 +4063,7 @@ private slots:
                 const QJsonObject nonUiHealth = daemon.dispatchRpc(m, QJsonObject{}, 1, normalPeer).value(QStringLiteral("result")).toObject();
                 QVERIFY(!nonUiHealth.contains(QStringLiteral("active_context_id")));
                 QCOMPARE(nonUiHealth.value(QStringLiteral("redacted")).toBool(), true);
-                QCOMPARE(nonUiHealth.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
+                QCOMPARE(nonUiHealth.value(QStringLiteral("version")).toString(), QStringLiteral("0.4.0"));
 
                 const QJsonObject uiHealth = daemon.dispatchRpc(m, QJsonObject{}, 2, trustedUi).value(QStringLiteral("result")).toObject();
                 QCOMPARE(uiHealth.value(QStringLiteral("active_context_id")).toString(), QStringLiteral("healthcare"));
@@ -4117,7 +4117,7 @@ private slots:
                 const QJsonObject card = AgentsDirProjection::projectCombinedWellKnownCard(dir, signer);
                 QString cardErr;
                 QVERIFY2(verifyAgentCard(card, signer.ed25519PubkeyB64(), mlPub, &cardErr), qPrintable(cardErr));
-                QCOMPARE(card.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
+                QCOMPARE(card.value(QStringLiteral("version")).toString(), QStringLiteral("0.4.0"));
                 const QJsonArray skills = card.value(QStringLiteral("skills")).toArray();
                 QVERIFY(!skills.isEmpty());
                 for (const QJsonValue &sv : skills) {
@@ -4208,6 +4208,440 @@ private slots:
             QVERIFY(!gate.resolveExceptionGate(ch.challengeId, ch.nonce, GateResolutionAction::Deny, uiPeer).allowed);
             fakeClock += 20000;
             QVERIFY(gate.pruneExpired(fakeClock) >= 1);
+        }
+    }
+
+    void testWave31ConsentGrantsBatchGateDoorRoutingAndMcp() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        // 1. ConsentStore: default "observe", strict schema/type validation, writeAtomicFile error handling
+        {
+            const QString cDir = tmp.path() + QStringLiteral("/consent");
+            QVERIFY(QDir().mkpath(cDir));
+            ConsentStore cs(cDir, QStringLiteral("omarchy-rocks"));
+            const AgentConsentRecord defRec = cs.read();
+            QCOMPARE(defRec.decision, QStringLiteral("pending"));
+            QCOMPARE(defRec.defaultMode, QStringLiteral("observe"));
+            QVERIFY(!defRec.isGranted());
+
+            // Corrupt / wrong version / wrong types MUST fail closed to safe deny default!
+            for (const QByteArray &badJson : {
+                     QByteArrayLiteral("{\"version\":2,\"decision\":\"granted\",\"defaultMode\":\"autopilot\",\"scopes\":{\"os_agent_acp\":true}}"),
+                     QByteArrayLiteral("{\"version\":1,\"decision\":\"bogus\",\"defaultMode\":\"codrive\",\"scopes\":{}}"),
+                     QByteArrayLiteral("{\"version\":1,\"decision\":\"granted\",\"defaultMode\":\"invalid\",\"scopes\":{}}"),
+                     QByteArrayLiteral("{\"version\":1,\"decision\":\"granted\",\"defaultMode\":\"codrive\",\"scopes\":{\"safe_local_writes\":\"yes\"}}"),
+                     QByteArrayLiteral("{\"version\":1,\"decision\":\"granted\",\"defaultMode\":\"codrive\",\"scopes\":[]}"),
+                     QByteArrayLiteral("not json"),
+                 }) {
+                QVERIFY(FsUtil::writeAtomicFile(cs.filePath(), badJson, true));
+                const AgentConsentRecord parsed = cs.read();
+                QCOMPARE(parsed.decision, QStringLiteral("pending"));
+                QCOMPARE(parsed.defaultMode, QStringLiteral("observe"));
+                QVERIFY(!parsed.scopeOsAgentAcp);
+                QVERIFY(!parsed.scopeSafeLocalWrites);
+            }
+
+            // Write failure (parent path is a regular file, not a directory) MUST return safe fallback & nullopt
+            const QString blockerFile = tmp.path() + QStringLiteral("/not_a_dir");
+            QVERIFY(FsUtil::writeAtomicFile(blockerFile, QByteArrayLiteral("x"), true));
+            ConsentStore badPathStore(blockerFile, QStringLiteral("squircle"));
+            QString wErr;
+            QVERIFY(!badPathStore.tryWrite(defRec, &wErr).has_value());
+            bool writeOk = true;
+            const AgentConsentRecord failedGrant = badPathStore.write(
+                AgentConsentRecord{1, QStringLiteral("granted"), QStringLiteral("autopilot"), {}, {}, true, true, true, true, {}, true, {}},
+                &writeOk,
+                &wErr
+            );
+            QVERIFY(!writeOk);
+            QVERIFY(!failedGrant.isGranted());
+            QCOMPARE(failedGrant.defaultMode, QStringLiteral("observe"));
+        }
+
+        // 2. RuntimeGrantStore: listGrants expired filtering, atomic consumeGrantBudget, mintAttenuatedHandbackGrant
+        SqliteStore store;
+        SqliteStoreOpenOptions opts;
+        opts.dbPath = tmp.path() + QStringLiteral("/wave31.db");
+        opts.contextId = QStringLiteral("personal");
+        opts.privacyTier = PrivacyTier::Standard;
+        QVERIFY(store.open(opts).ok);
+        QCOMPARE(store.schemaVersion(), 3);
+
+        RuntimeGrantStore grantStore(&store);
+        const ReceiptSigner issuer = ReceiptSigner::generateEphemeral(
+            QStringLiteral("did:omarchy:meshd:test"),
+            QStringLiteral("k:meshd"),
+            false
+        );
+
+        const qint64 t0 = 1798156800000LL;
+        MintRuntimeGrantRequest activeReq;
+        activeReq.subjectId = QStringLiteral("mcp.sock");
+        activeReq.missionId = QStringLiteral("m-active");
+        activeReq.capabilities = {QStringLiteral("tools:call")};
+        activeReq.expiresInMs = 60000;
+        const auto activeGrant = grantStore.mintLocalGrant(activeReq, issuer, t0);
+        QVERIFY(activeGrant.has_value());
+
+        MintRuntimeGrantRequest expiredReq = activeReq;
+        expiredReq.missionId = QStringLiteral("m-expired");
+        expiredReq.expiresInMs = 1000;
+        const auto expiredGrant = grantStore.mintLocalGrant(expiredReq, issuer, t0);
+        QVERIFY(expiredGrant.has_value());
+
+        // At t0 + 1000 (exact equality `now >= expires_at_ms`), expiredGrant MUST be filtered out!
+        QCOMPARE(grantStore.listGrants(false, 100, false, t0 + 1000).size(), 1);
+        QCOMPARE(grantStore.listGrants(false, 100, false, t0 + 1000).first().grantId, activeGrant->grantId);
+        QCOMPARE(grantStore.listGrants(false, 100, true, t0 + 1000).size(), 2);
+
+        // Mint bounded Tier 1 handback grant (maxOps = 4) and test monotonic child budgets + atomic consumeGrantBudget
+        MintHandbackGrantRequest hbReq;
+        hbReq.delegateDid = QStringLiteral("did:omarchy:agent:open-creator-studio:vela");
+        hbReq.audience = QStringLiteral("open-creator-studio:vela");
+        hbReq.scopes = {QStringLiteral("mcp.tool:batch_master"), QStringLiteral("studio:render_timeline")};
+        hbReq.ttlMs = 10000;
+        hbReq.maxOps = 4;
+        hbReq.txnContextHash = QString(64, QLatin1Char('c'));
+        QString mintErr;
+        const auto handbackGrant = grantStore.mintAttenuatedHandbackGrant(hbReq, issuer, t0, &mintErr);
+        QVERIFY2(handbackGrant.has_value(), qPrintable(mintErr));
+
+        // Equality expiry MUST fail closed (`now == expiresAtMs`)
+        QString budgetErr;
+        QVERIFY(!grantStore.consumeGrantBudget(handbackGrant->grantId, t0 + 10000, &budgetErr));
+        QCOMPARE(budgetErr, QStringLiteral("grant_expired"));
+
+        int remaining = -1;
+        QVERIFY2(grantStore.consumeGrantBudget(handbackGrant->grantId, t0 + 100, &budgetErr, &remaining), qPrintable(budgetErr));
+        QCOMPARE(remaining, 3);
+
+        // Child attenuated handback: valid monotonic budget (maxOps = 2 <= remaining 3) succeeds!
+        const ReceiptSigner velaSigner = ReceiptSigner::generateEphemeral(
+            hbReq.delegateDid, QStringLiteral("k:vela"), false
+        );
+        MintHandbackGrantRequest childReq;
+        childReq.delegateDid = QStringLiteral("did:omarchy:agent:uploader");
+        childReq.audience = hbReq.audience;
+        childReq.scopes = {QStringLiteral("studio:render_timeline")};
+        childReq.ttlMs = 5000;
+        childReq.maxOps = 2;
+        childReq.parentGrant = *handbackGrant;
+        const auto childGrant = grantStore.mintAttenuatedHandbackGrant(childReq, velaSigner, t0 + 150, &mintErr);
+        QVERIFY2(childGrant.has_value(), qPrintable(mintErr));
+
+        // Conflicting rootGrantRef MUST NOT detach child from parentGrant!
+        MintHandbackGrantRequest detachReq = childReq;
+        detachReq.rootGrantRef = QStringLiteral("rg_unrelated_root");
+        QVERIFY(!grantStore.mintAttenuatedHandbackGrant(detachReq, velaSigner, t0 + 150, &mintErr).has_value());
+
+        // Child budget widening beyond parent's remaining ops (4 > 3) MUST fail closed!
+        MintHandbackGrantRequest widenBudgetReq = childReq;
+        widenBudgetReq.maxOps = 4;
+        QVERIFY(!grantStore.mintAttenuatedHandbackGrant(widenBudgetReq, velaSigner, t0 + 150, &mintErr).has_value());
+        QCOMPARE(mintErr, QStringLiteral("child_grant_budget_widening"));
+
+        // Scope widening against parent MUST fail closed!
+        MintHandbackGrantRequest widenReq = childReq;
+        widenReq.scopes = {QStringLiteral("studio:publish_public")};
+        QVERIFY(!grantStore.mintAttenuatedHandbackGrant(widenReq, velaSigner, t0 + 150, &mintErr).has_value());
+
+        // Consume remaining 3 ops on parent -> 5th op fails closed; minting child on exhausted parent MUST fail closed!
+        QVERIFY(grantStore.consumeGrantBudget(handbackGrant->grantId, t0 + 200, &budgetErr, &remaining));
+        QCOMPARE(remaining, 2);
+        QVERIFY(grantStore.consumeGrantBudget(handbackGrant->grantId, t0 + 210, &budgetErr, &remaining));
+        QCOMPARE(remaining, 1);
+        QVERIFY(grantStore.consumeGrantBudget(handbackGrant->grantId, t0 + 220, &budgetErr, &remaining));
+        QCOMPARE(remaining, 0);
+        QVERIFY(!grantStore.consumeGrantBudget(handbackGrant->grantId, t0 + 230, &budgetErr, &remaining));
+        QCOMPARE(budgetErr, QStringLiteral("grant_budget_exhausted"));
+
+        MintHandbackGrantRequest exhaustedChildReq = childReq;
+        exhaustedChildReq.maxOps = 1;
+        QVERIFY(!grantStore.mintAttenuatedHandbackGrant(exhaustedChildReq, velaSigner, t0 + 250, &mintErr).has_value());
+        QCOMPARE(mintErr, QStringLiteral("parent_grant_budget_exhausted"));
+
+        // Revoking root immediately invalidates child budget consumption!
+        QVERIFY(grantStore.revokeGrant(handbackGrant->grantId, QStringLiteral("operator_revoked"), &issuer, t0 + 400).ok);
+        QVERIFY(!grantStore.consumeGrantBudget(childGrant->grantId, t0 + 500, &budgetErr));
+        QCOMPARE(budgetErr, QStringLiteral("grant_revoked"));
+
+        // 3. ActionGate: Tier 1 SessionBatchGrant + McpServer _meta.authority_grant_chain + fail-closed TaintLatch
+        qint64 fakeClock = t0;
+        ActionGate gate(&store, &issuer, [&fakeClock]() { return fakeClock; });
+        GateChallengeRequest sbReq;
+        sbReq.tier = GateTier::SessionBatchGrant;
+        sbReq.actionKind = QStringLiteral("batch_master");
+        sbReq.riskClass = QStringLiteral("write");
+        sbReq.scope = QStringLiteral("mcp.tool:batch_master");
+        sbReq.scopes = {QStringLiteral("mcp.tool:batch_master")};
+        sbReq.maxOps = 2;
+        sbReq.audience = QStringLiteral("open-creator-studio:vela");
+        sbReq.originApp = QStringLiteral("omarchy-rocks");
+        sbReq.targetApp = QStringLiteral("open-creator-studio");
+        const GateChallenge sbCh = gate.createChallenge(sbReq);
+        QVERIFY(sbCh.challengeId.startsWith(QStringLiteral("sb_")));
+
+        // InlineElicitation MUST refuse SessionBatchGrant
+        QVERIFY(!gate.resolveInlineElicitation(sbCh.challengeId, sbCh.nonce, GateResolutionAction::Approve).ok);
+
+        PeerProvenance trustedUi;
+        trustedUi.verified = true;
+        trustedUi.uid = ::geteuid();
+        trustedUi.pid = 4242;
+        trustedUi.isTrustedUiScope = true;
+
+        // <400ms arming delay rejected
+        QVERIFY(!gate.resolveSessionBatchGrant(sbCh.challengeId, sbCh.nonce, GateResolutionAction::Approve, trustedUi).ok);
+        fakeClock += 450;
+        const GateVerdict sbApproved = gate.resolveSessionBatchGrant(sbCh.challengeId, sbCh.nonce, GateResolutionAction::Approve, trustedUi);
+        QVERIFY2(sbApproved.ok && sbApproved.allowed, qPrintable(sbApproved.reason));
+        // Replay rejected
+        QVERIFY(!gate.resolveSessionBatchGrant(sbCh.challengeId, sbCh.nonce, GateResolutionAction::Approve, trustedUi).ok);
+
+        // McpServer SessionBatchGrant evaluation with _meta.authority_grant_chain
+        MintHandbackGrantRequest mcpHbReq;
+        mcpHbReq.delegateDid = QStringLiteral("did:omarchy:agent:open-creator-studio:vela");
+        mcpHbReq.audience = QStringLiteral("open-creator-studio:vela");
+        mcpHbReq.scopes = {QStringLiteral("mcp.tool:batch_master")};
+        mcpHbReq.ttlMs = 10000;
+        mcpHbReq.maxOps = 2;
+        const auto mcpGrant = grantStore.mintAttenuatedHandbackGrant(mcpHbReq, issuer, t0, &mintErr);
+        QVERIFY2(mcpGrant.has_value(), qPrintable(mintErr));
+
+        AppIdentity srvId;
+        srvId.appId = QStringLiteral("open-creator-studio");
+        srvId.version = QStringLiteral("0.5.0");
+        McpServer mcp(srvId, &store, &gate);
+        mcp.setRuntimeGrantStore(&grantStore);
+        mcp.setDelegationKeyResolver(
+            [&](const QString &did) {
+                PinnedSignerKey k;
+                if (did == issuer.signerDid()) {
+                    k.found = true;
+                    k.ed25519PubkeyB64 = issuer.ed25519PubkeyB64();
+                }
+                return k;
+            },
+            QStringLiteral("open-creator-studio:vela")
+        );
+        McpToolSpec batchSpec;
+        batchSpec.name = QStringLiteral("batch_master");
+        batchSpec.gateTier = GateTier::SessionBatchGrant;
+        batchSpec.readOnlyHint = false;
+        mcp.registerTool(batchSpec, [](const QString &, const QJsonObject &, const McpRequestContext &) {
+            return McpServer::makeCompleted(QJsonObject{{QStringLiteral("ok"), true}});
+        });
+
+        McpRequestContext mCtx;
+        mCtx.protocolVersion = QString::fromLatin1(kMcpVersion2026);
+        mCtx.callerId = QStringLiteral("vela-agent");
+        mCtx.nowMsOverride = t0 + 100;
+
+        auto callBatch = [&](const QJsonArray &chainArr, const std::shared_ptr<TaintLatch> &taint = nullptr, qint64 nowOverride = 0) {
+            McpRequestContext c = mCtx;
+            c.taintLatch = taint;
+            if (nowOverride > 0) c.nowMsOverride = nowOverride;
+            QJsonObject meta{{QString::fromLatin1(kMcpMetaProtocolVersion), QString::fromLatin1(kMcpVersion2026)}};
+            if (!chainArr.isEmpty()) {
+                meta.insert(QString::fromLatin1(kMcpMetaAuthorityGrantChain), chainArr);
+            }
+            const QJsonObject req{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), 1},
+                {QStringLiteral("method"), QStringLiteral("tools/call")},
+                {QStringLiteral("params"), QJsonObject{
+                    {QStringLiteral("name"), QStringLiteral("batch_master")},
+                    {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("clip"), 1}}},
+                    {QStringLiteral("_meta"), meta},
+                }},
+            };
+            return mcp.handleJsonRpc(req, c);
+        };
+
+        // Missing chain -> fails closed to ExceptionGate!
+        const QJsonObject noChainResp = callBatch(QJsonArray{});
+        QCOMPARE(noChainResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool(), true);
+
+        // TaintLatch active -> MUST fail closed to ExceptionGate EVEN WITH valid chain!
+        auto tainted = std::make_shared<TaintLatch>();
+        tainted->observe(ContextTaintLevel::UntrustedQuarantined, QStringLiteral("rc-external"));
+        const QJsonObject taintDenied = callBatch(QJsonArray{mcpGrant->toJson()}, tainted);
+        QCOMPARE(taintDenied.value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool(), true);
+        const QString taintText = taintDenied.value(QStringLiteral("result")).toObject().value(QStringLiteral("content")).toArray().first().toObject().value(QStringLiteral("text")).toString();
+        QVERIFY(taintText.contains(QStringLiteral("\"taint_escalated\":true")));
+
+        // Exact expiry equality (`now == expires_at_ms`) -> fails closed to ExceptionGate!
+        const QJsonObject eqExpDenied = callBatch(QJsonArray{mcpGrant->toJson()}, nullptr, t0 + 10000);
+        QCOMPARE(eqExpDenied.value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool(), true);
+
+        // Valid chain consumes budget 1/2 and 2/2 -> succeeds; 3/2 fails closed to ExceptionGate!
+        QCOMPARE(callBatch(QJsonArray{mcpGrant->toJson()}).value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool(), false);
+        QCOMPARE(callBatch(QJsonArray{mcpGrant->toJson()}).value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool(), false);
+        const QJsonObject thirdDenied = callBatch(QJsonArray{mcpGrant->toJson()});
+        QCOMPARE(thirdDenied.value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool(), true);
+        const QString thirdText = thirdDenied.value(QStringLiteral("result")).toObject().value(QStringLiteral("content")).toArray().first().toObject().value(QStringLiteral("text")).toString();
+        QVERIFY(thirdText.contains(QStringLiteral("grant_budget_exhausted")));
+
+        // 4. DoorPresenceRegistry: priority order + CLI Tier-1-only + Privacy Hard-Stop
+        {
+            const QString shieldDir = tmp.path() + QStringLiteral("/shield.d");
+            QVERIFY(FsUtil::ensurePrivateDir0700(shieldDir));
+
+            ActiveWindowInfo mockActiveWin;
+            qint64 doorNow = t0;
+            DoorPresenceRegistry reg(
+                [&]() { return mockActiveWin; },
+                [](qint64 pid, uint64_t) { return pid > 0; },
+                [&]() { return doorNow; }
+            );
+
+            PeerProvenance rocksPeer;
+            rocksPeer.verified = true;
+            rocksPeer.uid = ::geteuid();
+            rocksPeer.pid = 1001;
+            rocksPeer.isTrustedUiScope = true;
+
+            PeerProvenance squirclePeer = rocksPeer;
+            squirclePeer.pid = 1002;
+
+            PeerProvenance overlayPeer = rocksPeer;
+            overlayPeer.pid = 1003;
+
+            PeerProvenance cliPeer;
+            cliPeer.verified = true;
+            cliPeer.uid = ::geteuid();
+            cliPeer.pid = 1004;
+            cliPeer.isTrustedUiScope = false;
+
+            // Non-UI peer CANNOT register a desktop_app door!
+            DoorRegistration badDesktop;
+            badDesktop.appId = QStringLiteral("squircle");
+            badDesktop.surfaceKind = QStringLiteral("desktop_app");
+            QVERIFY(!reg.registerDoor(badDesktop, cliPeer).has_value());
+
+            // Register Rocks (origin), Squircle, Overlay (Auris), and CLI (Tier 1 only)
+            DoorRegistration dRocks;
+            dRocks.doorId = QStringLiteral("door_rocks");
+            dRocks.appId = QStringLiteral("omarchy-rocks");
+            dRocks.windowClass = QStringLiteral("omarchy-rocks");
+            QVERIFY(reg.registerDoor(dRocks, rocksPeer).has_value());
+
+            DoorRegistration dSquircle;
+            dSquircle.doorId = QStringLiteral("door_squircle");
+            dSquircle.appId = QStringLiteral("squircle");
+            dSquircle.windowClass = QStringLiteral("squircle");
+            QVERIFY(reg.registerDoor(dSquircle, squirclePeer).has_value());
+
+            DoorRegistration dOverlay;
+            dOverlay.doorId = QStringLiteral("door_auris");
+            dOverlay.appId = QStringLiteral("auris");
+            dOverlay.surfaceKind = QStringLiteral("overlay");
+            QVERIFY(reg.registerDoor(dOverlay, overlayPeer).has_value());
+
+            DoorRegistration dCli;
+            dCli.doorId = QStringLiteral("door_cli");
+            dCli.appId = QStringLiteral("omarchy-cli");
+            dCli.surfaceKind = QStringLiteral("cli");
+            dCli.supportsTier2 = true; // MUST be forced false!
+            const auto cliReg = reg.registerDoor(dCli, cliPeer);
+            QVERIFY(cliReg.has_value());
+            QCOMPARE(cliReg->supportsTier2, false);
+
+            // Priority 1: focused Hyprland window (Squircle) wins over origin (Rocks)!
+            mockActiveWin = ActiveWindowInfo{true, 1002, QStringLiteral("squircle")};
+            DoorSelectRequest sReq;
+            sReq.tier = GateTier::ExceptionGate;
+            sReq.originApp = QStringLiteral("omarchy-rocks");
+            sReq.lockDir = shieldDir;
+            auto sel = reg.selectActiveDoor(sReq);
+            QVERIFY(sel.ok);
+            QCOMPARE(sel.selectionReason, QStringLiteral("focused_window"));
+            QCOMPARE(sel.door->doorId, QStringLiteral("door_squircle"));
+
+            // Priority 2: no focused door -> originApp (Rocks) wins!
+            mockActiveWin = ActiveWindowInfo{false, -1, {}};
+            sel = reg.selectActiveDoor(sReq);
+            QVERIFY(sel.ok);
+            QCOMPARE(sel.selectionReason, QStringLiteral("origin_app"));
+            QCOMPARE(sel.door->doorId, QStringLiteral("door_rocks"));
+
+            // Priority 3: unknown origin -> fallback overlay (Auris) wins!
+            sReq.originApp = QStringLiteral("unregistered-app");
+            sel = reg.selectActiveDoor(sReq);
+            QVERIFY(sel.ok);
+            QCOMPARE(sel.selectionReason, QStringLiteral("fallback_overlay"));
+            QCOMPARE(sel.door->doorId, QStringLiteral("door_auris"));
+
+            // Priority 4: only CLI door left -> Tier 1 allowed ONLY with opt-in, Tier 2 NEVER allowed!
+            QVERIFY(reg.unregister(QStringLiteral("door_rocks"), rocksPeer));
+            QVERIFY(reg.unregister(QStringLiteral("door_squircle"), squirclePeer));
+            QVERIFY(reg.unregister(QStringLiteral("door_auris"), overlayPeer));
+
+            sReq.tier = GateTier::ExceptionGate;
+            sReq.allowCliFallbackForTier1 = true;
+            sel = reg.selectActiveDoor(sReq);
+            QVERIFY(!sel.ok);
+            QCOMPARE(sel.errorCode, QStringLiteral("no_eligible_door"));
+
+            sReq.tier = GateTier::SessionBatchGrant;
+            sReq.allowCliFallbackForTier1 = true;
+            sel = reg.selectActiveDoor(sReq);
+            QVERIFY(sel.ok);
+            QCOMPARE(sel.selectionReason, QStringLiteral("cli_tier1_fallback"));
+            QCOMPARE(sel.door->doorId, QStringLiteral("door_cli"));
+
+            // Privacy Hard-Stop: local_only, existence_hidden, active flock, or unreadable shield dir!
+            sReq.activePrivacyTier = PrivacyTier::LocalOnly;
+            sel = reg.selectActiveDoor(sReq);
+            QVERIFY(!sel.ok);
+            QCOMPARE(sel.errorCode, QStringLiteral("approval_routing_privacy_blocked"));
+
+            sReq.activePrivacyTier = PrivacyTier::Standard;
+            sReq.existenceHidden = true;
+            sel = reg.selectActiveDoor(sReq);
+            QVERIFY(!sel.ok);
+            QCOMPARE(sel.errorCode, QStringLiteral("approval_routing_privacy_blocked"));
+
+            sReq.existenceHidden = false;
+            PrivacyShieldLock activeLock(shieldDir);
+            QVERIFY(activeLock.acquire(QStringLiteral("s-lock"), QStringLiteral("personal"), PrivacyTier::LocalOnly));
+            sel = reg.selectActiveDoor(sReq);
+            QVERIFY(!sel.ok);
+            QCOMPARE(sel.errorCode, QStringLiteral("approval_routing_privacy_blocked"));
+            activeLock.release();
+
+            const QString badShieldDir = tmp.path() + QStringLiteral("/unreadable_shield.d");
+            QVERIFY(QDir().mkpath(badShieldDir));
+            QCOMPARE(::chmod(QFile::encodeName(badShieldDir).constData(), 0000), 0);
+            sReq.lockDir = badShieldDir;
+            sel = reg.selectActiveDoor(sReq);
+            QCOMPARE(::chmod(QFile::encodeName(badShieldDir).constData(), 0700), 0);
+            QVERIFY(!sel.ok);
+            QCOMPARE(sel.errorCode, QStringLiteral("approval_routing_privacy_blocked"));
+
+            // Missing (ENOENT) lockDir MUST fail closed!
+            sReq.lockDir = tmp.path() + QStringLiteral("/missing_shield.d");
+            sel = reg.selectActiveDoor(sReq);
+            QVERIFY(!sel.ok);
+            QCOMPARE(sel.errorCode, QStringLiteral("approval_routing_privacy_blocked"));
+
+            // Loose permissions (0755) lockDir MUST fail closed!
+            const QString looseShieldDir = tmp.path() + QStringLiteral("/loose_shield.d");
+            QVERIFY(QDir().mkpath(looseShieldDir));
+            QCOMPARE(::chmod(QFile::encodeName(looseShieldDir).constData(), 0755), 0);
+            sReq.lockDir = looseShieldDir;
+            sel = reg.selectActiveDoor(sReq);
+            QVERIFY(!sel.ok);
+            QCOMPARE(sel.errorCode, QStringLiteral("approval_routing_privacy_blocked"));
+
+            // Symlink lockDir MUST fail closed!
+            const QString symShieldDir = tmp.path() + QStringLiteral("/sym_shield.d");
+            QCOMPARE(::symlink(QFile::encodeName(shieldDir).constData(), QFile::encodeName(symShieldDir).constData()), 0);
+            sReq.lockDir = symShieldDir;
+            sel = reg.selectActiveDoor(sReq);
+            QVERIFY(!sel.ok);
+            QCOMPARE(sel.errorCode, QStringLiteral("approval_routing_privacy_blocked"));
         }
     }
 };

@@ -6,7 +6,7 @@ Rectangle {
     id: root
 
     property string text: ""
-    property string variant: "subtle" // "live", "standby", "ch", "cubi", "aimv", "showrunner", "ocme", "did", "accent", "subtle", "mono"
+    property string variant: "subtle" // "live", "danger", "standby", "ch", "cubi", "aimv", "showrunner", "ocme", "did", "accent", "subtle", "mono"
     property bool pulsing: variant === "live"
     property int maxWidth: 0
     property bool compact: variant === "cubi" || variant === "aimv" || variant === "showrunner"
@@ -23,6 +23,8 @@ Rectangle {
     color: {
         if (variant === "live")
             return Qt.rgba(Tokens.liveGreen.r, Tokens.liveGreen.g, Tokens.liveGreen.b, 0.14)
+        if (variant === "danger")
+            return Qt.rgba(Tokens.liveColor.r, Tokens.liveColor.g, Tokens.liveColor.b, 0.16)
         if (variant === "did")
             return Qt.rgba(Tokens.liveGreen.r, Tokens.liveGreen.g, Tokens.liveGreen.b, 0.10)
         if (variant === "cubi")
@@ -46,6 +48,8 @@ Rectangle {
     border.color: {
         if (variant === "live")
             return Qt.rgba(Tokens.liveGreen.r, Tokens.liveGreen.g, Tokens.liveGreen.b, 0.42)
+        if (variant === "danger")
+            return Qt.rgba(Tokens.liveColor.r, Tokens.liveColor.g, Tokens.liveColor.b, 0.50)
         if (variant === "did")
             return Qt.rgba(Tokens.liveGreen.r, Tokens.liveGreen.g, Tokens.liveGreen.b, 0.45)
         if (variant === "showrunner")
@@ -63,11 +67,11 @@ Rectangle {
         spacing: 5
 
         Rectangle {
-            visible: root.variant === "live"
+            visible: root.variant === "live" || root.variant === "danger"
             implicitWidth: 6
             implicitHeight: 6
             radius: 3
-            color: Tokens.liveGreen
+            color: root.variant === "danger" ? Tokens.liveColor : Tokens.liveGreen
 
             SequentialAnimation on opacity {
                 running: root.visible && root.pulsing
@@ -78,20 +82,22 @@ Rectangle {
         }
 
         Text {
-            Layout.maximumWidth: root.maxWidth > 0 ? Math.max(24, root.maxWidth - (root.variant === "live" ? 24 : 12)) : 10000
+            Layout.maximumWidth: root.maxWidth > 0 ? Math.max(24, root.maxWidth - ((root.variant === "live" || root.variant === "danger") ? 24 : 12)) : 10000
             textFormat: Text.PlainText
             text: root.text
             elide: Text.ElideRight
-            font.family: (root.compact || root.variant === "mono" || root.variant === "live")
+            font.family: (root.compact || root.variant === "mono" || root.variant === "live" || root.variant === "danger")
                          ? Tokens.monoFamily : Tokens.sansFamily
             font.pixelSize: root.compact ? Tokens.fontMeta : Tokens.fontCaption
             font.weight: (root.variant === "cubi" || root.variant === "aimv" || root.variant === "ch"
-                          || root.variant === "accent" || root.variant === "live")
+                          || root.variant === "accent" || root.variant === "live" || root.variant === "danger")
                          ? Font.DemiBold : Font.Medium
-            font.letterSpacing: (root.compact || root.variant === "live" || root.variant === "accent") ? 0.6 : 0.2
+            font.letterSpacing: (root.compact || root.variant === "live" || root.variant === "danger" || root.variant === "accent") ? 0.6 : 0.2
             color: {
                 if (root.variant === "live" || root.variant === "did")
                     return Tokens.liveGreen
+                if (root.variant === "danger")
+                    return Tokens.liveColor
                 if (root.variant === "cubi" || root.variant === "aimv")
                     return "#06050b"
                 if (root.variant === "showrunner")

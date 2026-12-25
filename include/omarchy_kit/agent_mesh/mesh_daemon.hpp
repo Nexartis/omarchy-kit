@@ -3,6 +3,7 @@
 
 #include "omarchy_kit/agent_mesh/action_gate.hpp"
 #include "omarchy_kit/agent_mesh/agents_dir_projection.hpp"
+#include "omarchy_kit/agent_mesh/door_presence_registry.hpp"
 #include "omarchy_kit/agent_mesh/peer_admission_policy.hpp"
 #include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
 #include "omarchy_kit/agent_mesh/runtime_grant_store.hpp"
@@ -58,7 +59,9 @@ public:
     RuntimeGrantStore &grants() { return *grantStore_; }
     PeerAdmissionPolicyStore &admissionPolicies() { return *admissionStore_; }
     ActionGate &actionGate() { return *actionGate_; }
+    DoorPresenceRegistry &doorRegistry() { return doorRegistry_; }
     Crypto::PeerKeyStore &peerKeyStore() { return *peerKeyStore_; }
+    const Crypto::ReceiptSigner *signer() const { return signer_.get(); }
 
     Core::HealthV2Report healthReport() const;
     QJsonObject dispatchRpc(
@@ -83,8 +86,18 @@ private:
     QJsonObject handleGrantsRevoke(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleGrantsList(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleGateChallenge(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleGateList(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleGateResolve(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleDoorRegister(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleDoorHeartbeat(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleDoorUnregister(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleDoorList(const QJsonValue &id);
+    QJsonObject handleApprovalCreate(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleApprovalPoll(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleApprovalResolve(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleApprovalStatus(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleAgentsCard(const QJsonValue &id);
+    bool isApprovalRoutingPrivacyBlocked(QString *reasonOut = nullptr) const;
 
     MeshDaemonOptions options_;
     QString bootId_;
@@ -94,6 +107,7 @@ private:
     std::unique_ptr<RuntimeGrantStore> grantStore_;
     std::unique_ptr<PeerAdmissionPolicyStore> admissionStore_;
     std::unique_ptr<ActionGate> actionGate_;
+    DoorPresenceRegistry doorRegistry_;
     std::unique_ptr<Crypto::PeerKeyStore> peerKeyStore_;
     std::unique_ptr<Core::UnixJsonRpcServer> rpcServer_;
     std::map<QString, std::unique_ptr<PrivacyShieldLock>> heldLocks_;

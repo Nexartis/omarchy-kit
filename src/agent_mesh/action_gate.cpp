@@ -6,7 +6,9 @@
 #include "omarchy_kit/crypto/pqc_primitives.hpp"
 
 #include <QDateTime>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QSet>
 
 #include <algorithm>
 #include <chrono>
@@ -30,6 +32,8 @@ QString gateTierToString(GateTier tier) {
         return QStringLiteral("auto_allow");
     case GateTier::InlineElicitation:
         return QStringLiteral("inline_elicitation");
+    case GateTier::SessionBatchGrant:
+        return QStringLiteral("session_batch_grant");
     case GateTier::ExceptionGate:
         return QStringLiteral("exception_gate");
     }
@@ -40,12 +44,13 @@ std::optional<GateTier> parseGateTier(const QString &raw) {
     const QString s = raw.trimmed().toLower();
     if (s == QLatin1String("auto_allow")) return GateTier::AutoAllow;
     if (s == QLatin1String("inline_elicitation")) return GateTier::InlineElicitation;
+    if (s == QLatin1String("session_batch_grant")) return GateTier::SessionBatchGrant;
     if (s == QLatin1String("exception_gate")) return GateTier::ExceptionGate;
     return std::nullopt;
 }
 
 QJsonObject GateChallenge::toPublicJson() const {
-    return QJsonObject{
+    QJsonObject obj{
         {QStringLiteral("challenge_id"), challengeId},
         {QStringLiteral("tier"), gateTierToString(tier)},
         {QStringLiteral("action_kind"), actionKind},
@@ -60,6 +65,25 @@ QJsonObject GateChallenge::toPublicJson() const {
         {QStringLiteral("status"), status},
         {QStringLiteral("auth_method"), authMethod},
     };
+    if (maxOps > 0) {
+        obj.insert(QStringLiteral("max_ops"), maxOps);
+    }
+    if (!scopes.isEmpty()) {
+        obj.insert(QStringLiteral("scopes"), QJsonArray::fromStringList(scopes));
+    }
+    if (!audience.isEmpty()) {
+        obj.insert(QStringLiteral("audience"), audience);
+    }
+    if (!txnContextHash.isEmpty()) {
+        obj.insert(QStringLiteral("txn_context_hash"), txnContextHash);
+    }
+    if (!originApp.isEmpty()) {
+        obj.insert(QStringLiteral("origin_app"), originApp);
+    }
+    if (!targetApp.isEmpty()) {
+        obj.insert(QStringLiteral("target_app"), targetApp);
+    }
+    return obj;
 }
 
 QJsonObject GateVerdict::toJson() const {
@@ -121,6 +145,12 @@ std::optional<GateChallenge> ActionGate::loadChallengeFromStoreLocked(const QStr
     ch.expiresAtMs = row->expiresAtMs;
     ch.status = row->status;
     ch.authMethod = row->authMethod;
+    ch.maxOps = row->maxOps;
+    ch.scopes = row->scopes;
+    ch.audience = row->audience;
+    ch.txnContextHash = row->txnContextHash;
+    ch.originApp = row->originApp;
+    ch.targetApp = row->targetApp;
     return ch;
 }
 
@@ -188,6 +218,12 @@ void ActionGate::persistChallengeLocked(const GateChallenge &ch) {
     row.expiresAtMs = ch.expiresAtMs;
     row.status = ch.status;
     row.authMethod = ch.authMethod;
+    row.maxOps = ch.maxOps;
+    row.scopes = ch.scopes;
+    row.audience = ch.audience;
+    row.txnContextHash = ch.txnContextHash;
+    row.originApp = ch.originApp;
+    row.targetApp = ch.targetApp;
     (void)oplogStore_->upsertGateChallenge(row);
 }
 
@@ -277,8 +313,10 @@ GateChallenge ActionGate::createChallenge(const GateChallengeRequest &req) {
     const qint64 boundedTtl = std::clamp(req.ttlMs > 0 ? req.ttlMs : kDefaultChallengeTtlMs, qint64(1000), kMaxChallengeTtlMs);
 
     GateChallenge ch;
-    ch.challengeId = (req.tier == GateTier::InlineElicitation ? QStringLiteral("el_") : QStringLiteral("eg_"))
-        + QString::fromLatin1(Crypto::randomBytes(12).toHex());
+    const QString prefix = (req.tier == GateTier::InlineElicitation)
+        ? QStringLiteral("el_")
+        : (req.tier == GateTier::SessionBatchGrant ? QStringLiteral("sb_") : QStringLiteral("eg_"));
+    ch.challengeId = prefix + QString::fromLatin1(Crypto::randomBytes(12).toHex());
     ch.nonce = QString::fromLatin1(Crypto::randomBytes(24).toHex());
     ch.tier = req.tier;
     ch.actionKind = req.actionKind.trimmed();
@@ -290,8 +328,14 @@ GateChallenge ActionGate::createChallenge(const GateChallengeRequest &req) {
     ch.armedAtMs = wallNow;
     ch.expiresAtMs = wallNow + boundedTtl;
     ch.status = QStringLiteral("pending");
+    ch.maxOps = req.maxOps > 0 ? req.maxOps : (req.tier == GateTier::SessionBatchGrant ? 1 : 0);
+    ch.scopes = req.scopes;
+    ch.audience = req.audience.trimmed();
+    ch.txnContextHash = req.txnContextHash.trimmed();
+    ch.originApp = req.originApp.trimmed();
+    ch.targetApp = req.targetApp.trimmed();
 
-    const QJsonObject proposalObj{
+    QJsonObject proposalObj{
         {QStringLiteral("challenge_id"), ch.challengeId},
         {QStringLiteral("tier"), gateTierToString(ch.tier)},
         {QStringLiteral("action_kind"), ch.actionKind},
@@ -300,6 +344,24 @@ GateChallenge ActionGate::createChallenge(const GateChallengeRequest &req) {
         {QStringLiteral("scope"), ch.scope},
         {QStringLiteral("payload"), req.payload},
     };
+    if (ch.tier == GateTier::SessionBatchGrant) {
+        proposalObj.insert(QStringLiteral("max_ops"), ch.maxOps);
+        if (!ch.scopes.isEmpty()) {
+            proposalObj.insert(QStringLiteral("scopes"), QJsonArray::fromStringList(ch.scopes));
+        }
+        if (!ch.audience.isEmpty()) {
+            proposalObj.insert(QStringLiteral("audience"), ch.audience);
+        }
+        if (!ch.txnContextHash.isEmpty()) {
+            proposalObj.insert(QStringLiteral("txn_context_hash"), ch.txnContextHash);
+        }
+        if (!ch.originApp.isEmpty()) {
+            proposalObj.insert(QStringLiteral("origin_app"), ch.originApp);
+        }
+        if (!ch.targetApp.isEmpty()) {
+            proposalObj.insert(QStringLiteral("target_app"), ch.targetApp);
+        }
+    }
     const auto canon = Crypto::JcsCanonicalizer::canonicalize(QJsonValue(proposalObj));
     ch.proposalDigest = canon.has_value() ? Crypto::sha256Hex(*canon) : QString();
 
@@ -338,6 +400,21 @@ bool ActionGate::rearmChallenge(const QString &challengeId, QString *errorOut) {
     return true;
 }
 
+bool ActionGate::invalidateChallenge(const QString &challengeId, const QString &reasonStatus) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    GateChallenge *ch = findOrLoadChallengeLocked(challengeId);
+    if (!ch) {
+        return false;
+    }
+    const QString status = reasonStatus.trimmed().isEmpty() ? QStringLiteral("revoked") : reasonStatus.trimmed();
+    ch->status = status;
+    recordConsumedNonceLocked(ch->nonce, ch->challengeId, ch->expiresAtMs, wallNowMs());
+    if (oplogStore_ && oplogStore_->isOpen()) {
+        (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status, ch->authMethod);
+    }
+    return true;
+}
+
 std::optional<GateChallenge> ActionGate::getChallenge(const QString &challengeId) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const QString cid = challengeId.trimmed();
@@ -346,6 +423,72 @@ std::optional<GateChallenge> ActionGate::getChallenge(const QString &challengeId
         return *it;
     }
     return loadChallengeFromStoreLocked(cid);
+}
+
+QVector<GateChallenge> ActionGate::listPendingChallenges(int limit) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const qint64 wallNow = wallNowMs();
+    const qint64 steadyNow = steadyNowMs();
+    const int capped = std::clamp(limit, 1, 500);
+    QVector<GateChallenge> out;
+    QSet<QString> seen;
+
+    auto maybeAdd = [&](const GateChallenge &ch) {
+        if (seen.contains(ch.challengeId) || ch.status != QLatin1String("pending")) {
+            return;
+        }
+        if (ch.expiresAtMs > 0 && wallNow >= ch.expiresAtMs) {
+            return;
+        }
+        const auto sit = steadyTimings_.constFind(ch.challengeId);
+        if (sit != steadyTimings_.constEnd() && steadyNow >= sit->expiresAtSteadyMs) {
+            return;
+        }
+        seen.insert(ch.challengeId);
+        out.append(ch);
+    };
+
+    for (auto it = challenges_.constBegin(); it != challenges_.constEnd(); ++it) {
+        maybeAdd(it.value());
+    }
+    if (oplogStore_ && oplogStore_->isOpen()) {
+        const auto rows = oplogStore_->listGateChallenges(QStringLiteral("pending"), capped);
+        for (const auto &row : rows) {
+            GateChallenge ch;
+            ch.challengeId = row.challengeId;
+            ch.nonce = row.nonce;
+            ch.tier = parseGateTier(row.tier).value_or(GateTier::ExceptionGate);
+            ch.actionKind = row.actionKind;
+            ch.riskClass = row.riskClass;
+            ch.contextId = row.contextId;
+            ch.scope = row.scope;
+            ch.summary = row.summary;
+            ch.proposalDigest = row.proposalDigest;
+            ch.createdAtMs = row.createdAtMs;
+            ch.armedAtMs = row.armedAtMs;
+            ch.expiresAtMs = row.expiresAtMs;
+            ch.status = row.status;
+            ch.authMethod = row.authMethod;
+            ch.maxOps = row.maxOps;
+            ch.scopes = row.scopes;
+            ch.audience = row.audience;
+            ch.txnContextHash = row.txnContextHash;
+            ch.originApp = row.originApp;
+            ch.targetApp = row.targetApp;
+            maybeAdd(ch);
+        }
+    }
+
+    std::sort(out.begin(), out.end(), [](const GateChallenge &a, const GateChallenge &b) {
+        if (a.createdAtMs != b.createdAtMs) {
+            return a.createdAtMs > b.createdAtMs;
+        }
+        return a.challengeId < b.challengeId;
+    });
+    if (out.size() > capped) {
+        out.resize(capped);
+    }
+    return out;
 }
 
 GateVerdict ActionGate::resolveExceptionGate(
@@ -459,6 +602,120 @@ GateVerdict ActionGate::resolveExceptionGate(
     return v;
 }
 
+GateVerdict ActionGate::resolveSessionBatchGrant(
+    const QString &challengeId,
+    const QString &nonce,
+    GateResolutionAction action,
+    const Core::PeerProvenance &callerProvenance,
+    const QString &authMethod,
+    bool allowCliOptIn
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    GateVerdict v;
+    v.challengeId = challengeId.trimmed();
+
+    GateChallenge *ch = findOrLoadChallengeLocked(v.challengeId);
+    if (!ch) {
+        v.errorCode = QStringLiteral("session_batch_grant_not_found");
+        v.reason = QStringLiteral("SessionBatchGrant challenge not found");
+        return v;
+    }
+    v.proposalDigest = ch->proposalDigest;
+
+    if (ch->tier != GateTier::SessionBatchGrant) {
+        v.errorCode = QStringLiteral("session_batch_grant_tier_mismatch");
+        v.reason = QStringLiteral("Challenge is not a Tier 1 SessionBatchGrant");
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.session_batch_resolve"));
+        return v;
+    }
+
+    if (!callerProvenance.verified
+        || callerProvenance.isSandboxProcess
+        || callerProvenance.isBrowserOrigin
+        || (!callerProvenance.isTrustedUiScope && !allowCliOptIn)) {
+        v.errorCode = QStringLiteral("session_batch_grant_untrusted_caller");
+        v.reason = QStringLiteral("SessionBatchGrant requires kernel-verified Trusted UI or opted-in local CLI door");
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.session_batch_resolve"));
+        return v;
+    }
+
+    const QString trimmedNonce = nonce.trimmed();
+    if (trimmedNonce.isEmpty() || isNonceConsumedLocked(trimmedNonce)) {
+        v.errorCode = QStringLiteral("session_batch_grant_nonce_reused");
+        v.reason = QStringLiteral("Single-use nonce missing or already consumed");
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.session_batch_resolve"));
+        return v;
+    }
+    if (!Core::FsUtil::constantTimeEquals(trimmedNonce.toUtf8(), ch->nonce.toUtf8())) {
+        v.errorCode = QStringLiteral("session_batch_grant_invalid_nonce");
+        v.reason = QStringLiteral("Challenge nonce mismatch");
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.session_batch_resolve"));
+        return v;
+    }
+    if (ch->status != QLatin1String("pending")) {
+        v.errorCode = QStringLiteral("session_batch_grant_already_resolved");
+        v.reason = QStringLiteral("Challenge already resolved");
+        return v;
+    }
+
+    const qint64 steadyNow = steadyNowMs();
+    const qint64 wallNow = wallNowMs();
+    const SteadyTiming timing = steadyTimings_.value(
+        ch->challengeId,
+        SteadyTiming{steadyNow, steadyNow + (ch->expiresAtMs - wallNow)}
+    );
+    if (steadyNow >= timing.expiresAtSteadyMs || (ch->expiresAtMs > 0 && wallNow >= ch->expiresAtMs)) {
+        ch->status = QStringLiteral("expired");
+        recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, wallNow);
+        if (oplogStore_ && oplogStore_->isOpen()) {
+            (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status);
+        }
+        v.errorCode = QStringLiteral("session_batch_grant_expired");
+        v.reason = QStringLiteral("SessionBatchGrant challenge expired");
+        logDecisionLocked(*ch, v, QStringLiteral("action_gate.session_batch_resolve"));
+        return v;
+    }
+
+    if (action == GateResolutionAction::Approve) {
+        const qint64 elapsed = steadyNow - timing.armedAtSteadyMs;
+        if (elapsed < kMinArmingDelayMs) {
+            v.errorCode = QStringLiteral("session_batch_grant_arming_delay_not_elapsed");
+            v.reason = QStringLiteral("400ms arming delay has not elapsed (%1ms)").arg(elapsed);
+            logDecisionLocked(*ch, v, QStringLiteral("action_gate.session_batch_resolve"));
+            return v;
+        }
+    }
+
+    recordConsumedNonceLocked(trimmedNonce, ch->challengeId, ch->expiresAtMs, wallNow);
+    ch->authMethod = authMethod.trimmed().isEmpty()
+        ? (callerProvenance.isTrustedUiScope ? QStringLiteral("trusted_ui") : QStringLiteral("cli_tier1"))
+        : authMethod.trimmed();
+    if (action == GateResolutionAction::Approve) {
+        ch->status = QStringLiteral("approved");
+        v.ok = true;
+        v.allowed = true;
+        v.reason = QStringLiteral("SessionBatchGrant approved");
+    } else if (action == GateResolutionAction::Deny) {
+        ch->status = QStringLiteral("denied");
+        v.ok = true;
+        v.allowed = false;
+        v.errorCode = QStringLiteral("session_batch_grant_denied");
+        v.reason = QStringLiteral("SessionBatchGrant denied by operator");
+    } else {
+        ch->status = QStringLiteral("cancelled");
+        v.ok = true;
+        v.allowed = false;
+        v.errorCode = QStringLiteral("session_batch_grant_cancelled");
+        v.reason = QStringLiteral("SessionBatchGrant cancelled");
+    }
+
+    if (oplogStore_ && oplogStore_->isOpen()) {
+        (void)oplogStore_->updateGateChallengeResolution(ch->challengeId, ch->status, ch->authMethod);
+    }
+    logDecisionLocked(*ch, v, QStringLiteral("action_gate.session_batch_resolve"));
+    return v;
+}
+
 GateVerdict ActionGate::resolveInlineElicitation(
     const QString &challengeId,
     const QString &nonce,
@@ -478,10 +735,10 @@ GateVerdict ActionGate::resolveInlineElicitation(
     }
     v.proposalDigest = ch->proposalDigest;
 
-    // STRICT SEPARATION: InlineElicitation can NEVER resolve an ExceptionGate!
-    if (ch->tier == GateTier::ExceptionGate) {
+    // STRICT SEPARATION: InlineElicitation can NEVER resolve an ExceptionGate or SessionBatchGrant!
+    if (ch->tier == GateTier::ExceptionGate || ch->tier == GateTier::SessionBatchGrant) {
         v.errorCode = QStringLiteral("inline_cannot_resolve_exception_gate");
-        v.reason = QStringLiteral("ExceptionGate cannot be resolved through InlineElicitation");
+        v.reason = QStringLiteral("Security approval tiers cannot be resolved through InlineElicitation");
         logDecisionLocked(*ch, v, QStringLiteral("action_gate.inline_resolve"));
         return v;
     }

@@ -858,7 +858,7 @@ private slots:
         QVERIFY(card1.contains(QStringLiteral("signatures")));
         QVERIFY(!card1.contains(QStringLiteral("url")));
         QVERIFY(!card1.contains(QStringLiteral("protocolVersion")));
-        QCOMPARE(card1.value(QStringLiteral("version")).toString(), QStringLiteral("0.3.2"));
+        QCOMPARE(card1.value(QStringLiteral("version")).toString(), QStringLiteral("0.4.0"));
         QCOMPARE(card1.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject().value(QStringLiteral("protocolBinding")).toString(), QStringLiteral("OMARCHY-UNIX"));
         QCOMPARE(card1.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject().value(QStringLiteral("protocolVersion")).toString(), QStringLiteral("1.0"));
         QCOMPARE(card1.value(QStringLiteral("capabilities")).toObject().value(QStringLiteral("extendedAgentCard")).toBool(true), false);
@@ -1151,6 +1151,318 @@ private slots:
             const auto storedPol = daemon.admissionPolicies().getPolicy(QStringLiteral("did:web:ozzy.voyagersuite.local"), QStringLiteral("personal"));
             QVERIFY(storedPol.has_value() && storedPol->enabled);
         }
+    }
+
+    void testWave31GateNonceIsolationDoorRoutingAndApprovalHandback() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        MeshDaemon daemon;
+        MeshDaemonOptions opts;
+        opts.socketPath = tmp.path() + QStringLiteral("/mesh.sock");
+        opts.dbPath = tmp.path() + QStringLiteral("/mesh.db");
+        opts.lockDir = tmp.path() + QStringLiteral("/privacy-shield.d");
+        opts.identityDir = tmp.path() + QStringLiteral("/id");
+        opts.activeContextId = QStringLiteral("personal");
+        QString startErr;
+        QVERIFY2(daemon.start(opts, &startErr), qPrintable(startErr));
+
+        // Deterministic mock Hyprland focus & PID liveness on daemon's DoorPresenceRegistry
+        ActiveWindowInfo focusedWin{true, 55002, QStringLiteral("open-creator-studio")};
+        daemon.doorRegistry().setActiveWindowProvider([&]() { return focusedWin; });
+        daemon.doorRegistry().setPidAliveFn([](qint64 pid, uint64_t) { return pid > 0; });
+
+        PeerProvenance agentPeer;
+        agentPeer.verified = true;
+        agentPeer.uid = ::geteuid();
+        agentPeer.pid = 55001;
+        agentPeer.isTrustedUiScope = false;
+
+        PeerProvenance trustedDoorPeer;
+        trustedDoorPeer.verified = true;
+        trustedDoorPeer.uid = ::geteuid();
+        trustedDoorPeer.pid = 55002;
+        trustedDoorPeer.isTrustedUiScope = true;
+
+        // 1. gate.challenge MUST NEVER return secret `nonce`; gate.list exposes `nonce` ONLY to Trusted UI!
+        const QJsonObject gChResp = daemon.dispatchRpc(
+            QStringLiteral("gate.challenge"),
+            QJsonObject{
+                {QStringLiteral("tier"), QStringLiteral("exception_gate")},
+                {QStringLiteral("action_kind"), QStringLiteral("squircle_publish_ocme")},
+                {QStringLiteral("risk_class"), QStringLiteral("egress")},
+                {QStringLiteral("scope"), QStringLiteral("mcp.tool:squircle_publish_ocme")},
+                {QStringLiteral("summary"), QStringLiteral("Publish release to OCME")},
+            },
+            1,
+            agentPeer
+        );
+        const QJsonObject gCh = gChResp.value(QStringLiteral("result")).toObject();
+        QVERIFY(gCh.value(QStringLiteral("challenge_id")).toString().startsWith(QStringLiteral("eg_")));
+        QVERIFY(!gCh.contains(QStringLiteral("nonce")));
+
+        const QJsonArray nonUiGateList = daemon.dispatchRpc(QStringLiteral("gate.list"), QJsonObject{}, 2, agentPeer)
+                                             .value(QStringLiteral("result")).toObject().value(QStringLiteral("challenges")).toArray();
+        QCOMPARE(nonUiGateList.size(), 1);
+        QVERIFY(!nonUiGateList.first().toObject().contains(QStringLiteral("nonce")));
+
+        const QJsonArray uiGateList = daemon.dispatchRpc(QStringLiteral("gate.list"), QJsonObject{}, 3, trustedDoorPeer)
+                                          .value(QStringLiteral("result")).toObject().value(QStringLiteral("challenges")).toArray();
+        QCOMPARE(uiGateList.size(), 1);
+        QVERIFY(!uiGateList.first().toObject().value(QStringLiteral("nonce")).toString().isEmpty());
+
+        // 2. grants.list `include_expired` filtering (default false hides expired grants)
+        const QJsonObject shortMint = daemon.dispatchRpc(
+            QStringLiteral("grants.mint"),
+            QJsonObject{
+                {QStringLiteral("subject_id"), QStringLiteral("mcp.sock")},
+                {QStringLiteral("mission_id"), QStringLiteral("m-short")},
+                {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("tools:call")}},
+                {QStringLiteral("expires_in_ms"), 50},
+            },
+            4,
+            trustedDoorPeer
+        );
+        QVERIFY(shortMint.contains(QStringLiteral("result")));
+        const QJsonObject longMint = daemon.dispatchRpc(
+            QStringLiteral("grants.mint"),
+            QJsonObject{
+                {QStringLiteral("subject_id"), QStringLiteral("mcp.sock")},
+                {QStringLiteral("mission_id"), QStringLiteral("m-long")},
+                {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("tools:call")}},
+                {QStringLiteral("expires_in_ms"), 60000},
+            },
+            5,
+            trustedDoorPeer
+        );
+        QVERIFY(longMint.contains(QStringLiteral("result")));
+        QTest::qWait(70);
+        const QJsonArray activeGrants = daemon.dispatchRpc(QStringLiteral("grants.list"), QJsonObject{}, 6, agentPeer)
+                                            .value(QStringLiteral("result")).toObject().value(QStringLiteral("grants")).toArray();
+        QCOMPARE(activeGrants.size(), 1);
+        QCOMPARE(activeGrants.first().toObject().value(QStringLiteral("mission_id")).toString(), QStringLiteral("m-long"));
+
+        const QJsonArray allGrants = daemon.dispatchRpc(
+            QStringLiteral("grants.list"),
+            QJsonObject{{QStringLiteral("include_expired"), true}},
+            7,
+            agentPeer
+        ).value(QStringLiteral("result")).toObject().value(QStringLiteral("grants")).toArray();
+        QCOMPARE(allGrants.size(), 2);
+
+        // 3. door.register / heartbeat / list + approval.create -> poll -> resolve -> status
+        // Non-UI peer CANNOT register desktop_app door
+        const QJsonObject badDoor = daemon.dispatchRpc(
+            QStringLiteral("door.register"),
+            QJsonObject{{QStringLiteral("app_id"), QStringLiteral("open-creator-studio")}, {QStringLiteral("surface_kind"), QStringLiteral("desktop_app")}},
+            10,
+            agentPeer
+        );
+        QCOMPARE(badDoor.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+
+        const QJsonObject regDoor = daemon.dispatchRpc(
+            QStringLiteral("door.register"),
+            QJsonObject{
+                {QStringLiteral("door_id"), QStringLiteral("door_ocs_active")},
+                {QStringLiteral("app_id"), QStringLiteral("open-creator-studio")},
+                {QStringLiteral("window_class"), QStringLiteral("open-creator-studio")},
+                {QStringLiteral("surface_kind"), QStringLiteral("desktop_app")},
+            },
+            11,
+            trustedDoorPeer
+        );
+        QVERIFY(regDoor.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+
+        const QJsonObject hbResp = daemon.dispatchRpc(
+            QStringLiteral("door.heartbeat"),
+            QJsonObject{{QStringLiteral("door_id"), QStringLiteral("door_ocs_active")}},
+            12,
+            trustedDoorPeer
+        );
+        QVERIFY(hbResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+
+        const QJsonArray listedDoors = daemon.dispatchRpc(QStringLiteral("door.list"), QJsonObject{}, 13, agentPeer)
+                                           .value(QStringLiteral("result")).toObject().value(QStringLiteral("doors")).toArray();
+        QCOMPARE(listedDoors.size(), 1);
+
+        // approval.create returns NO nonce and routes to focused OCS door!
+        const QJsonObject createResp = daemon.dispatchRpc(
+            QStringLiteral("approval.create"),
+            QJsonObject{
+                {QStringLiteral("gate_tier"), QStringLiteral("session_batch_grant")},
+                {QStringLiteral("origin_app"), QStringLiteral("omarchy-rocks")},
+                {QStringLiteral("origin_agent"), QStringLiteral("bezz")},
+                {QStringLiteral("target_app"), QStringLiteral("open-creator-studio")},
+                {QStringLiteral("target_agent"), QStringLiteral("vela")},
+                {QStringLiteral("action_kind"), QStringLiteral("playlist_batch_handoff")},
+                {QStringLiteral("risk_class"), QStringLiteral("write")},
+                {QStringLiteral("scopes"), QJsonArray{QStringLiteral("playlist:review:load-and-open-project"), QStringLiteral("studio:render_timeline")}},
+                {QStringLiteral("max_ops"), 5},
+                {QStringLiteral("ttl_ms"), 60000},
+                {QStringLiteral("summary"), QStringLiteral("Approve 5-set DJ mix render batch")},
+            },
+            14,
+            agentPeer
+        );
+        const QJsonObject created = createResp.value(QStringLiteral("result")).toObject();
+        QVERIFY2(created.value(QStringLiteral("ok")).toBool(), qPrintable(QJsonDocument(createResp).toJson()));
+        const QString approvalId = created.value(QStringLiteral("approval_id")).toString();
+        QVERIFY(approvalId.startsWith(QStringLiteral("apr_")));
+        QCOMPARE(created.value(QStringLiteral("routed_door_id")).toString(), QStringLiteral("door_ocs_active"));
+        QCOMPARE(created.value(QStringLiteral("selection_reason")).toString(), QStringLiteral("focused_window"));
+        QVERIFY(!created.contains(QStringLiteral("nonce")));
+
+        // Duplicate caller-supplied approval_id MUST fail closed without overwriting existing record!
+        const QJsonObject dupCreate = daemon.dispatchRpc(
+            QStringLiteral("approval.create"),
+            QJsonObject{
+                {QStringLiteral("approval_id"), approvalId},
+                {QStringLiteral("gate_tier"), QStringLiteral("session_batch_grant")},
+                {QStringLiteral("origin_app"), QStringLiteral("omarchy-rocks")},
+                {QStringLiteral("target_app"), QStringLiteral("open-creator-studio")},
+                {QStringLiteral("action_kind"), QStringLiteral("playlist_batch_handoff")},
+                {QStringLiteral("scopes"), QJsonArray{QStringLiteral("studio:render_timeline")}},
+                {QStringLiteral("max_ops"), 99},
+                {QStringLiteral("summary"), QStringLiteral("Overwrite attempt")},
+            },
+            141,
+            agentPeer
+        );
+        QCOMPARE(dupCreate.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcInvalidParams);
+        QCOMPARE(dupCreate.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("approval_id_already_exists"));
+
+        // Non-UI approval.poll MUST be denied!
+        QCOMPARE(
+            daemon.dispatchRpc(QStringLiteral("approval.poll"), QJsonObject{}, 15, agentPeer)
+                .value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+            kJsonRpcAccessDenied
+        );
+
+        // Trusted UI approval.poll receives pending approval WITH secret nonce
+        const QJsonArray polledApprovals = daemon.dispatchRpc(
+            QStringLiteral("approval.poll"),
+            QJsonObject{{QStringLiteral("door_id"), QStringLiteral("door_ocs_active")}},
+            16,
+            trustedDoorPeer
+        ).value(QStringLiteral("result")).toObject().value(QStringLiteral("approvals")).toArray();
+        QCOMPARE(polledApprovals.size(), 1);
+        const QString secretNonce = polledApprovals.first().toObject().value(QStringLiteral("nonce")).toString();
+        QVERIFY(!secretNonce.isEmpty());
+
+        // Non-UI approval.resolve MUST be denied even with stolen nonce!
+        QCOMPARE(
+            daemon.dispatchRpc(
+                QStringLiteral("approval.resolve"),
+                QJsonObject{{QStringLiteral("approval_id"), approvalId}, {QStringLiteral("nonce"), secretNonce}, {QStringLiteral("decision"), QStringLiteral("approve")}},
+                17,
+                agentPeer
+            ).value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+            kJsonRpcAccessDenied
+        );
+
+        // Invalid delegate_did in approval.resolve MUST fail BEFORE consuming single-use nonce!
+        const QJsonObject badDelegateResolve = daemon.dispatchRpc(
+            QStringLiteral("approval.resolve"),
+            QJsonObject{
+                {QStringLiteral("approval_id"), approvalId},
+                {QStringLiteral("nonce"), secretNonce},
+                {QStringLiteral("decision"), QStringLiteral("approve")},
+                {QStringLiteral("door_id"), QStringLiteral("door_ocs_active")},
+                {QStringLiteral("delegate_did"), QStringLiteral("not-a-valid-did")},
+            },
+            171,
+            trustedDoorPeer
+        );
+        QCOMPARE(badDelegateResolve.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcInvalidParams);
+
+        // Wait >=400ms arming delay then resolve as Trusted UI (nonce still unconsumed!)
+        QTest::qWait(430);
+        const QJsonObject resolveResp = daemon.dispatchRpc(
+            QStringLiteral("approval.resolve"),
+            QJsonObject{
+                {QStringLiteral("approval_id"), approvalId},
+                {QStringLiteral("nonce"), secretNonce},
+                {QStringLiteral("decision"), QStringLiteral("approve")},
+                {QStringLiteral("door_id"), QStringLiteral("door_ocs_active")},
+                {QStringLiteral("auth_method"), QStringLiteral("ctrl_enter")},
+            },
+            18,
+            trustedDoorPeer
+        );
+        const QJsonObject resolved = resolveResp.value(QStringLiteral("result")).toObject();
+        QVERIFY2(resolved.value(QStringLiteral("ok")).toBool(), qPrintable(QJsonDocument(resolveResp).toJson()));
+        QCOMPARE(resolved.value(QStringLiteral("status")).toString(), QStringLiteral("approved"));
+
+        const QJsonObject hbJson = resolved.value(QStringLiteral("handback")).toObject();
+        QString hbErr;
+        const auto parsedHb = Crypto::ApprovalHandbackV1::fromJson(hbJson, &hbErr);
+        QVERIFY2(parsedHb.has_value(), qPrintable(hbErr));
+        QCOMPARE(parsedHb->grantChain.size(), 1);
+        QCOMPARE(parsedHb->maxOps, 5);
+
+        // Durable reconciliation via approval.status returns handback without nonce and without replaying side effects
+        const QJsonObject statusResp = daemon.dispatchRpc(
+            QStringLiteral("approval.status"),
+            QJsonObject{{QStringLiteral("approval_id"), approvalId}},
+            19,
+            agentPeer
+        );
+        const QJsonObject statusRes = statusResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(statusRes.value(QStringLiteral("status")).toString(), QStringLiteral("approved"));
+        QVERIFY(!statusRes.contains(QStringLiteral("nonce")));
+        QCOMPARE(statusRes.value(QStringLiteral("handback")).toObject(), hbJson);
+
+        // Privacy Shield hard-stop blocks approval.create, approval.poll, and door.list with `approval_routing_privacy_blocked`!
+        QVERIFY(daemon.dispatchRpc(
+            QStringLiteral("privacy.shield.enable"),
+            QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s-priv")}, {QStringLiteral("tier"), QStringLiteral("local_only")}},
+            20,
+            trustedDoorPeer
+        ).value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+
+        const QJsonObject blockedCreate = daemon.dispatchRpc(
+            QStringLiteral("approval.create"),
+            QJsonObject{
+                {QStringLiteral("gate_tier"), QStringLiteral("session_batch_grant")},
+                {QStringLiteral("origin_app"), QStringLiteral("omarchy-rocks")},
+                {QStringLiteral("target_app"), QStringLiteral("open-creator-studio")},
+                {QStringLiteral("action_kind"), QStringLiteral("playlist_batch_handoff")},
+                {QStringLiteral("scopes"), QJsonArray{QStringLiteral("studio:render_timeline")}},
+                {QStringLiteral("summary"), QStringLiteral("Blocked under local_only shield")},
+            },
+            21,
+            agentPeer
+        );
+        QCOMPARE(blockedCreate.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+        QCOMPARE(blockedCreate.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("approval_routing_privacy_blocked"));
+
+        const QJsonObject blockedPoll = daemon.dispatchRpc(QStringLiteral("approval.poll"), QJsonObject{}, 211, trustedDoorPeer);
+        QCOMPARE(blockedPoll.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+        QCOMPARE(blockedPoll.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("approval_routing_privacy_blocked"));
+
+        const QJsonObject blockedDoorList = daemon.dispatchRpc(QStringLiteral("door.list"), QJsonObject{}, 212, agentPeer);
+        QCOMPARE(blockedDoorList.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+        QCOMPARE(blockedDoorList.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(), QStringLiteral("approval_routing_privacy_blocked"));
+
+        // Disable local_only shield as Trusted UI, then unregister door cleanly
+        QVERIFY(daemon.dispatchRpc(
+            QStringLiteral("privacy.shield.disable"),
+            QJsonObject{{QStringLiteral("shield_id"), QStringLiteral("s-priv")}},
+            213,
+            trustedDoorPeer
+        ).value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+
+        QVERIFY(daemon.dispatchRpc(
+            QStringLiteral("door.unregister"),
+            QJsonObject{{QStringLiteral("door_id"), QStringLiteral("door_ocs_active")}},
+            22,
+            trustedDoorPeer
+        ).value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+        QCOMPARE(
+            daemon.dispatchRpc(QStringLiteral("door.list"), QJsonObject{}, 23, agentPeer)
+                .value(QStringLiteral("result")).toObject().value(QStringLiteral("doors")).toArray().size(),
+            0
+        );
     }
 };
 

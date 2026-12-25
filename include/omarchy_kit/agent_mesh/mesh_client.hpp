@@ -70,6 +70,69 @@ public:
         QString *errorOut = nullptr
     ) const;
 
+    QJsonObject grantsList(
+        bool includeRevoked = false,
+        bool includeExpired = false,
+        int limit = 100,
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
+    QJsonObject gateList(
+        int limit = 100,
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
+    QJsonObject doorRegister(
+        const QJsonObject &params,
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
+    QJsonObject doorHeartbeat(
+        const QString &doorId,
+        qint64 ttlMs = 0,
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
+    QJsonObject doorUnregister(
+        const QString &doorId,
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
+    QJsonObject doorList(
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
+    QJsonObject approvalCreate(
+        const QJsonObject &params,
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
+    QJsonObject approvalPoll(
+        const QString &doorId = {},
+        int limit = 50,
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
+    QJsonObject approvalResolve(
+        const QJsonObject &params,
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
+    QJsonObject approvalStatus(
+        const QString &approvalId,
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
     QJsonObject health(
         int timeoutMs = 2000,
         QString *errorOut = nullptr

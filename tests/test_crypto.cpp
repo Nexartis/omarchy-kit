@@ -1952,6 +1952,86 @@ private slots:
             QVERIFY(!PlaylistHandoffV1::fromJson(badSha, &err, local).has_value());
         }
     }
+
+    void approvalRequestAndHandbackWireV1GoldenAndAdversarial() {
+        QFile f(QStringLiteral(OMARCHYKIT_SOURCE_DIR "/spec/vectors/approval_request_v1.json"));
+        QVERIFY2(f.open(QIODevice::ReadOnly), "failed to open approval_request_v1.json");
+        const QJsonObject vecDoc = QJsonDocument::fromJson(f.readAll()).object();
+        QCOMPARE(vecDoc.value(QStringLiteral("schema")).toString(), QStringLiteral("omarchy.test-vectors.approval-request-v1/v1"));
+
+        QString err;
+        const QJsonObject reqObj = vecDoc.value(QStringLiteral("valid_approval_request_v1")).toObject();
+        const auto parsedReq = ApprovalRequestV1::fromJson(reqObj, &err);
+        QVERIFY2(parsedReq.has_value(), qPrintable(err));
+        QCOMPARE(parsedReq->canonicalJsonBytes(&err), vecDoc.value(QStringLiteral("valid_approval_request_jcs")).toString().toUtf8());
+        QCOMPARE(parsedReq->sha256Hex(&err), vecDoc.value(QStringLiteral("valid_approval_request_sha256")).toString());
+
+        // Byte entry point with UTF-8 BOM + duplicate key rejection
+        const QByteArray bomBytes = QByteArrayLiteral("\xef\xbb\xbf") + parsedReq->canonicalJsonBytes();
+        QVERIFY(ApprovalRequestV1::fromJsonBytes(bomBytes, &err).has_value());
+        QVERIFY(!ApprovalRequestV1::fromJsonBytes(
+            QByteArrayLiteral("{\"schema\":\"omarchy.approval-request/v1\",\"schema\":\"omarchy.approval-request/v1\"}"),
+            &err
+        ).has_value());
+
+        const QJsonObject hbObj = vecDoc.value(QStringLiteral("valid_approval_handback_v1")).toObject();
+        const auto parsedHb = ApprovalHandbackV1::fromJson(hbObj, &err);
+        QVERIFY2(parsedHb.has_value(), qPrintable(err));
+        QCOMPARE(parsedHb->canonicalJsonBytes(&err), vecDoc.value(QStringLiteral("valid_approval_handback_jcs")).toString().toUtf8());
+        QCOMPARE(parsedHb->sha256Hex(&err), vecDoc.value(QStringLiteral("valid_approval_handback_sha256")).toString());
+        QCOMPARE(parsedHb->grantChain.size(), 1);
+
+        // Verify the handback AuthorityGrantV1 signature against pinned issuer key
+        const QString pubB64 = vecDoc.value(QStringLiteral("issuer_ed25519_pubkey_b64")).toString();
+        DelegationVerifyPolicy pol;
+        pol.nowMs = 1798156802000LL; // 2026-12-25T00:00:02.000Z
+        pol.expectedAudience = QStringLiteral("open-creator-studio:vela");
+        pol.requiredScopes = {QStringLiteral("studio:render_timeline")};
+        pol.expectedTxnContextHash = QString(64, QLatin1Char('b'));
+        const auto ver = DelegationChainVerifier::verifyChain(
+            parsedHb->grantChain,
+            [&](const QString &did) {
+                PinnedSignerKey k;
+                if (did == QLatin1String("did:omarchy:meshd:active-door-01")) {
+                    k.found = true;
+                    k.ed25519PubkeyB64 = pubB64;
+                }
+                return k;
+            },
+            pol
+        );
+        QVERIFY2(ver.ok, qPrintable(ver.reason));
+
+        // Every adversarial case MUST fail closed
+        for (const QJsonValue &av : vecDoc.value(QStringLiteral("adversarial_cases")).toArray()) {
+            const QJsonObject ac = av.toObject();
+            const QString kind = ac.value(QStringLiteral("kind")).toString();
+            const QJsonObject payload = ac.value(QStringLiteral("payload")).toObject();
+            if (kind == QLatin1String("request")) {
+                QVERIFY2(!ApprovalRequestV1::fromJson(payload, &err).has_value(),
+                         qPrintable(ac.value(QStringLiteral("name")).toString()));
+            } else {
+                QVERIFY2(!ApprovalHandbackV1::fromJson(payload, &err).has_value(),
+                         qPrintable(ac.value(QStringLiteral("name")).toString()));
+            }
+        }
+
+        // Defense-in-depth handback max_ops bounds:
+        // - non-approved decision MUST have max_ops == 0
+        // - approved exception_gate MUST have max_ops == 1
+        {
+            QJsonObject badDeniedOps = hbObj;
+            badDeniedOps.insert(QStringLiteral("decision"), QStringLiteral("denied"));
+            badDeniedOps.remove(QStringLiteral("grant_chain"));
+            badDeniedOps.insert(QStringLiteral("max_ops"), 1);
+            QVERIFY(!ApprovalHandbackV1::fromJson(badDeniedOps, &err).has_value());
+
+            QJsonObject badExOps = hbObj;
+            badExOps.insert(QStringLiteral("gate_tier"), QStringLiteral("exception_gate"));
+            badExOps.insert(QStringLiteral("max_ops"), 2);
+            QVERIFY(!ApprovalHandbackV1::fromJson(badExOps, &err).has_value());
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCrypto)
