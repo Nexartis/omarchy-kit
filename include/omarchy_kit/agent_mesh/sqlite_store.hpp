@@ -202,6 +202,46 @@ struct GateChallengeRow {
     qint64 expiresAtMs = 0;
     QString status = QStringLiteral("pending");
     QString authMethod;
+    int maxOps = 0;
+    QStringList scopes;
+    QString audience;
+    QString txnContextHash;
+    QString originApp;
+    QString targetApp;
+    HlcTimestamp hlc;
+
+    QJsonObject toJson() const;
+};
+
+struct ApprovalRequestRow {
+    QString approvalId;
+    QString challengeId;
+    QString gateTier = QStringLiteral("exception_gate");
+    QString status = QStringLiteral("pending"); // pending | approved | denied | cancelled | expired
+    QString originApp;
+    QString originAgent;
+    QString targetApp;
+    QString targetAgent;
+    QString routedDoorId;
+    QString routedDoorApp;
+    QString actionKind;
+    QString riskClass = QStringLiteral("destructive");
+    QString contextId = QStringLiteral("personal");
+    QString workflowId;
+    QString audience;
+    QStringList scopes;
+    int maxOps = 1;
+    QString txnContextHash;
+    QString proposalDigest;
+    QString summary;
+    QJsonObject requestJson;
+    QJsonObject handbackJson;
+    QString decision;
+    QString decidedByDoorId;
+    qint64 decidedByPid = -1;
+    qint64 createdAtMs = 0;
+    qint64 updatedAtMs = 0;
+    qint64 expiresAtMs = 0;
     HlcTimestamp hlc;
 
     QJsonObject toJson() const;
@@ -436,6 +476,26 @@ public:
     ) const;
     QVector<SqliteTaskRow> listTasksByGroupId(const QString &groupId, int limit = 200) const;
     QVector<SqliteTaskRow> listChildTasks(const QString &parentTaskId, int limit = 200) const;
+
+    // Schema v3: Durable HITL Active-Door approval requests & handback reconciliation
+    bool insertApprovalRequest(const ApprovalRequestRow &row, QString *errorOut = nullptr);
+    bool upsertApprovalRequest(const ApprovalRequestRow &row, QString *errorOut = nullptr);
+    std::optional<ApprovalRequestRow> getApprovalRequest(const QString &approvalId) const;
+    QVector<ApprovalRequestRow> listApprovalRequests(
+        const QString &routedDoorId = {},
+        const QString &statusFilter = {},
+        int limit = 100
+    ) const;
+    bool resolveApprovalRequest(
+        const QString &approvalId,
+        const QString &nextStatus,
+        const QString &decision,
+        const QString &decidedByDoorId,
+        qint64 decidedByPid,
+        const QJsonObject &handbackJson,
+        QString *errorOut = nullptr
+    );
+    int pruneExpiredApprovalRequests(qint64 nowMs = 0);
 
 private:
     bool runMigrationsLocked(QString *errorOut);

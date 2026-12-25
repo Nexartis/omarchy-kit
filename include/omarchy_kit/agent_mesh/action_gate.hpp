@@ -19,6 +19,7 @@ namespace OmarchyKit::AgentMesh {
 enum class GateTier {
     AutoAllow,
     InlineElicitation,
+    SessionBatchGrant,
     ExceptionGate,
 };
 
@@ -40,6 +41,12 @@ struct GateChallengeRequest {
     QString summary;
     QJsonObject payload;
     qint64 ttlMs = 300000;
+    int maxOps = 0;
+    QStringList scopes;
+    QString audience;
+    QString txnContextHash;
+    QString originApp;
+    QString targetApp;
 };
 
 struct GateChallenge {
@@ -57,6 +64,12 @@ struct GateChallenge {
     qint64 expiresAtMs = 0;
     QString status = QStringLiteral("pending"); // pending | approved | denied | cancelled | expired
     QString authMethod;
+    int maxOps = 0;
+    QStringList scopes;
+    QString audience;
+    QString txnContextHash;
+    QString originApp;
+    QString targetApp;
 
     QJsonObject toPublicJson() const; // Never includes single-use secret nonce unless explicitly needed
 };
@@ -96,7 +109,12 @@ public:
 
     GateChallenge createChallenge(const GateChallengeRequest &req);
     bool rearmChallenge(const QString &challengeId, QString *errorOut = nullptr);
+    bool invalidateChallenge(
+        const QString &challengeId,
+        const QString &reasonStatus = QStringLiteral("revoked")
+    );
     std::optional<GateChallenge> getChallenge(const QString &challengeId) const;
+    QVector<GateChallenge> listPendingChallenges(int limit = 100) const;
 
     // Resolves an ExceptionGate ONLY if callerProvenance.verified && callerProvenance.isTrustedUiScope,
     // nonce matches in constant time, challenge is unexpired, and >= 400ms elapsed since armedAtMs.
@@ -106,6 +124,18 @@ public:
         GateResolutionAction action,
         const Core::PeerProvenance &callerProvenance,
         const QString &authMethod = QStringLiteral("trusted_ui")
+    );
+
+    // Resolves a Tier 1 SessionBatchGrant. Requires verified non-sandboxed caller with
+    // isTrustedUiScope == true (or allowCliOptIn == true for Tier 1 CLI fallback ONLY;
+    // NEVER resolves Tier 2 ExceptionGate), constant-time single-use nonce, and >= 400ms arming on approve.
+    GateVerdict resolveSessionBatchGrant(
+        const QString &challengeId,
+        const QString &nonce,
+        GateResolutionAction action,
+        const Core::PeerProvenance &callerProvenance,
+        const QString &authMethod = QStringLiteral("trusted_ui"),
+        bool allowCliOptIn = false
     );
 
     // Resolves a benign InlineElicitation. Strictly refuses ExceptionGate challenges.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "omarchy_kit/crypto/approval_request_wire.hpp"
 #include "omarchy_kit/crypto/delegation_chain_verifier.hpp"
 #include "omarchy_kit/crypto/device_identity.hpp"
 #include "omarchy_kit/crypto/jcs_canonicalizer.hpp"

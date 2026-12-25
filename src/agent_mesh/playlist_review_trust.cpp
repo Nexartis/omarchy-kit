@@ -9,6 +9,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QMap>
 #include <QRegularExpression>
 
@@ -26,7 +27,6 @@ using Crypto::ReceiptSigner;
 using Crypto::TrustBundle;
 
 constexpr qint64 maxLifetimeMs = 24LL * 60 * 60 * 1000;
-const QString audience = QStringLiteral("squircle:nabu");
 const QString issuerKind = QStringLiteral("omarchy-playlist-review");
 const QMap<ReviewOperation, QString> capabilities{
     {ReviewOperation::Stage, "playlist:review:stage"},
@@ -37,8 +37,38 @@ const QMap<ReviewOperation, QString> capabilities{
     {ReviewOperation::OpenCopy, "playlist:review:open-copy"},
     {ReviewOperation::InspectState, "playlist:review:inspect-state"},
     {ReviewOperation::ImportProject, "playlist:review:import-project"},
-    {ReviewOperation::UndoProject, "playlist:review:undo-project"}
+    {ReviewOperation::UndoProject, "playlist:review:undo-project"},
+    {ReviewOperation::LoadAndOpenProject, "playlist:review:load-and-open-project"},
+    {ReviewOperation::UndoBatch, "playlist:review:undo-batch"}
 };
+
+bool isAllowedSourcePair(const QString &app, const QString &agent) {
+    if (app == QLatin1String("omarchy-rocks")) return agent == QLatin1String("bezz");
+    if (app == QLatin1String("squircle")) return agent == QLatin1String("nabu");
+    if (app == QLatin1String("open-creator-studio")) {
+        return agent == QLatin1String("vela") || agent == QLatin1String("co-drive");
+    }
+    return false;
+}
+
+bool isAllowedTargetPair(const QString &app, const QString &agent) {
+    if (app == QLatin1String("squircle")) return agent == QLatin1String("nabu");
+    if (app == QLatin1String("open-creator-studio")) {
+        return agent == QLatin1String("vela") || agent == QLatin1String("co-drive");
+    }
+    return false;
+}
+
+bool looksLikePathDisclosure(const QString &text) {
+    const QString t = text.trimmed();
+    if (t.isEmpty()) return false;
+    return t.startsWith(QLatin1Char('/'))
+        || t.startsWith(QLatin1String("~/"))
+        || t.contains(QLatin1String("file://"), Qt::CaseInsensitive)
+        || t.contains(QLatin1String("../"))
+        || t.contains(QLatin1String("/home/"))
+        || t.contains(QLatin1String("/mnt/"));
+}
 
 bool opaqueId(const QString &id) {
     static const QRegularExpression re(R"(\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\z)");
@@ -75,6 +105,7 @@ struct Binding {
     QString hash;
     QString handoffId;
     QString digest;
+    QString audience;
 };
 
 std::optional<Binding> bindReview(const QByteArray &wire, const ReviewContext &ctx, QString *error) {
@@ -90,26 +121,79 @@ std::optional<Binding> bindReview(const QByteArray &wire, const ReviewContext &c
         || ctx.playlistRevision <= 0 || ctx.playlistRevision > JcsCanonicalizer::kMaxSafeInteger)
         return deny(error, "review_context_denied");
 
-    // This pilot accepts only the canonical single-selection projection from Rocks.
-    // Even optional free text could disclose paths. Keep all other v1 forms out.
+    // Accept canonical same-host PlaylistHandoffV1 projections (single-item or multi-item
+    // batches up to kPlaylistHandoffMaxItems) for trusted desktop studio pairs while
+    // strictly refusing local filesystem paths and path-disclosure strings.
     const auto h = Crypto::PlaylistHandoffV1::fromJsonBytes(wire);
-    if (!h || h->canonicalJsonBytes() != wire || h->sourceApp != "omarchy-rocks" || h->sourceAgent != "bezz"
-        || h->targetApp != "squircle" || h->targetAgent != "nabu" || h->specialistIntent != "custom_review"
-        || h->intentBrief != "Inspect the selected range only. Rights pending. No transfer or execution."
-        || h->targetDestination || h->cubicleThreadId || h->handoverUri || h->playlist.description
-        || h->playlist.title != "Local review" || h->playlist.items.size() != 1
-        || h->idempotencyKey != "idem_" + h->handoffId.mid(4))
+    if (!h || h->canonicalJsonBytes() != wire
+        || !isAllowedSourcePair(h->sourceApp, h->sourceAgent)
+        || !isAllowedTargetPair(h->targetApp, h->targetAgent)
+        || h->playlist.items.isEmpty()
+        || h->playlist.items.size() > Crypto::kPlaylistHandoffMaxItems
+        || !opaqueId(h->playlist.id)
+        || looksLikePathDisclosure(h->playlist.title)
+        || looksLikePathDisclosure(h->intentBrief)
+        || (h->playlist.description && looksLikePathDisclosure(*h->playlist.description)))
         return deny(error, "review_wire_denied");
-    const auto &item = h->playlist.items.first();
-    const qint64 durationMs = std::llround(item.durationSec * 1000);
-    if (item.title != "Selection 1" || item.screeningMarkers || item.resolution || item.audioCodec || item.videoCodec
-        || item.sizeBytes <= 0 || (item.mediaType != "video" && item.mediaType != "audio")
-        || (item.screeningVerdict != "unreviewed" && item.screeningVerdict != "needs_fix")
-        || !item.inMs || !item.outMs || *item.inMs >= *item.outMs || *item.outMs > durationMs
-        || item.durationSec != static_cast<double>(durationMs) / 1000
-        || h->playlist.id != "pl_" + Crypto::sha256Hex(JcsCanonicalizer::canonicalizeOrThrow(item.toJson())))
-        return deny(error, "review_selection_denied");
 
+    // If playlist.id uses the content-addressed `pl_<64-hex>` format, verify exact commitment.
+    if (h->playlist.id.startsWith(QLatin1String("pl_"))
+        && h->playlist.id.size() == 67
+        && Crypto::isLowerHex64(h->playlist.id.mid(3))) {
+        bool hashMatched = false;
+        if (h->playlist.items.size() == 1) {
+            const QString singleHash = QStringLiteral("pl_")
+                + Crypto::sha256Hex(JcsCanonicalizer::canonicalizeOrThrow(h->playlist.items.first().toJson()));
+            hashMatched = (h->playlist.id == singleHash);
+        }
+        if (!hashMatched) {
+            QJsonArray itemsArr;
+            for (const auto &it : h->playlist.items) {
+                itemsArr.append(it.toJson());
+            }
+            const QString batchHash = QStringLiteral("pl_")
+                + Crypto::sha256Hex(JcsCanonicalizer::canonicalizeOrThrow(itemsArr));
+            hashMatched = (h->playlist.id == batchHash);
+        }
+        if (!hashMatched) {
+            return deny(error, "review_selection_denied");
+        }
+    }
+
+    for (const auto &item : h->playlist.items) {
+        const qint64 durationMs = std::llround(item.durationSec * 1000.0);
+        if (item.localPath || item.sidecarPath
+            || item.sizeBytes <= 0
+            || durationMs < 0
+            || (item.mediaType != QLatin1String("video") && item.mediaType != QLatin1String("audio"))
+            || looksLikePathDisclosure(item.title)) {
+            return deny(error, "review_selection_denied");
+        }
+        if (item.inMs && (*item.inMs < 0 || *item.inMs > durationMs)) {
+            return deny(error, "review_selection_denied");
+        }
+        if (item.outMs && (*item.outMs <= 0 || *item.outMs > durationMs)) {
+            return deny(error, "review_selection_denied");
+        }
+        if (item.inMs && item.outMs && *item.inMs >= *item.outMs) {
+            return deny(error, "review_selection_denied");
+        }
+        if (item.screeningMarkers) {
+            if (item.screeningMarkers->size() > Crypto::kPlaylistHandoffMaxMarkersPerItem) {
+                return deny(error, "review_selection_denied");
+            }
+            for (const auto &mk : *item.screeningMarkers) {
+                if (looksLikePathDisclosure(mk.note)
+                    || mk.positionMs < 0
+                    || (durationMs > 0 && mk.positionMs > durationMs)
+                    || (mk.rangeEndMs && (*mk.rangeEndMs <= mk.positionMs || (durationMs > 0 && *mk.rangeEndMs > durationMs)))) {
+                    return deny(error, "review_selection_denied");
+                }
+            }
+        }
+    }
+
+    const QString targetAudience = h->targetApp + QLatin1Char(':') + h->targetAgent;
     const QString digest = Crypto::sha256Hex(wire);
     const QJsonObject scope{
         {"schema", "omarchy.playlist-review-operation/v1"},
@@ -124,7 +208,7 @@ std::optional<Binding> bindReview(const QByteArray &wire, const ReviewContext &c
     };
     // A directory change cannot detach the grant from its shield. The path remains local.
     const auto local = QJsonObject{{"scope", scope}, {"shield_directory", ctx.lockDir}};
-    return Binding{scope, Crypto::sha256Hex(JcsCanonicalizer::canonicalizeOrThrow(local)), h->handoffId, digest};
+    return Binding{scope, Crypto::sha256Hex(JcsCanonicalizer::canonicalizeOrThrow(local)), h->handoffId, digest, targetAudience};
 }
 
 bool checkGrant(const RuntimeGrant &grant, const Binding &binding, const ReviewContext &ctx,
@@ -142,7 +226,7 @@ bool checkGrant(const RuntimeGrant &grant, const Binding &binding, const ReviewC
         seen.append(candidate);
     }
     RuntimeGrantVerifyOptions options;
-    options.requiredAudience = audience;
+    options.requiredAudience = binding.audience;
     options.requiredMissionId = binding.handoffId;
     options.requiredSubjectId = ctx.peerDid;
     options.requiredTxnContextHash = binding.hash;
@@ -191,7 +275,7 @@ std::optional<RuntimeGrant> mintReviewGrant(
     req.workspace = ctx.contextId;
     req.subjectId = ctx.peerDid;
     req.missionId = binding->handoffId;
-    req.audience = audience;
+    req.audience = binding->audience;
     req.txnContextHash = binding->hash;
     req.expiresInMs = ttlMs;
     for (const auto op : operations) {

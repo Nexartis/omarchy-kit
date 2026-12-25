@@ -10,7 +10,8 @@
 namespace OmarchyKit::AgentMesh {
 
 enum class ReviewOperation {
-    Stage, LoadCopy, Decline, Cancel, Undo, OpenCopy, InspectState, ImportProject, UndoProject
+    Stage, LoadCopy, Decline, Cancel, Undo, OpenCopy, InspectState, ImportProject, UndoProject,
+    LoadAndOpenProject, UndoBatch
 };
 
 // Resolve afresh from trusted host state, never the message or its accompanying receipt.
