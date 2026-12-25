@@ -146,6 +146,10 @@ private slots:
             QStringLiteral("TouchpadWheelAccumulator"),
             QStringLiteral("ExceptionGateSheet"),
             QStringLiteral("InlineElicitation"),
+            QStringLiteral("ThreadHandoverBanner"),
+            QStringLiteral("ToolbenchRail"),
+            QStringLiteral("AgentProfileSettingsSheet"),
+            QStringLiteral("AgentCollabDrawer"),
             QStringLiteral("FractalBackdrop"),
             QStringLiteral("WavingFlag"),
         };
@@ -239,6 +243,49 @@ private slots:
         bool arbDown = true;
         QVERIFY(QMetaObject::invokeMethod(flowObj.get(), "arbitrateCorner", Q_RETURN_ARG(bool, arbDown), Q_ARG(int, 0), Q_ARG(QString, QStringLiteral("other"))));
         QVERIFY(!arbDown);
+
+        // Verify ThreadHandoverBanner 44px height & summary formatting
+        {
+            QQmlComponent bannerComp(&engine);
+            bannerComp.setData(
+                "import QtQuick\nimport Omarchy.UI 1.0\n"
+                "ThreadHandoverBanner {\n"
+                "  handoffId: 'pho_1'; messageId: 'msg_1'; sourceAgent: 'bezz';\n"
+                "  playlistTitle: 'Wave 1 Sets'; itemCount: 2; totalBytes: 1073741824\n"
+                "}\n",
+                QUrl(QStringLiteral("qrc:/test/banner.qml"))
+            );
+            QVERIFY2(!bannerComp.isError(), qPrintable(bannerComp.errorString()));
+            std::unique_ptr<QObject> bannerObj(bannerComp.create());
+            QVERIFY(bannerObj != nullptr);
+            QCOMPARE(bannerObj->property("height").toInt(), 44);
+            const QString summary = bannerObj->property("summaryText").toString();
+            QVERIFY(summary.contains(QStringLiteral("bezz")));
+            QVERIFY(summary.contains(QStringLiteral("Wave 1 Sets")));
+            QVERIFY(summary.contains(QStringLiteral("2 items")));
+            QVERIFY(summary.contains(QStringLiteral("1.00 GiB")));
+        }
+
+        // Verify AgentCollabDrawer collapsed height = 40px and receipt badge mapping
+        {
+            QQmlComponent drawerComp(&engine);
+            drawerComp.setData(
+                "import QtQuick\nimport Omarchy.UI 1.0\n"
+                "AgentCollabDrawer { collapsed: true }\n",
+                QUrl(QStringLiteral("qrc:/test/drawer.qml"))
+            );
+            QVERIFY2(!drawerComp.isError(), qPrintable(drawerComp.errorString()));
+            std::unique_ptr<QObject> drawerObj(drawerComp.create());
+            QVERIFY(drawerObj != nullptr);
+            QCOMPARE(drawerObj->property("implicitHeight").toInt(), 40);
+            QString badge;
+            QVERIFY(QMetaObject::invokeMethod(drawerObj.get(), "receiptBadgeLabel", Q_RETURN_ARG(QString, badge), Q_ARG(QString, QStringLiteral("verified"))));
+            QCOMPARE(badge, QStringLiteral("VERIFIED"));
+            QVERIFY(QMetaObject::invokeMethod(drawerObj.get(), "receiptBadgeLabel", Q_RETURN_ARG(QString, badge), Q_ARG(QString, QStringLiteral("unverified"))));
+            QCOMPARE(badge, QStringLiteral("UNVERIFIED"));
+            QVERIFY(QMetaObject::invokeMethod(drawerObj.get(), "receiptBadgeLabel", Q_RETURN_ARG(QString, badge), Q_ARG(QString, QStringLiteral("none"))));
+            QCOMPARE(badge, QStringLiteral("NONE"));
+        }
     }
 #endif
 };

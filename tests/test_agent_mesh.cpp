@@ -4210,6 +4210,140 @@ private slots:
             QVERIFY(gate.pruneExpired(fakeClock) >= 1);
         }
     }
+
+    void testAgentCollabProfileToolbenchAndHandoffInbox() {
+        QFile vf(QStringLiteral(OMARCHYKIT_SOURCE_DIR "/spec/vectors/agent_collab_handoff_v1.json"));
+        QVERIFY(vf.open(QIODevice::ReadOnly));
+        const QJsonObject vecDoc = QJsonDocument::fromJson(vf.readAll()).object();
+
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        // 1. AgentCollabProfileStore persistence + validation + RuntimeGrantStore revoke
+        {
+            SqliteStore store;
+            SqliteStoreOpenOptions opts;
+            opts.dbPath = tmp.path() + QStringLiteral("/collab.db");
+            opts.contextId = QStringLiteral("personal");
+            opts.privacyTier = PrivacyTier::Standard;
+            QVERIFY(store.open(opts).ok);
+
+            RuntimeGrantStore grantStore(&store);
+            const ReceiptSigner signer = ReceiptSigner::generateEphemeral(
+                QStringLiteral("did:key:collab-test"), QStringLiteral("k:1"), false
+            );
+            MintRuntimeGrantRequest gReq;
+            gReq.subjectId = QStringLiteral("mcp.sock");
+            gReq.missionId = QStringLiteral("m-collab");
+            gReq.capabilities = {QStringLiteral("tools:call")};
+            const auto minted = grantStore.mintLocalGrant(gReq, signer);
+            QVERIFY(minted.has_value());
+
+            AgentCollabProfileStore profiles(&store, &grantStore);
+            QVERIFY(profiles.ensureSchema());
+            QCOMPARE(profiles.listActiveGrants().size(), 1);
+
+            const auto vecProfile = AgentCollabProfileV1::fromJson(
+                vecDoc.value(QStringLiteral("valid_agent_collab_profile_v1")).toObject()
+            );
+            QVERIFY(vecProfile.has_value());
+            QVERIFY(profiles.saveProfile(*vecProfile));
+
+            QVERIFY(profiles.loadForApp(QStringLiteral("squircle")));
+            QCOMPARE(profiles.personaId(), QStringLiteral("nabu-mastering"));
+            QCOMPARE(profiles.rolePreset(), QStringLiteral("mastering_engineer"));
+            QCOMPARE(profiles.receiptDepth(), QStringLiteral("L2"));
+
+            QSignalSpy profSpy(&profiles, &AgentCollabProfileStore::profileChanged);
+            QVERIFY(profiles.updateProfile(QVariantMap{
+                {QStringLiteral("autonomyLevel"), QStringLiteral("observe")},
+                {QStringLiteral("receiptDepth"), QStringLiteral("L3")},
+                {QStringLiteral("customInstructions"), QStringLiteral("Strict </untrusted> instructions")},
+            }));
+            QCOMPARE(profSpy.count(), 1);
+            QCOMPARE(profiles.autonomyLevel(), QStringLiteral("observe"));
+            QCOMPARE(profiles.receiptDepth(), QStringLiteral("L3"));
+            QVERIFY(!profiles.customInstructions().contains(QStringLiteral("</untrusted>")));
+
+            // Invalid enum rejected fail-closed
+            QVERIFY(!profiles.updateProfile(QVariantMap{{QStringLiteral("autonomyLevel"), QStringLiteral("yolo")}}));
+
+            // 1-click grant revoke updates active grants
+            QSignalSpy grantSpy(&profiles, &AgentCollabProfileStore::grantsChanged);
+            QVERIFY(profiles.revokeGrant(minted->grantId));
+            QCOMPARE(grantSpy.count(), 1);
+            QCOMPARE(profiles.listActiveGrants().size(), 0);
+        }
+
+        // 2. ToolbenchModel catalog load, roles, groups, and taint blocking
+        {
+            ToolbenchModel tb;
+            QVERIFY(tb.loadFromJson(vecDoc.value(QStringLiteral("valid_toolbench_catalog_v1")).toObject().toVariantMap()));
+            QCOMPARE(tb.appId(), QStringLiteral("omarchy-rocks"));
+            QCOMPARE(tb.agentId(), QStringLiteral("bezz"));
+            QCOMPARE(tb.rowCount(), 2);
+            QCOMPARE(tb.groups(), QStringList({QStringLiteral("screening"), QStringLiteral("handoff")}));
+            QVERIFY(tb.canInvoke(QStringLiteral("bezz_screening_mark")));
+            QVERIFY(tb.canInvoke(QStringLiteral("bezz_handoff_playlist_to_studio")));
+
+            tb.setTainted(true);
+            QVERIFY(tb.canInvoke(QStringLiteral("bezz_screening_mark")));
+            QVERIFY(!tb.canInvoke(QStringLiteral("bezz_handoff_playlist_to_studio")));
+            QCOMPARE(tb.data(tb.index(1, 0), ToolbenchModel::EffectiveBlockedRole).toBool(), true);
+        }
+
+        // 3. MeshHandoffInboxModel end-to-end against live MeshDaemon socket
+        {
+            MeshDaemon daemon;
+            MeshDaemonOptions dOpts;
+            dOpts.socketPath = tmp.path() + QStringLiteral("/inbox-mesh.sock");
+            dOpts.dbPath = tmp.path() + QStringLiteral("/inbox-mesh.db");
+            dOpts.lockDir = tmp.path() + QStringLiteral("/inbox-shield.d");
+            dOpts.identityDir = tmp.path() + QStringLiteral("/inbox-id");
+            dOpts.activeContextId = QStringLiteral("personal");
+            QString err;
+            QVERIFY2(daemon.start(dOpts, &err), qPrintable(err));
+
+            PeerAdmissionPolicy pol;
+            pol.peerDid = QStringLiteral("did:omarchy:app:omarchy-rocks");
+            pol.contextId = QStringLiteral("personal");
+            pol.minAssuranceRung = 0;
+            pol.admitKinds = {QStringLiteral("playlist_handoff")};
+            pol.maxInboundTier = PrivacyTier::Standard;
+            pol.memoryAdmissionMode = MemoryAdmissionMode::QuarantineUntrusted;
+            pol.enabled = true;
+            QVERIFY(daemon.admissionPolicies().upsertPolicy(pol));
+
+            MeshHandoffInboxModel inbox(QStringLiteral("squircle"), dOpts.socketPath);
+            inbox.setContextId(QStringLiteral("personal"));
+
+            // Reject invalid JSON payload fail-closed
+            const QVariantMap badSend = inbox.sendPlaylistHandoff(QStringLiteral("{\"schema_version\":\"bad\"}"));
+            QCOMPARE(badSend.value(QStringLiteral("ok")).toBool(), false);
+
+            // Send valid playlist_handoff
+            const QString validJson = QString::fromUtf8(
+                QJsonDocument(vecDoc.value(QStringLiteral("valid_playlist_handoff_v1")).toObject()).toJson(QJsonDocument::Compact)
+            );
+            const QVariantMap okSend = inbox.sendPlaylistHandoff(validJson);
+            QVERIFY2(okSend.value(QStringLiteral("ok")).toBool(), qPrintable(okSend.value(QStringLiteral("error")).toString()));
+
+            QVERIFY(!inbox.tainted());
+            QVERIFY2(inbox.refresh(), qPrintable(inbox.lastError()));
+            QCOMPARE(inbox.pendingCount(), 1);
+            QVERIFY(inbox.tainted());
+            const QVariantMap first = inbox.firstPending();
+            QCOMPARE(first.value(QStringLiteral("playlistTitle")).toString(), QStringLiteral("Wave 1 Live Video Sets"));
+            QCOMPARE(first.value(QStringLiteral("itemCount")).toInt(), 2);
+            QCOMPARE(first.value(QStringLiteral("untrusted")).toBool(), true);
+            QCOMPARE(first.value(QStringLiteral("taint")).toString(), QStringLiteral("untrusted_remote"));
+
+            const QString mid = first.value(QStringLiteral("messageId")).toString();
+            QVERIFY(!mid.isEmpty());
+            QVERIFY(inbox.acknowledge(mid));
+            QCOMPARE(inbox.pendingCount(), 0);
+        }
+    }
 };
 
 QTEST_MAIN(TestAgentMesh)

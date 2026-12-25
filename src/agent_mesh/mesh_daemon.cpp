@@ -4,6 +4,7 @@
 #include "omarchy_kit/agent_mesh/mesh_client.hpp"
 #include "omarchy_kit/core/fs_util.hpp"
 #include "omarchy_kit/core/posix_listen_fds.hpp"
+#include "omarchy_kit/crypto/playlist_handoff_wire.hpp"
 #include "omarchy_kit/crypto/pqc_primitives.hpp"
 #include "omarchy_kit/crypto/sealed_box.hpp"
 #include "omarchy_kit/crypto/vault_bundle.hpp"
@@ -311,6 +312,7 @@ void MeshDaemon::stop() {
     running_ = false;
     cachedAgentsCardKey_.clear();
     cachedAgentsCard_ = QJsonObject{};
+    sessionTaintLatch_ = TaintLatch{};
     heldLocks_.clear();
     if (rpcServer_) {
         rpcServer_->stop();
@@ -408,6 +410,7 @@ QJsonObject MeshDaemon::dispatchRpc(
     }
 
     if ((method == QLatin1String("privacy.shield.disable") && options_.requireTrustedUiForShieldDisable && !peer.isTrustedUiScope)
+        || (method == QLatin1String("mesh.admission.upsert") && !peer.isTrustedUiScope)
         || (method == QLatin1String("gate.resolve") && !peer.isTrustedUiScope)
         || (method == QLatin1String("grants.mint") && !peer.isTrustedUiScope)
         || (method == QLatin1String("grants.revoke") && !peer.isTrustedUiScope)) {
@@ -428,7 +431,7 @@ QJsonObject MeshDaemon::dispatchRpc(
         return handlePrivacyShieldDisable(id, p, peer);
     }
     if (method == QLatin1String("mesh.send")) {
-        return handleMeshSend(id, p);
+        return handleMeshSend(id, p, peer);
     }
     if (method == QLatin1String("mesh.receive_envelope")) {
         return handleMeshReceiveEnvelope(id, p, peer);
@@ -671,14 +674,23 @@ QJsonObject MeshDaemon::handlePrivacyShieldDisable(
     return Core::makeJsonRpcResult(id, QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("shield_id"), shieldId}});
 }
 
-QJsonObject MeshDaemon::handleMeshSend(const QJsonValue &id, const QJsonObject &params) {
+QJsonObject MeshDaemon::handleMeshSend(
+    const QJsonValue &id,
+    const QJsonObject &params,
+    const Core::PeerProvenance &peer
+) {
     const QString msgId = params.value(QStringLiteral("message_id")).toString().trimmed();
     const QString wireDigest = params.value(QStringLiteral("wire_digest")).toString().trimmed();
     const QString senderDid = params.value(QStringLiteral("sender_did")).toString().trimmed();
     const QString recipientDid = params.value(QStringLiteral("recipient_did")).toString().trimmed();
     const QString ctxId = params.value(QStringLiteral("context_id")).toString(options_.activeContextId).trimmed();
     const QString threadId = params.value(QStringLiteral("thread_id")).toString().trimmed();
-    const QString kind = params.value(QStringLiteral("kind")).toString(QStringLiteral("message")).trimmed();
+    const QJsonObject rawPayload = params.value(QStringLiteral("payload")).toObject();
+    const QString kind = params.value(QStringLiteral("kind")).toString(
+        rawPayload.value(QStringLiteral("schema_version")).toString() == QLatin1String(Crypto::kPlaylistHandoffSchemaV1)
+            ? QStringLiteral("playlist_handoff")
+            : QStringLiteral("message")
+    ).trimmed();
     // SECURITY INVARIANT: Never trust caller-supplied `assurance_rung > 0` without a verified
     // cryptographic proof. Local unverified mesh.send callers are clamped to rung 0.
     const int requestedRung = params.value(QStringLiteral("assurance_rung")).toInt(0);
@@ -733,11 +745,37 @@ QJsonObject MeshDaemon::handleMeshSend(const QJsonValue &id, const QJsonObject &
     const QString memoryMode = memoryAdmissionModeToString(dec.effectiveMemoryMode);
 
     QStringList strippedKeys;
-    const QJsonObject filteredPayload = InboundSchemaFilter::filterPayload(
-        kind,
-        params.value(QStringLiteral("payload")).toObject(),
-        &strippedKeys
-    );
+    QJsonObject filteredPayload;
+    if (kind == QLatin1String("playlist_handoff")) {
+        QString handoffErr;
+        const auto handoffOpt = Crypto::PlaylistHandoffV1::fromJson(rawPayload, &handoffErr);
+        if (!handoffOpt.has_value()) {
+            return Core::makeJsonRpcError(
+                id,
+                Core::kJsonRpcInvalidParams,
+                QStringLiteral("invalid_playlist_handoff"),
+                QJsonObject{{QStringLiteral("message"), handoffErr}}
+            );
+        }
+        filteredPayload = handoffOpt->toJson();
+    } else {
+        filteredPayload = InboundSchemaFilter::filterPayload(
+            kind,
+            rawPayload,
+            &strippedKeys
+        );
+    }
+
+    // Tag every local mesh.send record with kernel-verified PeerProvenance (overwrite any caller value).
+    const QJsonObject verifiedProvenance{
+        {QStringLiteral("peer_exe"), peer.exePath},
+        {QStringLiteral("peer_pid"), static_cast<qint64>(peer.pid)},
+        {QStringLiteral("peer_uid"), static_cast<qint64>(peer.uid)},
+        {QStringLiteral("trusted_ui"), peer.isTrustedUiScope},
+        {QStringLiteral("verified"), peer.verified},
+    };
+    QJsonObject taggedReceipt = params.value(QStringLiteral("receipt")).toObject();
+    taggedReceipt.insert(QStringLiteral("peer_provenance"), verifiedProvenance);
 
     InboundMessageRecord rec;
     rec.messageId = msgId.isEmpty() ? (QStringLiteral("msg_") + QString::fromLatin1(Crypto::randomBytes(12).toHex())) : msgId;
@@ -752,7 +790,7 @@ QJsonObject MeshDaemon::handleMeshSend(const QJsonValue &id, const QJsonObject &
     rec.assuranceRung = rung;
     rec.memoryAdmissionMode = memoryMode;
     rec.payload = filteredPayload;
-    rec.receipt = params.value(QStringLiteral("receipt")).toObject();
+    rec.receipt = taggedReceipt;
     rec.jti = params.value(QStringLiteral("jti")).toString();
     rec.expiresAtMs = params.value(QStringLiteral("expires_at_ms")).toInteger(0);
 
@@ -791,6 +829,7 @@ QJsonObject MeshDaemon::handleMeshSend(const QJsonValue &id, const QJsonObject &
         {QStringLiteral("thread_created"), res.threadCreated},
         {QStringLiteral("memory_admission_mode"), memoryMode},
         {QStringLiteral("assurance_rung"), rung},
+        {QStringLiteral("peer_provenance"), verifiedProvenance},
         {QStringLiteral("stripped_keys"), QJsonArray::fromStringList(strippedKeys)},
     });
 }
@@ -843,7 +882,9 @@ QJsonObject MeshDaemon::handleMeshReceiveEnvelope(const QJsonValue &id, const QJ
     const QString kind = body.value(QStringLiteral("kind")).toString(
         body.value(QStringLiteral("schema")).toString() == QLatin1String(Crypto::kVaultPointerSchemaV1)
             ? QStringLiteral("vault_pointer")
-            : QStringLiteral("message")
+            : (body.value(QStringLiteral("schema_version")).toString() == QLatin1String(Crypto::kPlaylistHandoffSchemaV1)
+                   ? QStringLiteral("playlist_handoff")
+                   : QStringLiteral("message"))
     ).trimmed();
     const Core::PrivacyTier msgTier = Core::parsePrivacyTier(
         params.value(QStringLiteral("message_tier")).toString(QStringLiteral("standard"))
@@ -877,6 +918,14 @@ QJsonObject MeshDaemon::handleMeshReceiveEnvelope(const QJsonValue &id, const QJ
             }
         }
     }
+    if (!mp.threadId.trimmed().isEmpty()) {
+        if (const auto th = store_.getThread(mp.threadId.trimmed()); th.has_value()) {
+            if (th->contextId.trimmed() != ctxId) {
+                return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("thread context_id mismatch"));
+            }
+            effectiveContextTier = stricterTier(effectiveContextTier, Core::parsePrivacyTier(th->privacyTier));
+        }
+    }
 
     InboundAdmissionRequest admReq;
     admReq.peerDid = openRes.unseal.senderDid;
@@ -893,7 +942,24 @@ QJsonObject MeshDaemon::handleMeshReceiveEnvelope(const QJsonValue &id, const QJ
     const QString memoryMode = memoryAdmissionModeToString(dec.effectiveMemoryMode);
 
     QStringList strippedKeys;
-    const QJsonObject filteredPayload = InboundSchemaFilter::filterPayload(kind, body, &strippedKeys);
+    QJsonObject filteredPayload;
+    if (kind == QLatin1String("playlist_handoff")) {
+        QString handoffErr;
+        auto handoffOpt = Crypto::PlaylistHandoffV1::fromJson(body, &handoffErr);
+        if (!handoffOpt.has_value()) {
+            return Core::makeJsonRpcError(
+                id,
+                Core::kJsonRpcInvalidParams,
+                QStringLiteral("invalid_playlist_handoff"),
+                QJsonObject{{QStringLiteral("message"), handoffErr}}
+            );
+        }
+        // Cross-host relay envelopes MUST NOT retain sender-local filesystem paths (Board M8).
+        handoffOpt->stripLocalPathsForRelay();
+        filteredPayload = handoffOpt->toJson();
+    } else {
+        filteredPayload = InboundSchemaFilter::filterPayload(kind, body, &strippedKeys);
+    }
 
     InboundMessageRecord rec;
     rec.messageId = mp.messageId;
@@ -945,7 +1011,20 @@ QJsonObject MeshDaemon::handleMeshPoll(const QJsonValue &id, const QJsonObject &
     const QVector<InboundMessageRecord> msgs = store_.pollInbox(ctxId, threadId, onlyPending, limit);
     QJsonArray arr;
     for (const auto &m : msgs) {
-        arr.append(m.toJson());
+        QJsonObject obj = m.toJson();
+        if (m.receipt.contains(QStringLiteral("peer_provenance"))) {
+            obj.insert(QStringLiteral("peer_provenance"), m.receipt.value(QStringLiteral("peer_provenance")));
+        }
+        if (m.kind == QLatin1String("playlist_handoff")) {
+            obj.insert(QStringLiteral("taint"), QStringLiteral("untrusted_remote"));
+            obj.insert(QStringLiteral("untrusted"), true);
+            sessionTaintLatch_.observe(
+                ContextTaintLevel::UntrustedQuarantined,
+                m.messageId,
+                m.senderDid
+            );
+        }
+        arr.append(obj);
     }
     return Core::makeJsonRpcResult(id, QJsonObject{{QStringLiteral("messages"), arr}});
 }
@@ -998,8 +1077,8 @@ QJsonObject MeshDaemon::handleMeshAdmissionUpsert(
     const QJsonObject &params,
     const Core::PeerProvenance &peer
 ) {
-    if (!peer.verified || peer.isSandboxProcess || peer.isBrowserOrigin) {
-        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("peer denied access to mesh.admission.upsert"));
+    if (!peer.verified || !peer.isTrustedUiScope || peer.isSandboxProcess || peer.isBrowserOrigin) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("trusted UI scope required for mesh.admission.upsert"));
     }
 
     const QString peerDid = params.value(QStringLiteral("peer_did")).toString().trimmed();

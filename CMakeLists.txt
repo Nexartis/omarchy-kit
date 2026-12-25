@@ -181,6 +181,7 @@ if(OMARCHYKIT_BUILD_CRYPTO)
         include/omarchy_kit/crypto/jcs_canonicalizer.hpp
         include/omarchy_kit/crypto/media_companion_wire.hpp
         include/omarchy_kit/crypto/peer_key_store.hpp
+        include/omarchy_kit/crypto/playlist_handoff_wire.hpp
         include/omarchy_kit/crypto/pqc_primitives.hpp
         include/omarchy_kit/crypto/receipt_signer.hpp
         include/omarchy_kit/crypto/sealed_box.hpp
@@ -191,6 +192,7 @@ if(OMARCHYKIT_BUILD_CRYPTO)
         src/crypto/jcs_canonicalizer.cpp
         src/crypto/media_companion_wire.cpp
         src/crypto/peer_key_store.cpp
+        src/crypto/playlist_handoff_wire.cpp
         src/crypto/pqc_primitives.cpp
         src/crypto/receipt_signer.cpp
         src/crypto/sealed_box.cpp
@@ -222,12 +224,14 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         include/omarchy_kit/agent_mesh/acp_client.hpp
         include/omarchy_kit/agent_mesh/acp_server.hpp
         include/omarchy_kit/agent_mesh/action_gate.hpp
+        include/omarchy_kit/agent_mesh/agent_collab_profile_store.hpp
         include/omarchy_kit/agent_mesh/agents_dir_projection.hpp
         include/omarchy_kit/agent_mesh/consent_store.hpp
         include/omarchy_kit/agent_mesh/headless_cli_client.hpp
         include/omarchy_kit/agent_mesh/mcp_server.hpp
         include/omarchy_kit/agent_mesh/mesh_client.hpp
         include/omarchy_kit/agent_mesh/mesh_daemon.hpp
+        include/omarchy_kit/agent_mesh/mesh_handoff_inbox_model.hpp
         include/omarchy_kit/agent_mesh/omarchy_host_probe.hpp
         include/omarchy_kit/agent_mesh/peer_admission_policy.hpp
         include/omarchy_kit/agent_mesh/privacy_shield_lock.hpp
@@ -235,15 +239,18 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         include/omarchy_kit/agent_mesh/sqlite_store.hpp
         include/omarchy_kit/agent_mesh/taint_latch.hpp
         include/omarchy_kit/agent_mesh/task_group.hpp
+        include/omarchy_kit/agent_mesh/toolbench_model.hpp
         src/agent_mesh/acp_client.cpp
         src/agent_mesh/acp_server.cpp
         src/agent_mesh/action_gate.cpp
+        src/agent_mesh/agent_collab_profile_store.cpp
         src/agent_mesh/agents_dir_projection.cpp
         src/agent_mesh/consent_store.cpp
         src/agent_mesh/headless_cli_client.cpp
         src/agent_mesh/mcp_server.cpp
         src/agent_mesh/mesh_client.cpp
         src/agent_mesh/mesh_daemon.cpp
+        src/agent_mesh/mesh_handoff_inbox_model.cpp
         src/agent_mesh/omarchy_host_probe.cpp
         src/agent_mesh/peer_admission_policy.cpp
         src/agent_mesh/privacy_shield_lock.cpp
@@ -251,6 +258,7 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         src/agent_mesh/sqlite_store.cpp
         src/agent_mesh/taint_latch.cpp
         src/agent_mesh/task_group.cpp
+        src/agent_mesh/toolbench_model.cpp
     )
     add_library(OmarchyKit::AgentMesh ALIAS omarchy_kit_agent_mesh)
     set_target_properties(omarchy_kit_agent_mesh PROPERTIES EXPORT_NAME AgentMesh)
@@ -365,6 +373,10 @@ if(OMARCHYKIT_BUILD_UI)
         src/ui/qml/TouchpadWheelAccumulator.qml
         src/ui/qml/ExceptionGateSheet.qml
         src/ui/qml/InlineElicitation.qml
+        src/ui/qml/ThreadHandoverBanner.qml
+        src/ui/qml/ToolbenchRail.qml
+        src/ui/qml/AgentProfileSettingsSheet.qml
+        src/ui/qml/AgentCollabDrawer.qml
     )
     set_source_files_properties(src/ui/qml/Tokens.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
     foreach(_qml_file IN LISTS OMARCHYKIT_UI_QML_FILES)

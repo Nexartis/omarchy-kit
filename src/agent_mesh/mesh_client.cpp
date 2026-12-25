@@ -110,6 +110,15 @@ QJsonObject MeshClient::meshPoll(const QJsonObject &params, int timeoutMs, QStri
     return call(QStringLiteral("mesh.poll"), params, timeoutMs, errorOut);
 }
 
+QJsonObject MeshClient::meshAck(const QString &messageId, int timeoutMs, QString *errorOut) const {
+    return call(
+        QStringLiteral("mesh.ack"),
+        QJsonObject{{QStringLiteral("message_id"), messageId.trimmed()}},
+        timeoutMs,
+        errorOut
+    );
+}
+
 QJsonObject MeshClient::meshThreads(const QJsonObject &params, int timeoutMs, QString *errorOut) const {
     return call(QStringLiteral("mesh.threads"), params, timeoutMs, errorOut);
 }

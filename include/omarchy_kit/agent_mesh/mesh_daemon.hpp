@@ -7,6 +7,7 @@
 #include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
 #include "omarchy_kit/agent_mesh/runtime_grant_store.hpp"
 #include "omarchy_kit/agent_mesh/sqlite_store.hpp"
+#include "omarchy_kit/agent_mesh/taint_latch.hpp"
 #include "omarchy_kit/core/health_v2.hpp"
 #include "omarchy_kit/core/unix_json_rpc_transport.hpp"
 #include "omarchy_kit/crypto/device_identity.hpp"
@@ -59,6 +60,7 @@ public:
     PeerAdmissionPolicyStore &admissionPolicies() { return *admissionStore_; }
     ActionGate &actionGate() { return *actionGate_; }
     Crypto::PeerKeyStore &peerKeyStore() { return *peerKeyStore_; }
+    const TaintLatch &taintLatch() const { return sessionTaintLatch_; }
 
     Core::HealthV2Report healthReport() const;
     QJsonObject dispatchRpc(
@@ -72,7 +74,7 @@ private:
     QJsonObject handlePrivacyStatus(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handlePrivacyShieldEnable(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handlePrivacyShieldDisable(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
-    QJsonObject handleMeshSend(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleMeshSend(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleMeshReceiveEnvelope(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleMeshPoll(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleMeshAck(const QJsonValue &id, const QJsonObject &params);
@@ -99,6 +101,7 @@ private:
     std::map<QString, std::unique_ptr<PrivacyShieldLock>> heldLocks_;
     QString cachedAgentsCardKey_;
     QJsonObject cachedAgentsCard_;
+    TaintLatch sessionTaintLatch_;
     bool running_ = false;
 };
 

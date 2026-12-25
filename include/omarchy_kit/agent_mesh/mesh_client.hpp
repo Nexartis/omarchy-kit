@@ -58,6 +58,12 @@ public:
         QString *errorOut = nullptr
     ) const;
 
+    QJsonObject meshAck(
+        const QString &messageId,
+        int timeoutMs = 2000,
+        QString *errorOut = nullptr
+    ) const;
+
     QJsonObject meshThreads(
         const QJsonObject &params = {},
         int timeoutMs = 2000,

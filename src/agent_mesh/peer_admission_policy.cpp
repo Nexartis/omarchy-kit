@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "omarchy_kit/agent_mesh/peer_admission_policy.hpp"
 
+#include "omarchy_kit/crypto/playlist_handoff_wire.hpp"
+
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -230,6 +232,24 @@ QStringList InboundSchemaFilter::allowedKeysForKind(const QString &kind) {
             QStringLiteral("wrapped_dek_b64"),
         };
     }
+    if (k == QLatin1String("playlist_handoff")) {
+        return {
+            QStringLiteral("created_at_utc"),
+            QStringLiteral("cubicle_thread_id"),
+            QStringLiteral("handoff_id"),
+            QStringLiteral("handover_uri"),
+            QStringLiteral("idempotency_key"),
+            QStringLiteral("intent_brief"),
+            QStringLiteral("playlist"),
+            QStringLiteral("schema_version"),
+            QStringLiteral("source_agent"),
+            QStringLiteral("source_app"),
+            QStringLiteral("specialist_intent"),
+            QStringLiteral("target_agent"),
+            QStringLiteral("target_app"),
+            QStringLiteral("target_destination"),
+        };
+    }
     return {
         QStringLiteral("text"),
         QStringLiteral("summary"),
@@ -246,6 +266,20 @@ QJsonObject InboundSchemaFilter::filterPayload(
 ) {
     if (strippedKeysOut) {
         strippedKeysOut->clear();
+    }
+    if (kind.trimmed().toLower() == QLatin1String("playlist_handoff")) {
+        // Dedicated fail-closed PlaylistHandoffV1 validator (<=64 KiB, <=100 items,
+        // <=20 markers/item, recursive escapeUntrustedTags at all depths — NOT depth-2 truncated).
+        const auto validated = Crypto::PlaylistHandoffV1::fromJson(payload);
+        if (!validated.has_value()) {
+            if (strippedKeysOut) {
+                QStringList allKeys = payload.keys();
+                std::sort(allKeys.begin(), allKeys.end());
+                *strippedKeysOut = allKeys;
+            }
+            return QJsonObject{};
+        }
+        return validated->toJson();
     }
     const int budget = std::clamp(
         maxBytes > 0 ? maxBytes : kDefaultMaxPayloadBytes,
@@ -671,9 +705,12 @@ InboundAdmissionDecision PeerAdmissionPolicyStore::evaluateAndLog(
     ok.effectiveMemoryMode = pol->memoryAdmissionMode;
     // Even for read/notification messages reaching local_only, never index untrusted remote content.
     // Vault pointers carry untrusted labels/URLs and are always quarantined from direct LLM memory.
-    if ((req.contextPrivacyTier == Core::PrivacyTier::LocalOnly
-         || kind == QLatin1String("vault_pointer"))
-        && ok.effectiveMemoryMode == MemoryAdmissionMode::AdmitIndexed) {
+    // Playlist handoffs ALWAYS carry untrusted multi-depth metadata and are ALWAYS QuarantineUntrusted.
+    if (kind == QLatin1String("playlist_handoff")) {
+        ok.effectiveMemoryMode = MemoryAdmissionMode::QuarantineUntrusted;
+    } else if ((req.contextPrivacyTier == Core::PrivacyTier::LocalOnly
+                || kind == QLatin1String("vault_pointer"))
+               && ok.effectiveMemoryMode == MemoryAdmissionMode::AdmitIndexed) {
         ok.effectiveMemoryMode = MemoryAdmissionMode::QuarantineUntrusted;
     }
     return recordAndReturn(ok);
