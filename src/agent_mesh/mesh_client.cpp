@@ -118,6 +118,74 @@ QJsonObject MeshClient::grantsVerify(const QJsonObject &params, int timeoutMs, Q
     return call(QStringLiteral("grants.verify"), params, timeoutMs, errorOut);
 }
 
+QJsonObject MeshClient::grantsList(
+    bool includeRevoked,
+    bool includeExpired,
+    int limit,
+    int timeoutMs,
+    QString *errorOut
+) const {
+    return call(
+        QStringLiteral("grants.list"),
+        QJsonObject{
+            {QStringLiteral("include_revoked"), includeRevoked},
+            {QStringLiteral("include_expired"), includeExpired},
+            {QStringLiteral("limit"), limit},
+        },
+        timeoutMs,
+        errorOut
+    );
+}
+
+QJsonObject MeshClient::gateList(int limit, int timeoutMs, QString *errorOut) const {
+    return call(QStringLiteral("gate.list"), QJsonObject{{QStringLiteral("limit"), limit}}, timeoutMs, errorOut);
+}
+
+QJsonObject MeshClient::doorRegister(const QJsonObject &params, int timeoutMs, QString *errorOut) const {
+    return call(QStringLiteral("door.register"), params, timeoutMs, errorOut);
+}
+
+QJsonObject MeshClient::doorHeartbeat(const QString &doorId, qint64 ttlMs, int timeoutMs, QString *errorOut) const {
+    QJsonObject params{{QStringLiteral("door_id"), doorId}};
+    if (ttlMs > 0) {
+        params.insert(QStringLiteral("ttl_ms"), ttlMs);
+    }
+    return call(QStringLiteral("door.heartbeat"), params, timeoutMs, errorOut);
+}
+
+QJsonObject MeshClient::doorUnregister(const QString &doorId, int timeoutMs, QString *errorOut) const {
+    return call(QStringLiteral("door.unregister"), QJsonObject{{QStringLiteral("door_id"), doorId}}, timeoutMs, errorOut);
+}
+
+QJsonObject MeshClient::doorList(int timeoutMs, QString *errorOut) const {
+    return call(QStringLiteral("door.list"), QJsonObject{}, timeoutMs, errorOut);
+}
+
+QJsonObject MeshClient::approvalCreate(const QJsonObject &params, int timeoutMs, QString *errorOut) const {
+    return call(QStringLiteral("approval.create"), params, timeoutMs, errorOut);
+}
+
+QJsonObject MeshClient::approvalPoll(const QString &doorId, int limit, int timeoutMs, QString *errorOut) const {
+    QJsonObject params{{QStringLiteral("limit"), limit}};
+    if (!doorId.trimmed().isEmpty()) {
+        params.insert(QStringLiteral("door_id"), doorId.trimmed());
+    }
+    return call(QStringLiteral("approval.poll"), params, timeoutMs, errorOut);
+}
+
+QJsonObject MeshClient::approvalResolve(const QJsonObject &params, int timeoutMs, QString *errorOut) const {
+    return call(QStringLiteral("approval.resolve"), params, timeoutMs, errorOut);
+}
+
+QJsonObject MeshClient::approvalStatus(const QString &approvalId, int timeoutMs, QString *errorOut) const {
+    return call(
+        QStringLiteral("approval.status"),
+        QJsonObject{{QStringLiteral("approval_id"), approvalId}},
+        timeoutMs,
+        errorOut
+    );
+}
+
 QJsonObject MeshClient::health(int timeoutMs, QString *errorOut) const {
     return call(QStringLiteral("health.v2"), QJsonObject{}, timeoutMs, errorOut);
 }

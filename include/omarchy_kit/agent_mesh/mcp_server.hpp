@@ -2,10 +2,12 @@
 #pragma once
 
 #include "omarchy_kit/agent_mesh/action_gate.hpp"
+#include "omarchy_kit/agent_mesh/runtime_grant_store.hpp"
 #include "omarchy_kit/agent_mesh/sqlite_store.hpp"
 #include "omarchy_kit/agent_mesh/taint_latch.hpp"
 #include "omarchy_kit/core/app_identity.hpp"
 #include "omarchy_kit/core/cancellation_registry.hpp"
+#include "omarchy_kit/crypto/delegation_chain_verifier.hpp"
 
 #include <QHash>
 #include <QJsonArray>
@@ -32,6 +34,7 @@ inline constexpr const char *kMcpMetaProtocolVersion = "io.modelcontextprotocol/
 inline constexpr const char *kMcpMetaPendingElicitations = "io.modelcontextprotocol/pending-elicitations";
 inline constexpr const char *kMcpMetaInputResponses = "io.modelcontextprotocol/inputResponses";
 inline constexpr const char *kMcpMetaIdempotencyKey = "io.modelcontextprotocol/idempotencyKey";
+inline constexpr const char *kMcpMetaAuthorityGrantChain = "authority_grant_chain";
 inline constexpr const char *kMcpExtensionTasks = "io.modelcontextprotocol/tasks";
 
 struct McpToolSpec {
@@ -43,6 +46,7 @@ struct McpToolSpec {
     bool sensitiveReadHint = false;
     bool destructiveHint = false;
     bool openWorldHint = false;
+    QString requiredScope; // Optional explicit scope for Tier 1 SessionBatchGrant (defaults to "mcp.tool:<name>")
 
     QJsonObject toJson() const;
 };
@@ -112,6 +116,9 @@ struct McpRequestContext {
     std::shared_ptr<TaintLatch> taintLatch;  // Optional context taint latch escalating non-readonly tools to ExceptionGate
     std::function<void(double progress, double total, const QString &message)> reportProgress; // Progress callback when _meta.progressToken is set
     QString connectionId; // Optional transport-assigned connection identifier (never caller-spoofed)
+    QJsonArray authorityGrantChainJson; // Optional _meta.authority_grant_chain for Tier 1 SessionBatchGrant
+    QString txnContextHash;             // Optional WIMSE transaction context binding
+    qint64 nowMsOverride = 0;           // Optional deterministic clock override for testing
 };
 
 struct McpToolOutcome {
@@ -169,6 +176,11 @@ public:
 
     void setStore(SqliteStore *store);
     void setActionGate(ActionGate *gate);
+    void setRuntimeGrantStore(RuntimeGrantStore *grantStore);
+    void setDelegationKeyResolver(
+        Crypto::DelegationChainVerifier::KeyResolver resolver,
+        const QString &expectedAudience = {}
+    );
     void registerTool(const McpToolSpec &spec, ToolHandler handler);
     void registerAsyncTool(const McpToolDef &def, AsyncToolHandler handler);
     void registerResource(const McpResourceSpec &spec, ResourceReader reader);
@@ -355,6 +367,9 @@ private:
     Core::AppIdentity identity_;
     SqliteStore *store_ = nullptr;
     ActionGate *actionGate_ = nullptr;
+    RuntimeGrantStore *grantStore_ = nullptr;
+    Crypto::DelegationChainVerifier::KeyResolver delegationKeyResolver_;
+    QString expectedDelegationAudience_;
     std::shared_ptr<Core::CancellationRegistry> cancellationRegistry_;
     mutable std::mutex mutex_;
     QVector<RegisteredTool> tools_;

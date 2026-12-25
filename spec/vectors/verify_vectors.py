@@ -695,6 +695,42 @@ def verify_playlist_handoff_v1_vectors() -> None:
                 assert mk["range_end_ms"] > mk["position_ms"]
 
 
+def verify_approval_request_v1_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "approval_request_v1.json").read_text(encoding="utf-8"))
+    assert doc.get("_license") == "MIT"
+    assert doc.get("schema") == "omarchy.test-vectors.approval-request-v1/v1"
+
+    req = doc["valid_approval_request_v1"]
+    assert req["schema"] == "omarchy.approval-request/v1"
+    assert req["gate_tier"] in ("session_batch_grant", "exception_gate")
+    assert "nonce" not in req
+    req_canon = jcs_canonicalize(req)
+    assert req_canon.decode("utf-8") == doc["valid_approval_request_jcs"]
+    assert sha256_hex(req_canon) == doc["valid_approval_request_sha256"]
+
+    hb = doc["valid_approval_handback_v1"]
+    assert hb["schema"] == "omarchy.approval-handback/v1"
+    assert hb["decision"] == "approved"
+    assert len(hb["grant_chain"]) == 1
+    hb_canon = jcs_canonicalize(hb)
+    assert hb_canon.decode("utf-8") == doc["valid_approval_handback_jcs"]
+    assert sha256_hex(hb_canon) == doc["valid_approval_handback_sha256"]
+
+    if HAS_CRYPTOGRAPHY:
+        pub_raw = base64.b64decode(doc["issuer_ed25519_pubkey_b64"])
+        seed = bytes.fromhex(doc["issuer_ed25519_seed_hex"])
+        assert ed25519.Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes_raw() == pub_raw
+        g = hb["grant_chain"][0]
+        g_body = {k: v for k, v in g.items() if k != "proof"}
+        assert g["proof"]["signer_ed25519_pubkey_b64"] == doc["issuer_ed25519_pubkey_b64"]
+        ed25519.Ed25519PublicKey.from_public_bytes(pub_raw).verify(
+            base64.b64decode(g["proof"]["ed25519_sig_b64"]),
+            jcs_canonicalize(g_body),
+        )
+
+    assert len(doc["adversarial_cases"]) >= 4
+
+
 def main() -> int:
     verify_xwing_vectors()
     verify_jcs_vectors()
@@ -705,8 +741,9 @@ def main() -> int:
     verify_vault_wire_v1_vectors()
     verify_media_companion_v1_vectors()
     verify_playlist_handoff_v1_vectors()
+    verify_approval_request_v1_vectors()
     print(
-        f"PASS: all 9 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
+        f"PASS: all 10 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
     )
     return 0
 

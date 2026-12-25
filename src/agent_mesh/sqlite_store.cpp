@@ -37,7 +37,7 @@ namespace OmarchyKit::AgentMesh {
 
 namespace {
 
-constexpr int kCurrentSchemaVersion = 2;
+constexpr int kCurrentSchemaVersion = 3;
 
 QString zeroOplogHash() {
     return QString(64, QLatin1Char('0'));
@@ -334,6 +334,67 @@ CREATE TABLE IF NOT EXISTS task_groups (
 CREATE INDEX IF NOT EXISTS idx_task_groups_status ON task_groups(status, updated_at_ms DESC);
 )SQL";
 
+constexpr const char *kMigrationV3TablesSql = R"SQL(
+CREATE TABLE IF NOT EXISTS approval_requests (
+    approval_id TEXT PRIMARY KEY,
+    challenge_id TEXT NOT NULL DEFAULT '',
+    gate_tier TEXT NOT NULL DEFAULT 'exception_gate',
+    status TEXT NOT NULL DEFAULT 'pending',
+    origin_app TEXT NOT NULL DEFAULT '',
+    origin_agent TEXT NOT NULL DEFAULT '',
+    target_app TEXT NOT NULL DEFAULT '',
+    target_agent TEXT NOT NULL DEFAULT '',
+    routed_door_id TEXT NOT NULL DEFAULT '',
+    routed_door_app TEXT NOT NULL DEFAULT '',
+    action_kind TEXT NOT NULL DEFAULT '',
+    risk_class TEXT NOT NULL DEFAULT 'destructive',
+    context_id TEXT NOT NULL DEFAULT 'personal',
+    workflow_id TEXT NOT NULL DEFAULT '',
+    audience TEXT NOT NULL DEFAULT '',
+    scopes_json TEXT NOT NULL DEFAULT '[]',
+    max_ops INTEGER NOT NULL DEFAULT 1,
+    txn_context_hash TEXT NOT NULL DEFAULT '',
+    proposal_digest TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    request_json TEXT NOT NULL DEFAULT '{}',
+    handback_json TEXT NOT NULL DEFAULT '{}',
+    decision TEXT NOT NULL DEFAULT '',
+    decided_by_door_id TEXT NOT NULL DEFAULT '',
+    decided_by_pid INTEGER NOT NULL DEFAULT -1,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    hlc_wall_ms INTEGER NOT NULL,
+    hlc_logical INTEGER NOT NULL,
+    hlc_node_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(status, expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_approval_requests_door ON approval_requests(routed_door_id, status);
+CREATE INDEX IF NOT EXISTS idx_approval_requests_challenge ON approval_requests(challenge_id);
+)SQL";
+
+QString encodeStringListJson(const QStringList &items) {
+    QJsonArray arr;
+    for (const QString &s : items) {
+        arr.append(s);
+    }
+    return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+QStringList decodeStringListJson(const QString &raw) {
+    QStringList out;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+    if (doc.isArray()) {
+        for (const QJsonValue &v : doc.array()) {
+            const QString s = v.toString().trimmed();
+            if (!s.isEmpty()) {
+                out.append(s);
+            }
+        }
+    }
+    return out;
+}
+
 SqliteTaskRow readTaskRow(const SqliteStatement &st) {
     SqliteTaskRow r;
     r.taskId = st.colText(0);
@@ -489,7 +550,7 @@ QJsonObject PendingElicitationRow::toJson() const {
 }
 
 QJsonObject GateChallengeRow::toJson() const {
-    return QJsonObject{
+    QJsonObject obj{
         {QStringLiteral("challenge_id"), challengeId},
         {QStringLiteral("tier"), tier},
         {QStringLiteral("action_kind"), actionKind},
@@ -503,6 +564,61 @@ QJsonObject GateChallengeRow::toJson() const {
         {QStringLiteral("expires_at_ms"), expiresAtMs},
         {QStringLiteral("status"), status},
         {QStringLiteral("auth_method"), authMethod},
+        {QStringLiteral("hlc_wall_ms"), hlc.wallMs},
+        {QStringLiteral("hlc_logical"), hlc.logical},
+        {QStringLiteral("hlc_node_id"), hlc.nodeId},
+    };
+    if (maxOps > 0) {
+        obj.insert(QStringLiteral("max_ops"), maxOps);
+    }
+    if (!scopes.isEmpty()) {
+        obj.insert(QStringLiteral("scopes"), QJsonArray::fromStringList(scopes));
+    }
+    if (!audience.isEmpty()) {
+        obj.insert(QStringLiteral("audience"), audience);
+    }
+    if (!txnContextHash.isEmpty()) {
+        obj.insert(QStringLiteral("txn_context_hash"), txnContextHash);
+    }
+    if (!originApp.isEmpty()) {
+        obj.insert(QStringLiteral("origin_app"), originApp);
+    }
+    if (!targetApp.isEmpty()) {
+        obj.insert(QStringLiteral("target_app"), targetApp);
+    }
+    return obj;
+}
+
+QJsonObject ApprovalRequestRow::toJson() const {
+    return QJsonObject{
+        {QStringLiteral("approval_id"), approvalId},
+        {QStringLiteral("challenge_id"), challengeId},
+        {QStringLiteral("gate_tier"), gateTier},
+        {QStringLiteral("status"), status},
+        {QStringLiteral("origin_app"), originApp},
+        {QStringLiteral("origin_agent"), originAgent},
+        {QStringLiteral("target_app"), targetApp},
+        {QStringLiteral("target_agent"), targetAgent},
+        {QStringLiteral("routed_door_id"), routedDoorId},
+        {QStringLiteral("routed_door_app"), routedDoorApp},
+        {QStringLiteral("action_kind"), actionKind},
+        {QStringLiteral("risk_class"), riskClass},
+        {QStringLiteral("context_id"), contextId},
+        {QStringLiteral("workflow_id"), workflowId},
+        {QStringLiteral("audience"), audience},
+        {QStringLiteral("scopes"), QJsonArray::fromStringList(scopes)},
+        {QStringLiteral("max_ops"), maxOps},
+        {QStringLiteral("txn_context_hash"), txnContextHash},
+        {QStringLiteral("proposal_digest"), proposalDigest},
+        {QStringLiteral("summary"), summary},
+        {QStringLiteral("request"), requestJson},
+        {QStringLiteral("handback"), handbackJson},
+        {QStringLiteral("decision"), decision},
+        {QStringLiteral("decided_by_door_id"), decidedByDoorId},
+        {QStringLiteral("decided_by_pid"), decidedByPid},
+        {QStringLiteral("created_at_ms"), createdAtMs},
+        {QStringLiteral("updated_at_ms"), updatedAtMs},
+        {QStringLiteral("expires_at_ms"), expiresAtMs},
         {QStringLiteral("hlc_wall_ms"), hlc.wallMs},
         {QStringLiteral("hlc_logical"), hlc.logical},
         {QStringLiteral("hlc_node_id"), hlc.nodeId},
@@ -1336,6 +1452,67 @@ bool SqliteStore::runMigrationsLocked(QString *errorOut) {
                 return false;
             }
             recordMigration(2);
+        }
+
+        if (!hasMigration(3)) {
+            // Safe v2 -> v3 additive migration: inspect PRAGMA table_info before adding columns.
+            auto readTableCols = [&](const char *pragmaSql) -> QSet<QString> {
+                QSet<QString> cols;
+                SqliteStatement st(db_, pragmaSql);
+                while (st.stepRow()) {
+                    cols.insert(st.colText(1));
+                }
+                return cols;
+            };
+
+            const QSet<QString> rgCols = readTableCols("PRAGMA table_info(runtime_grants);");
+            if (!rgCols.contains(QStringLiteral("max_ops"))) {
+                if (!execSql(db_, "ALTER TABLE runtime_grants ADD COLUMN max_ops INTEGER NOT NULL DEFAULT 0;", errorOut)) {
+                    return false;
+                }
+            }
+            if (!rgCols.contains(QStringLiteral("used_ops"))) {
+                if (!execSql(db_, "ALTER TABLE runtime_grants ADD COLUMN used_ops INTEGER NOT NULL DEFAULT 0;", errorOut)) {
+                    return false;
+                }
+            }
+
+            const QSet<QString> gcCols = readTableCols("PRAGMA table_info(gate_challenges);");
+            if (!gcCols.contains(QStringLiteral("max_ops"))) {
+                if (!execSql(db_, "ALTER TABLE gate_challenges ADD COLUMN max_ops INTEGER NOT NULL DEFAULT 0;", errorOut)) {
+                    return false;
+                }
+            }
+            if (!gcCols.contains(QStringLiteral("scopes_json"))) {
+                if (!execSql(db_, "ALTER TABLE gate_challenges ADD COLUMN scopes_json TEXT NOT NULL DEFAULT '[]';", errorOut)) {
+                    return false;
+                }
+            }
+            if (!gcCols.contains(QStringLiteral("audience"))) {
+                if (!execSql(db_, "ALTER TABLE gate_challenges ADD COLUMN audience TEXT NOT NULL DEFAULT '';", errorOut)) {
+                    return false;
+                }
+            }
+            if (!gcCols.contains(QStringLiteral("txn_context_hash"))) {
+                if (!execSql(db_, "ALTER TABLE gate_challenges ADD COLUMN txn_context_hash TEXT NOT NULL DEFAULT '';", errorOut)) {
+                    return false;
+                }
+            }
+            if (!gcCols.contains(QStringLiteral("origin_app"))) {
+                if (!execSql(db_, "ALTER TABLE gate_challenges ADD COLUMN origin_app TEXT NOT NULL DEFAULT '';", errorOut)) {
+                    return false;
+                }
+            }
+            if (!gcCols.contains(QStringLiteral("target_app"))) {
+                if (!execSql(db_, "ALTER TABLE gate_challenges ADD COLUMN target_app TEXT NOT NULL DEFAULT '';", errorOut)) {
+                    return false;
+                }
+            }
+
+            if (!execSql(db_, kMigrationV3TablesSql, errorOut)) {
+                return false;
+            }
+            recordMigration(3);
         }
 
         tx.commit();
@@ -2646,13 +2823,20 @@ bool SqliteStore::upsertGateChallenge(const GateChallengeRow &row, QString *erro
             INSERT INTO gate_challenges(
                 challenge_id, nonce, tier, action_kind, risk_class, context_id,
                 scope, summary, proposal_digest, created_at_ms, armed_at_ms, expires_at_ms,
-                status, auth_method, hlc_wall_ms, hlc_logical, hlc_node_id
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                status, auth_method, max_ops, scopes_json, audience, txn_context_hash,
+                origin_app, target_app, hlc_wall_ms, hlc_logical, hlc_node_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
             ON CONFLICT(challenge_id) DO UPDATE SET
                 armed_at_ms = excluded.armed_at_ms,
                 expires_at_ms = excluded.expires_at_ms,
                 status = excluded.status,
                 auth_method = excluded.auth_method,
+                max_ops = excluded.max_ops,
+                scopes_json = excluded.scopes_json,
+                audience = excluded.audience,
+                txn_context_hash = excluded.txn_context_hash,
+                origin_app = excluded.origin_app,
+                target_app = excluded.target_app,
                 hlc_wall_ms = excluded.hlc_wall_ms,
                 hlc_logical = excluded.hlc_logical,
                 hlc_node_id = excluded.hlc_node_id;
@@ -2671,9 +2855,15 @@ bool SqliteStore::upsertGateChallenge(const GateChallengeRow &row, QString *erro
         st.bindInt64(12, row.expiresAtMs);
         st.bindText(13, row.status.trimmed().isEmpty() ? QStringLiteral("pending") : row.status.trimmed());
         st.bindText(14, row.authMethod);
-        st.bindInt64(15, hlc.wallMs);
-        st.bindInt64(16, hlc.logical);
-        st.bindText(17, hlc.nodeId);
+        st.bindInt(15, row.maxOps);
+        st.bindText(16, encodeStringListJson(row.scopes));
+        st.bindText(17, row.audience);
+        st.bindText(18, row.txnContextHash);
+        st.bindText(19, row.originApp);
+        st.bindText(20, row.targetApp);
+        st.bindInt64(21, hlc.wallMs);
+        st.bindInt64(22, hlc.logical);
+        st.bindText(23, hlc.nodeId);
         st.execDone();
         tx.commit();
         return true;
@@ -2692,7 +2882,8 @@ std::optional<GateChallengeRow> SqliteStore::getGateChallenge(const QString &cha
         SqliteStatement st(db_, R"SQL(
             SELECT challenge_id, nonce, tier, action_kind, risk_class, context_id,
                    scope, summary, proposal_digest, created_at_ms, armed_at_ms, expires_at_ms,
-                   status, auth_method, hlc_wall_ms, hlc_logical, hlc_node_id
+                   status, auth_method, max_ops, scopes_json, audience, txn_context_hash,
+                   origin_app, target_app, hlc_wall_ms, hlc_logical, hlc_node_id
             FROM gate_challenges WHERE challenge_id = ?1;
         )SQL");
         st.bindText(1, challengeId.trimmed());
@@ -2714,7 +2905,13 @@ std::optional<GateChallengeRow> SqliteStore::getGateChallenge(const QString &cha
         r.expiresAtMs = st.colInt64(11);
         r.status = st.colText(12);
         r.authMethod = st.colText(13);
-        r.hlc = HlcTimestamp{st.colInt64(14), st.colInt64(15), st.colText(16)};
+        r.maxOps = st.colInt(14);
+        r.scopes = decodeStringListJson(st.colText(15));
+        r.audience = st.colText(16);
+        r.txnContextHash = st.colText(17);
+        r.originApp = st.colText(18);
+        r.targetApp = st.colText(19);
+        r.hlc = HlcTimestamp{st.colInt64(20), st.colInt64(21), st.colText(22)};
         return r;
     } catch (...) {
         return std::nullopt;
@@ -2798,8 +2995,8 @@ QVector<GateChallengeRow> SqliteStore::listGateChallenges(const QString &statusF
         SqliteStatement st(
             db_,
             hasFilter
-                ? "SELECT challenge_id, nonce, tier, action_kind, risk_class, context_id, scope, summary, proposal_digest, created_at_ms, armed_at_ms, expires_at_ms, status, auth_method, hlc_wall_ms, hlc_logical, hlc_node_id FROM gate_challenges WHERE status = ?1 ORDER BY created_at_ms DESC LIMIT ?2;"
-                : "SELECT challenge_id, nonce, tier, action_kind, risk_class, context_id, scope, summary, proposal_digest, created_at_ms, armed_at_ms, expires_at_ms, status, auth_method, hlc_wall_ms, hlc_logical, hlc_node_id FROM gate_challenges ORDER BY created_at_ms DESC LIMIT ?1;"
+                ? "SELECT challenge_id, nonce, tier, action_kind, risk_class, context_id, scope, summary, proposal_digest, created_at_ms, armed_at_ms, expires_at_ms, status, auth_method, max_ops, scopes_json, audience, txn_context_hash, origin_app, target_app, hlc_wall_ms, hlc_logical, hlc_node_id FROM gate_challenges WHERE status = ?1 ORDER BY created_at_ms DESC LIMIT ?2;"
+                : "SELECT challenge_id, nonce, tier, action_kind, risk_class, context_id, scope, summary, proposal_digest, created_at_ms, armed_at_ms, expires_at_ms, status, auth_method, max_ops, scopes_json, audience, txn_context_hash, origin_app, target_app, hlc_wall_ms, hlc_logical, hlc_node_id FROM gate_challenges ORDER BY created_at_ms DESC LIMIT ?1;"
         );
         if (hasFilter) {
             st.bindText(1, statusFilter.trimmed());
@@ -2823,7 +3020,13 @@ QVector<GateChallengeRow> SqliteStore::listGateChallenges(const QString &statusF
             r.expiresAtMs = st.colInt64(11);
             r.status = st.colText(12);
             r.authMethod = st.colText(13);
-            r.hlc = HlcTimestamp{st.colInt64(14), st.colInt64(15), st.colText(16)};
+            r.maxOps = st.colInt(14);
+            r.scopes = decodeStringListJson(st.colText(15));
+            r.audience = st.colText(16);
+            r.txnContextHash = st.colText(17);
+            r.originApp = st.colText(18);
+            r.targetApp = st.colText(19);
+            r.hlc = HlcTimestamp{st.colInt64(20), st.colInt64(21), st.colText(22)};
             out.append(r);
         }
     } catch (...) {
@@ -3145,6 +3348,377 @@ QVector<SqliteTaskRow> SqliteStore::listChildTasks(const QString &parentTaskId, 
     } catch (...) {
     }
     return out;
+}
+
+// ----------------------------------------------------------------------------
+// Schema v3: approval_requests
+// ----------------------------------------------------------------------------
+
+namespace {
+
+ApprovalRequestRow readApprovalRow(const SqliteStatement &st) {
+    ApprovalRequestRow r;
+    r.approvalId = st.colText(0);
+    r.challengeId = st.colText(1);
+    r.gateTier = st.colText(2);
+    r.status = st.colText(3);
+    r.originApp = st.colText(4);
+    r.originAgent = st.colText(5);
+    r.targetApp = st.colText(6);
+    r.targetAgent = st.colText(7);
+    r.routedDoorId = st.colText(8);
+    r.routedDoorApp = st.colText(9);
+    r.actionKind = st.colText(10);
+    r.riskClass = st.colText(11);
+    r.contextId = st.colText(12);
+    r.workflowId = st.colText(13);
+    r.audience = st.colText(14);
+    r.scopes = decodeStringListJson(st.colText(15));
+    r.maxOps = st.colInt(16);
+    r.txnContextHash = st.colText(17);
+    r.proposalDigest = st.colText(18);
+    r.summary = st.colText(19);
+    r.requestJson = QJsonDocument::fromJson(st.colText(20).toUtf8()).object();
+    r.handbackJson = QJsonDocument::fromJson(st.colText(21).toUtf8()).object();
+    r.decision = st.colText(22);
+    r.decidedByDoorId = st.colText(23);
+    r.decidedByPid = st.colInt64(24);
+    r.createdAtMs = st.colInt64(25);
+    r.updatedAtMs = st.colInt64(26);
+    r.expiresAtMs = st.colInt64(27);
+    r.hlc = HlcTimestamp{st.colInt64(28), st.colInt64(29), st.colText(30)};
+    return r;
+}
+
+} // namespace
+
+bool SqliteStore::insertApprovalRequest(const ApprovalRequestRow &row, QString *errorOut) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || row.approvalId.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid approval request parameters");
+        return false;
+    }
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        const qint64 now = hlc.wallMs;
+        SqliteStatement st(db_, R"SQL(
+            INSERT OR ABORT INTO approval_requests(
+                approval_id, challenge_id, gate_tier, status, origin_app, origin_agent,
+                target_app, target_agent, routed_door_id, routed_door_app, action_kind,
+                risk_class, context_id, workflow_id, audience, scopes_json, max_ops,
+                txn_context_hash, proposal_digest, summary, request_json, handback_json,
+                decision, decided_by_door_id, decided_by_pid, created_at_ms, updated_at_ms,
+                expires_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31
+            );
+        )SQL");
+        st.bindText(1, row.approvalId.trimmed());
+        st.bindText(2, row.challengeId.trimmed());
+        st.bindText(3, row.gateTier.trimmed().isEmpty() ? QStringLiteral("exception_gate") : row.gateTier.trimmed());
+        st.bindText(4, row.status.trimmed().isEmpty() ? QStringLiteral("pending") : row.status.trimmed());
+        st.bindText(5, row.originApp);
+        st.bindText(6, row.originAgent);
+        st.bindText(7, row.targetApp);
+        st.bindText(8, row.targetAgent);
+        st.bindText(9, row.routedDoorId);
+        st.bindText(10, row.routedDoorApp);
+        st.bindText(11, row.actionKind);
+        st.bindText(12, row.riskClass);
+        st.bindText(13, row.contextId.trimmed().isEmpty() ? QStringLiteral("personal") : row.contextId.trimmed());
+        st.bindText(14, row.workflowId);
+        st.bindText(15, row.audience);
+        st.bindText(16, encodeStringListJson(row.scopes));
+        st.bindInt(17, std::max(1, row.maxOps));
+        st.bindText(18, row.txnContextHash);
+        st.bindText(19, row.proposalDigest);
+        st.bindText(20, row.summary);
+        st.bindText(21, QString::fromUtf8(QJsonDocument(row.requestJson).toJson(QJsonDocument::Compact)));
+        st.bindText(22, QString::fromUtf8(QJsonDocument(row.handbackJson).toJson(QJsonDocument::Compact)));
+        st.bindText(23, row.decision);
+        st.bindText(24, row.decidedByDoorId);
+        st.bindInt64(25, row.decidedByPid);
+        st.bindInt64(26, row.createdAtMs > 0 ? row.createdAtMs : now);
+        st.bindInt64(27, row.updatedAtMs > 0 ? row.updatedAtMs : now);
+        st.bindInt64(28, row.expiresAtMs);
+        st.bindInt64(29, hlc.wallMs);
+        st.bindInt64(30, hlc.logical);
+        st.bindText(31, hlc.nodeId);
+        st.execDone();
+        tx.commit();
+        return true;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+bool SqliteStore::upsertApprovalRequest(const ApprovalRequestRow &row, QString *errorOut) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || row.approvalId.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid approval request parameters");
+        return false;
+    }
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        const qint64 now = hlc.wallMs;
+        SqliteStatement st(db_, R"SQL(
+            INSERT INTO approval_requests(
+                approval_id, challenge_id, gate_tier, status, origin_app, origin_agent,
+                target_app, target_agent, routed_door_id, routed_door_app, action_kind,
+                risk_class, context_id, workflow_id, audience, scopes_json, max_ops,
+                txn_context_hash, proposal_digest, summary, request_json, handback_json,
+                decision, decided_by_door_id, decided_by_pid, created_at_ms, updated_at_ms,
+                expires_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31
+            )
+            ON CONFLICT(approval_id) DO UPDATE SET
+                routed_door_id = excluded.routed_door_id,
+                routed_door_app = excluded.routed_door_app,
+                status = excluded.status,
+                handback_json = excluded.handback_json,
+                decision = excluded.decision,
+                decided_by_door_id = excluded.decided_by_door_id,
+                decided_by_pid = excluded.decided_by_pid,
+                updated_at_ms = excluded.updated_at_ms,
+                hlc_wall_ms = excluded.hlc_wall_ms,
+                hlc_logical = excluded.hlc_logical,
+                hlc_node_id = excluded.hlc_node_id;
+        )SQL");
+        st.bindText(1, row.approvalId.trimmed());
+        st.bindText(2, row.challengeId.trimmed());
+        st.bindText(3, row.gateTier.trimmed().isEmpty() ? QStringLiteral("exception_gate") : row.gateTier.trimmed());
+        st.bindText(4, row.status.trimmed().isEmpty() ? QStringLiteral("pending") : row.status.trimmed());
+        st.bindText(5, row.originApp);
+        st.bindText(6, row.originAgent);
+        st.bindText(7, row.targetApp);
+        st.bindText(8, row.targetAgent);
+        st.bindText(9, row.routedDoorId);
+        st.bindText(10, row.routedDoorApp);
+        st.bindText(11, row.actionKind);
+        st.bindText(12, row.riskClass);
+        st.bindText(13, row.contextId.trimmed().isEmpty() ? QStringLiteral("personal") : row.contextId.trimmed());
+        st.bindText(14, row.workflowId);
+        st.bindText(15, row.audience);
+        st.bindText(16, encodeStringListJson(row.scopes));
+        st.bindInt(17, std::max(1, row.maxOps));
+        st.bindText(18, row.txnContextHash);
+        st.bindText(19, row.proposalDigest);
+        st.bindText(20, row.summary);
+        st.bindText(21, QString::fromUtf8(QJsonDocument(row.requestJson).toJson(QJsonDocument::Compact)));
+        st.bindText(22, QString::fromUtf8(QJsonDocument(row.handbackJson).toJson(QJsonDocument::Compact)));
+        st.bindText(23, row.decision);
+        st.bindText(24, row.decidedByDoorId);
+        st.bindInt64(25, row.decidedByPid);
+        st.bindInt64(26, row.createdAtMs > 0 ? row.createdAtMs : now);
+        st.bindInt64(27, row.updatedAtMs > 0 ? row.updatedAtMs : now);
+        st.bindInt64(28, row.expiresAtMs);
+        st.bindInt64(29, hlc.wallMs);
+        st.bindInt64(30, hlc.logical);
+        st.bindText(31, hlc.nodeId);
+        st.execDone();
+        tx.commit();
+        return true;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+std::optional<ApprovalRequestRow> SqliteStore::getApprovalRequest(const QString &approvalId) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || approvalId.trimmed().isEmpty()) {
+        return std::nullopt;
+    }
+    try {
+        SqliteStatement st(db_, R"SQL(
+            SELECT approval_id, challenge_id, gate_tier, status, origin_app, origin_agent,
+                   target_app, target_agent, routed_door_id, routed_door_app, action_kind,
+                   risk_class, context_id, workflow_id, audience, scopes_json, max_ops,
+                   txn_context_hash, proposal_digest, summary, request_json, handback_json,
+                   decision, decided_by_door_id, decided_by_pid, created_at_ms, updated_at_ms,
+                   expires_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id
+            FROM approval_requests WHERE approval_id = ?1;
+        )SQL");
+        st.bindText(1, approvalId.trimmed());
+        if (!st.stepRow()) {
+            return std::nullopt;
+        }
+        return readApprovalRow(st);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+QVector<ApprovalRequestRow> SqliteStore::listApprovalRequests(
+    const QString &routedDoorId,
+    const QString &statusFilter,
+    int limit
+) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    QVector<ApprovalRequestRow> out;
+    if (!db_) {
+        return out;
+    }
+    const QString door = routedDoorId.trimmed();
+    const QString status = statusFilter.trimmed();
+    const int capped = std::clamp(limit, 1, 500);
+    try {
+        if (!door.isEmpty() && !status.isEmpty()) {
+            SqliteStatement st(db_, R"SQL(
+                SELECT approval_id, challenge_id, gate_tier, status, origin_app, origin_agent,
+                       target_app, target_agent, routed_door_id, routed_door_app, action_kind,
+                       risk_class, context_id, workflow_id, audience, scopes_json, max_ops,
+                       txn_context_hash, proposal_digest, summary, request_json, handback_json,
+                       decision, decided_by_door_id, decided_by_pid, created_at_ms, updated_at_ms,
+                       expires_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id
+                FROM approval_requests
+                WHERE routed_door_id = ?1 AND status = ?2
+                ORDER BY created_at_ms DESC LIMIT ?3;
+            )SQL");
+            st.bindText(1, door);
+            st.bindText(2, status);
+            st.bindInt(3, capped);
+            while (st.stepRow()) out.append(readApprovalRow(st));
+        } else if (!door.isEmpty()) {
+            SqliteStatement st(db_, R"SQL(
+                SELECT approval_id, challenge_id, gate_tier, status, origin_app, origin_agent,
+                       target_app, target_agent, routed_door_id, routed_door_app, action_kind,
+                       risk_class, context_id, workflow_id, audience, scopes_json, max_ops,
+                       txn_context_hash, proposal_digest, summary, request_json, handback_json,
+                       decision, decided_by_door_id, decided_by_pid, created_at_ms, updated_at_ms,
+                       expires_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id
+                FROM approval_requests
+                WHERE routed_door_id = ?1
+                ORDER BY created_at_ms DESC LIMIT ?2;
+            )SQL");
+            st.bindText(1, door);
+            st.bindInt(2, capped);
+            while (st.stepRow()) out.append(readApprovalRow(st));
+        } else if (!status.isEmpty()) {
+            SqliteStatement st(db_, R"SQL(
+                SELECT approval_id, challenge_id, gate_tier, status, origin_app, origin_agent,
+                       target_app, target_agent, routed_door_id, routed_door_app, action_kind,
+                       risk_class, context_id, workflow_id, audience, scopes_json, max_ops,
+                       txn_context_hash, proposal_digest, summary, request_json, handback_json,
+                       decision, decided_by_door_id, decided_by_pid, created_at_ms, updated_at_ms,
+                       expires_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id
+                FROM approval_requests
+                WHERE status = ?1
+                ORDER BY created_at_ms DESC LIMIT ?2;
+            )SQL");
+            st.bindText(1, status);
+            st.bindInt(2, capped);
+            while (st.stepRow()) out.append(readApprovalRow(st));
+        } else {
+            SqliteStatement st(db_, R"SQL(
+                SELECT approval_id, challenge_id, gate_tier, status, origin_app, origin_agent,
+                       target_app, target_agent, routed_door_id, routed_door_app, action_kind,
+                       risk_class, context_id, workflow_id, audience, scopes_json, max_ops,
+                       txn_context_hash, proposal_digest, summary, request_json, handback_json,
+                       decision, decided_by_door_id, decided_by_pid, created_at_ms, updated_at_ms,
+                       expires_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id
+                FROM approval_requests
+                ORDER BY created_at_ms DESC LIMIT ?1;
+            )SQL");
+            st.bindInt(1, capped);
+            while (st.stepRow()) out.append(readApprovalRow(st));
+        }
+    } catch (...) {
+    }
+    return out;
+}
+
+bool SqliteStore::resolveApprovalRequest(
+    const QString &approvalId,
+    const QString &nextStatus,
+    const QString &decision,
+    const QString &decidedByDoorId,
+    qint64 decidedByPid,
+    const QJsonObject &handbackJson,
+    QString *errorOut
+) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_ || approvalId.trimmed().isEmpty() || nextStatus.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("invalid approval resolution parameters");
+        return false;
+    }
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        SqliteStatement st(db_, R"SQL(
+            UPDATE approval_requests
+            SET status = ?2,
+                decision = ?3,
+                decided_by_door_id = ?4,
+                decided_by_pid = ?5,
+                handback_json = ?6,
+                updated_at_ms = ?7,
+                hlc_wall_ms = ?8,
+                hlc_logical = ?9,
+                hlc_node_id = ?10
+            WHERE approval_id = ?1 AND status = 'pending';
+        )SQL");
+        st.bindText(1, approvalId.trimmed());
+        st.bindText(2, nextStatus.trimmed());
+        st.bindText(3, decision.trimmed());
+        st.bindText(4, decidedByDoorId.trimmed());
+        st.bindInt64(5, decidedByPid);
+        st.bindText(6, QString::fromUtf8(QJsonDocument(handbackJson).toJson(QJsonDocument::Compact)));
+        st.bindInt64(7, hlc.wallMs);
+        st.bindInt64(8, hlc.wallMs);
+        st.bindInt64(9, hlc.logical);
+        st.bindText(10, hlc.nodeId);
+        st.execDone();
+        const int changed = sqlite3_changes(db_);
+        tx.commit();
+        if (changed != 1) {
+            if (errorOut) *errorOut = QStringLiteral("approval_not_found_or_already_resolved");
+            return false;
+        }
+        return true;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+int SqliteStore::pruneExpiredApprovalRequests(qint64 nowMs) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) {
+        return 0;
+    }
+    const qint64 cutoff = nowMs > 0 ? nowMs : clockMs_();
+    try {
+        SqliteTransaction tx(db_);
+        const HlcTimestamp hlc = tickHlcLocked();
+        SqliteStatement st(db_, R"SQL(
+            UPDATE approval_requests
+            SET status = 'expired',
+                decision = CASE WHEN decision = '' THEN 'expired' ELSE decision END,
+                updated_at_ms = ?2,
+                hlc_wall_ms = ?3,
+                hlc_logical = ?4,
+                hlc_node_id = ?5
+            WHERE status = 'pending' AND expires_at_ms > 0 AND expires_at_ms <= ?1;
+        )SQL");
+        st.bindInt64(1, cutoff);
+        st.bindInt64(2, hlc.wallMs);
+        st.bindInt64(3, hlc.wallMs);
+        st.bindInt64(4, hlc.logical);
+        st.bindText(5, hlc.nodeId);
+        st.execDone();
+        const int changed = sqlite3_changes(db_);
+        tx.commit();
+        return changed;
+    } catch (...) {
+        return 0;
+    }
 }
 
 } // namespace OmarchyKit::AgentMesh

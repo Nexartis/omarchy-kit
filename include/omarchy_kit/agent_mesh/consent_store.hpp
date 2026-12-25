@@ -4,12 +4,14 @@
 #include <QString>
 #include <QVariantMap>
 
+#include <optional>
+
 namespace OmarchyKit::AgentMesh {
 
 struct AgentConsentRecord {
     int version = 1;
     QString decision = QStringLiteral("pending");    // "pending" | "granted" | "local_only" | "revoked"
-    QString defaultMode = QStringLiteral("codrive"); // "observe" | "codrive" | "autopilot"
+    QString defaultMode = QStringLiteral("observe"); // "observe" | "codrive" | "autopilot"
     QString preferredHarness;
     QString preferredModel;
     bool scopeOsAgentAcp = false;
@@ -34,7 +36,8 @@ public:
 
     QString filePath() const { return filePath_; }
     AgentConsentRecord read() const;
-    AgentConsentRecord write(AgentConsentRecord record) const;
+    std::optional<AgentConsentRecord> tryWrite(AgentConsentRecord record, QString *errorOut = nullptr) const;
+    AgentConsentRecord write(AgentConsentRecord record, bool *okOut = nullptr, QString *errorOut = nullptr) const;
     AgentConsentRecord grant(
         const QString &defaultMode,
         bool scopeAcp,

@@ -18,6 +18,11 @@ GlassPanel {
     property string proposalId: ""
     property string nonce: ""
     property string riskClass: "destructive"
+    property string gateTier: "exception_gate" // "exception_gate" | "session_batch_grant"
+    property string originApp: ""
+    property string targetApp: ""
+    property int maxOps: 0
+    property int ttlSec: 0
     property string targetContext: ""
     property string scopeText: ""
     property string digestShort: ""
@@ -134,7 +139,9 @@ GlassPanel {
 
             Text {
                 textFormat: Text.PlainText
-                text: qsTr("EXCEPTION GATE · SECURITY APPROVAL")
+                text: root.gateTier === "session_batch_grant"
+                      ? qsTr("SESSION BATCH GRANT · OPERATOR APPROVAL")
+                      : qsTr("EXCEPTION GATE · SECURITY APPROVAL")
                 color: Tokens.warningColor
                 font.family: Tokens.monoFamily
                 font.pixelSize: Tokens.fontMeta
@@ -234,7 +241,14 @@ GlassPanel {
 
                     PillBadge {
                         text: Sanitize.plainText(root.riskClass || "action", 24).toUpperCase()
-                        variant: (root.riskClass === "destructive" || root.riskClass === "egress") ? "live" : "ocme"
+                        variant: (root.riskClass === "destructive" || root.riskClass === "egress") ? "danger" : "ocme"
+                        pulsing: false
+                    }
+
+                    PillBadge {
+                        visible: root.gateTier === "session_batch_grant"
+                        text: qsTr("TIER 1 BATCH")
+                        variant: "accent"
                         pulsing: false
                     }
 
@@ -254,6 +268,41 @@ GlassPanel {
                         font.family: Tokens.monoFamily
                         font.pixelSize: Tokens.fontMeta
                     }
+                }
+
+                RowLayout {
+                    visible: root.originApp.length > 0 || root.targetApp.length > 0 || root.maxOps > 0 || root.ttlSec > 0
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    PillBadge {
+                        visible: root.originApp.length > 0 || root.targetApp.length > 0
+                        text: {
+                            const orig = Sanitize.plainText(root.originApp, 28)
+                            const tgt = Sanitize.plainText(root.targetApp, 28)
+                            if (orig.length > 0 && tgt.length > 0)
+                                return orig + " → " + tgt
+                            return orig.length > 0 ? ("FROM · " + orig) : ("TO · " + tgt)
+                        }
+                        variant: "mono"
+                        pulsing: false
+                    }
+
+                    PillBadge {
+                        visible: root.maxOps > 0
+                        text: "MAX " + root.maxOps + (root.maxOps === 1 ? " OP" : " OPS")
+                        variant: "did"
+                        pulsing: false
+                    }
+
+                    PillBadge {
+                        visible: root.ttlSec > 0
+                        text: "TTL " + (root.ttlSec >= 60 ? (Math.floor(root.ttlSec / 60) + "M") : (root.ttlSec + "S"))
+                        variant: "subtle"
+                        pulsing: false
+                    }
+
+                    Item { Layout.fillWidth: true }
                 }
 
                 Text {
@@ -288,6 +337,7 @@ GlassPanel {
             ActionButton {
                 Layout.fillWidth: true
                 variant: "primary"
+                activeFocusOnTab: false
                 enabled: root.armed && !root.busy
                 text: root.armed ? qsTr("Approve") : qsTr("Arming…")
                 shortcutHint: "Ctrl+↵"

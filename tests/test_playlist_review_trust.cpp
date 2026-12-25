@@ -318,6 +318,94 @@ private slots:
         QVERIFY(!f.sign(*grant));
         QVERIFY(!f.verify(*grant, *receipt));
     }
+
+    void multiItemOpenCreatorStudioVelaAndScreeningMarkers() {
+        Fixture f;
+        QVERIFY(f.start());
+
+        Crypto::PlaylistHandoffItemV1 item1;
+        item1.assetSha256 = QString(64, '1');
+        item1.sizeBytes = 512000000;
+        item1.durationSec = 3600.0;
+        item1.title = QStringLiteral("DJ Set 01 - Sunset Vinyl");
+        item1.mediaType = QStringLiteral("video");
+        item1.resolution = QStringLiteral("1920x1080");
+        item1.videoCodec = QStringLiteral("h264");
+        item1.audioCodec = QStringLiteral("aac");
+        item1.screeningVerdict = QStringLiteral("approved");
+        item1.inMs = 4000;
+        item1.outMs = 3596000;
+        Crypto::PlaylistHandoffMarkerV1 mk1;
+        mk1.markerId = QStringLiteral("mk_001");
+        mk1.positionMs = 12000;
+        mk1.rangeEndMs = 18000;
+        mk1.category = QStringLiteral("highlight");
+        mk1.verdict = QStringLiteral("approved");
+        mk1.note = QStringLiteral("Clean beat drop for 5s pre-roll bumper.");
+        item1.screeningMarkers = QVector<Crypto::PlaylistHandoffMarkerV1>{mk1};
+
+        Crypto::PlaylistHandoffItemV1 item2;
+        item2.assetSha256 = QString(64, '2');
+        item2.sizeBytes = 640000000;
+        item2.durationSec = 3612.5;
+        item2.title = QStringLiteral("DJ Set 02 - Midnight Club");
+        item2.mediaType = QStringLiteral("video");
+        item2.screeningVerdict = QStringLiteral("needs_fix");
+        item2.inMs = 0;
+        item2.outMs = 3612500;
+
+        Crypto::PlaylistHandoffV1 batch;
+        batch.handoffId = QStringLiteral("pho_11111111111111111111111111111111");
+        batch.idempotencyKey = QStringLiteral("idem_djmix_round1_batch_01");
+        batch.createdAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+        batch.sourceApp = QStringLiteral("omarchy-rocks");
+        batch.sourceAgent = QStringLiteral("bezz");
+        batch.targetApp = QStringLiteral("open-creator-studio");
+        batch.targetAgent = QStringLiteral("vela");
+        batch.specialistIntent = QStringLiteral("master_video_dj_set");
+        batch.intentBrief = QStringLiteral("Finish 2 curated 1-hour DJ video sets with pre/post bumpers.");
+        batch.playlist.id = QStringLiteral("pl_djmix_round1_batch");
+        batch.playlist.title = QStringLiteral("DJ Mix Round 1 Sets");
+        batch.playlist.description = QStringLiteral("Approved 1-hour sets for finishing.");
+        batch.playlist.itemCount = 2;
+        batch.playlist.totalBytes = item1.sizeBytes + item2.sizeBytes;
+        batch.playlist.items = {item1, item2};
+
+        const QByteArray batchWire = batch.canonicalJsonBytes();
+        QVERIFY(!batchWire.isEmpty());
+
+        const QList<Op> batchOps{Op::Stage, Op::LoadAndOpenProject, Op::UndoBatch};
+        const auto grant = mintReviewGrant(batchWire, f.ctx, batchOps, f.grants, f.issuer, 60000, &f.error);
+        QVERIFY2(grant.has_value(), qPrintable(f.error));
+        QCOMPARE(grant->scope.audience, QStringLiteral("open-creator-studio:vela"));
+
+        for (const Op op : batchOps) {
+            const auto proof = signReviewOperation(batchWire, f.ctx, *grant, op, f.peer, &f.error);
+            QVERIFY2(proof.has_value(), qPrintable(f.error));
+            const auto access = verifyReviewOperation(batchWire, f.ctx, grant->grantId, op, *proof, f.policies, f.grants, &f.error);
+            QVERIFY2(access.has_value(), qPrintable(f.error));
+        }
+
+        // Legacy OCS agent alias `co-drive` also accepted cleanly
+        batch.targetAgent = QStringLiteral("co-drive");
+        const QByteArray legacyWire = batch.canonicalJsonBytes();
+        QVERIFY(!legacyWire.isEmpty());
+        const auto legacyGrant = mintReviewGrant(legacyWire, f.ctx, {Op::LoadAndOpenProject}, f.grants, f.issuer, 60000, &f.error);
+        QVERIFY2(legacyGrant.has_value(), qPrintable(f.error));
+        QCOMPARE(legacyGrant->scope.audience, QStringLiteral("open-creator-studio:co-drive"));
+
+        // Path disclosure inside marker note or playlist title MUST fail closed
+        batch.playlist.items[0].screeningMarkers->first().note = QStringLiteral("Check file:///home/tony/secret.mp4");
+        const QByteArray leakyWire = batch.canonicalJsonBytes();
+        QVERIFY(!leakyWire.isEmpty());
+        QVERIFY(!mintReviewGrant(leakyWire, f.ctx, {Op::Stage}, f.grants, f.issuer, 60000, &f.error).has_value());
+
+        batch.playlist.items[0].screeningMarkers->first().note = QStringLiteral("Clean beat drop.");
+        batch.playlist.title = QStringLiteral("/mnt/bridge/private-sets");
+        const QByteArray leakyTitleWire = batch.canonicalJsonBytes();
+        QVERIFY(!leakyTitleWire.isEmpty());
+        QVERIFY(!mintReviewGrant(leakyTitleWire, f.ctx, {Op::Stage}, f.grants, f.issuer, 60000, &f.error).has_value());
+    }
 };
 
 QTEST_GUILESS_MAIN(TestPlaylistReviewTrust)

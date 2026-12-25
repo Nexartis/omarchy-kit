@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QQueue>
 #include <QSet>
+#include <QTimeZone>
 
 #include <algorithm>
 #include <stdexcept>
@@ -266,6 +267,8 @@ QJsonObject StoredGrantRecord::toJson() const {
         {QStringLiteral("revoked_at_ms"), revokedAtMs},
         {QStringLiteral("revocation_reason"), revocationReason},
         {QStringLiteral("revocation_receipt_id"), revocationReceiptId},
+        {QStringLiteral("max_ops"), maxOps},
+        {QStringLiteral("used_ops"), usedOps},
     };
 }
 
@@ -399,9 +402,9 @@ std::optional<RuntimeGrant> RuntimeGrantStore::mintLocalGrant(
                 INSERT INTO runtime_grants(
                     grant_id, grant_kind, issuer_did, subject_id, mission_id, audience,
                     scopes_json, trust_tier, par_hash_sha256, grant_chain_ref, txn_context_hash,
-                    grant_json, issued_at_ms, expires_at_ms, revoked,
+                    grant_json, issued_at_ms, expires_at_ms, revoked, max_ops, used_ops,
                     hlc_wall_ms, hlc_logical, hlc_node_id
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16);
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9, ?10, ?11, ?12, ?13, 0, ?14, 0, ?15, ?16, ?17);
             )SQL");
             st.bindText(1, grant.grantId);
             st.bindText(2, grant.grantChainRef.isEmpty() ? QStringLiteral("local_root") : QStringLiteral("local_chained"));
@@ -420,9 +423,10 @@ std::optional<RuntimeGrant> RuntimeGrantStore::mintLocalGrant(
             } else {
                 st.bindNull(13);
             }
-            st.bindInt64(14, hlc.wallMs);
-            st.bindInt64(15, hlc.logical);
-            st.bindText(16, hlc.nodeId);
+            st.bindInt(14, std::max(0, req.maxOps));
+            st.bindInt64(15, hlc.wallMs);
+            st.bindInt64(16, hlc.logical);
+            st.bindText(17, hlc.nodeId);
             st.execDone();
             tx.commit();
         } catch (const std::exception &ex) {
@@ -624,7 +628,8 @@ RuntimeGrantVerifyResult RuntimeGrantStore::verifyLocalGrant(
 bool RuntimeGrantStore::storeDelegationChain(
     const QVector<Crypto::AuthorityGrantV1> &chain,
     const QString &rootGrantRef,
-    QString *errorOut
+    QString *errorOut,
+    int maxOps
 ) {
     if (!store_ || !store_->isOpen()) {
         if (errorOut) *errorOut = QStringLiteral("SqliteStore is not open");
@@ -646,13 +651,14 @@ bool RuntimeGrantStore::storeDelegationChain(
                 return false;
             }
             const HlcTimestamp hlc = store_->tickHlc();
+            const int hopMaxOps = (i == chain.size() - 1) ? std::max(0, maxOps) : 0;
             SqliteStatement st(store_->rawDb(), R"SQL(
                 INSERT OR ABORT INTO runtime_grants(
                     grant_id, grant_kind, issuer_did, subject_id, mission_id, audience,
                     scopes_json, trust_tier, par_hash_sha256, grant_chain_ref, txn_context_hash,
-                    grant_json, issued_at_ms, expires_at_ms, revoked,
+                    grant_json, issued_at_ms, expires_at_ms, revoked, max_ops, used_ops,
                     hlc_wall_ms, hlc_logical, hlc_node_id
-                ) VALUES (?1, 'delegation_hop', ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15);
+                ) VALUES (?1, 'delegation_hop', ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, 0, ?14, ?15, ?16);
             )SQL");
             st.bindText(1, g.grantId);
             st.bindText(2, g.delegator);
@@ -666,10 +672,235 @@ bool RuntimeGrantStore::storeDelegationChain(
             st.bindText(10, QString::fromUtf8(QJsonDocument(g.toJson()).toJson(QJsonDocument::Compact)));
             st.bindInt64(11, g.issuedAtMs);
             st.bindInt64(12, g.expiresAtMs);
-            st.bindInt64(13, hlc.wallMs);
-            st.bindInt64(14, hlc.logical);
-            st.bindText(15, hlc.nodeId);
+            st.bindInt(13, hopMaxOps);
+            st.bindInt64(14, hlc.wallMs);
+            st.bindInt64(15, hlc.logical);
+            st.bindText(16, hlc.nodeId);
             st.execDone();
+        }
+        tx.commit();
+        return true;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
+    }
+}
+
+std::optional<Crypto::AuthorityGrantV1> RuntimeGrantStore::mintAttenuatedHandbackGrant(
+    const MintHandbackGrantRequest &req,
+    const Crypto::ReceiptSigner &signer,
+    qint64 nowMs,
+    QString *errorOut
+) {
+    auto fail = [&](const QString &msg) -> std::optional<Crypto::AuthorityGrantV1> {
+        if (errorOut) *errorOut = msg;
+        return std::nullopt;
+    };
+    if (!signer.isValid()) {
+        return fail(QStringLiteral("invalid ReceiptSigner"));
+    }
+    if (!store_ || !store_->isOpen()) {
+        return fail(QStringLiteral("SqliteStore is not open"));
+    }
+    const QString delegateDid = req.delegateDid.trimmed();
+    const QString audience = req.audience.trimmed();
+    if (delegateDid.isEmpty() || audience.isEmpty() || req.scopes.isEmpty()) {
+        return fail(QStringLiteral("delegateDid, audience, and non-empty scopes are required"));
+    }
+    if (req.ttlMs <= 0 || req.ttlMs > 24LL * 3600LL * 1000LL) {
+        return fail(QStringLiteral("ttlMs must be in (0, 24h]"));
+    }
+    if (req.maxOps <= 0 || req.maxOps > 10000) {
+        return fail(QStringLiteral("maxOps must be in [1, 10000]"));
+    }
+    if (req.coarAssuranceRung < Crypto::DelegationChainVerifier::kMinCoarRung
+        || req.coarAssuranceRung > Crypto::DelegationChainVerifier::kMaxCoarRung) {
+        return fail(QStringLiteral("coarAssuranceRung out of bounds (0..4)"));
+    }
+    const QString txnHash = req.txnContextHash.trimmed();
+    if (!txnHash.isEmpty() && !Crypto::isLowerHex64(txnHash)) {
+        return fail(QStringLiteral("txnContextHash must be 64 lowercase hex characters"));
+    }
+
+    QStringList cleanScopes;
+    QSet<QString> seenScopes;
+    for (const QString &s : req.scopes) {
+        const QString c = s.trimmed();
+        if (c.isEmpty()) {
+            return fail(QStringLiteral("scope entry cannot be empty"));
+        }
+        if (!seenScopes.contains(c)) {
+            seenScopes.insert(c);
+            cleanScopes.append(c);
+        }
+    }
+
+    const qint64 now = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    qint64 expiresAtMs = now + req.ttlMs;
+    QString parentRef = req.rootGrantRef.trimmed();
+    if (req.parentGrant.has_value()) {
+        const QString parentId = req.parentGrant->grantId.trimmed();
+        if (parentId.isEmpty()) {
+            return fail(QStringLiteral("parent grant_id is empty"));
+        }
+        // Never allow rootGrantRef to detach a child from its cryptographic parentGrant!
+        if (!parentRef.isEmpty() && parentRef != parentId) {
+            return fail(QStringLiteral("rootGrantRef conflicts with parentGrant.grantId"));
+        }
+        parentRef = parentId;
+
+        std::lock_guard<std::recursive_mutex> lock(store_->mutex());
+        if (isGrantRevoked(parentId)) {
+            return fail(QStringLiteral("parent grant is revoked"));
+        }
+        if (const auto storedParent = getGrant(parentId); storedParent.has_value()) {
+            if (storedParent->revoked) {
+                return fail(QStringLiteral("parent grant is revoked"));
+            }
+            if (storedParent->expiresAtMs.has_value() && now >= *storedParent->expiresAtMs) {
+                return fail(QStringLiteral("parent grant already expired"));
+            }
+            if (storedParent->maxOps > 0) {
+                const int remainingOps = storedParent->maxOps - storedParent->usedOps;
+                if (remainingOps <= 0) {
+                    return fail(QStringLiteral("parent_grant_budget_exhausted"));
+                }
+                if (req.maxOps > remainingOps) {
+                    return fail(QStringLiteral("child_grant_budget_widening"));
+                }
+            }
+        }
+        if (req.parentGrant->expiresAtMs > 0 && expiresAtMs > req.parentGrant->expiresAtMs) {
+            expiresAtMs = req.parentGrant->expiresAtMs;
+        }
+        if (expiresAtMs <= now) {
+            return fail(QStringLiteral("parent grant already expired"));
+        }
+    }
+
+    Crypto::AuthorityGrantV1 grant;
+    grant.grantId = req.grantId.trimmed().isEmpty()
+        ? (QStringLiteral("ag_") + QString::fromLatin1(Crypto::randomBytes(16).toHex()))
+        : req.grantId.trimmed();
+    grant.delegator = req.delegatorDid.trimmed().isEmpty() ? signer.signerDid() : req.delegatorDid.trimmed();
+    grant.delegate = delegateDid;
+    grant.audience = audience;
+    grant.scopes = cleanScopes;
+    grant.issuedAtMs = now;
+    grant.expiresAtMs = expiresAtMs;
+    grant.issuedAtIso = QDateTime::fromMSecsSinceEpoch(now, QTimeZone::utc()).toString(Qt::ISODateWithMs);
+    grant.expiresAtIso = QDateTime::fromMSecsSinceEpoch(expiresAtMs, QTimeZone::utc()).toString(Qt::ISODateWithMs);
+    grant.revocable = req.parentGrant.has_value() ? (req.parentGrant->revocable || req.revocable) : req.revocable;
+    grant.coarAssuranceRung = req.coarAssuranceRung;
+    grant.txnContextHash = (!txnHash.isEmpty())
+        ? txnHash
+        : (req.parentGrant.has_value() ? req.parentGrant->txnContextHash : QString());
+
+    Crypto::AuthorityGrantV1 signedGrant;
+    try {
+        signedGrant = Crypto::DelegationChainVerifier::signGrant(
+            grant,
+            signer,
+            req.parentGrant.has_value() ? &(*req.parentGrant) : nullptr
+        );
+    } catch (const std::exception &ex) {
+        return fail(QString::fromUtf8(ex.what()));
+    }
+
+    if (req.parentGrant.has_value()) {
+        QString narrowCode;
+        QString narrowReason;
+        if (!Crypto::DelegationChainVerifier::assertChainNarrowing(*req.parentGrant, signedGrant, &narrowCode, &narrowReason)) {
+            return fail(narrowCode + QStringLiteral(": ") + narrowReason);
+        }
+    }
+
+    QString storeErr;
+    if (!storeDelegationChain(QVector<Crypto::AuthorityGrantV1>{signedGrant}, parentRef, &storeErr, req.maxOps)) {
+        return fail(storeErr.isEmpty() ? QStringLiteral("failed to store handback delegation grant") : storeErr);
+    }
+
+    store_->appendOplog(
+        store_->contextId(),
+        QStringLiteral("runtime_grant.handback_mint"),
+        signedGrant.grantId,
+        QStringLiteral("minted"),
+        {},
+        QJsonObject{
+            {QStringLiteral("delegate"), signedGrant.delegate},
+            {QStringLiteral("audience"), signedGrant.audience},
+            {QStringLiteral("max_ops"), req.maxOps},
+            {QStringLiteral("parent_ref"), parentRef},
+        },
+        &signer
+    );
+    return signedGrant;
+}
+
+bool RuntimeGrantStore::consumeGrantBudget(
+    const QString &grantId,
+    qint64 nowMs,
+    QString *errorOut,
+    int *remainingOpsOut
+) {
+    const QString gid = grantId.trimmed();
+    if (!store_ || !store_->isOpen() || gid.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("grant_store_unavailable");
+        return false;
+    }
+    const qint64 now = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    std::lock_guard<std::recursive_mutex> lock(store_->mutex());
+    try {
+        SqliteTransaction tx(store_->rawDb());
+        if (isGrantRevoked(gid)) {
+            if (errorOut) *errorOut = QStringLiteral("grant_revoked");
+            return false;
+        }
+        const HlcTimestamp hlc = store_->tickHlc();
+        SqliteStatement upd(store_->rawDb(), R"SQL(
+            UPDATE runtime_grants
+            SET used_ops = used_ops + 1,
+                hlc_wall_ms = ?3,
+                hlc_logical = ?4,
+                hlc_node_id = ?5
+            WHERE grant_id = ?1
+              AND revoked = 0
+              AND expires_at_ms IS NOT NULL
+              AND expires_at_ms > ?2
+              AND max_ops > 0
+              AND used_ops < max_ops;
+        )SQL");
+        upd.bindText(1, gid);
+        upd.bindInt64(2, now);
+        upd.bindInt64(3, hlc.wallMs);
+        upd.bindInt64(4, hlc.logical);
+        upd.bindText(5, hlc.nodeId);
+        upd.execDone();
+
+        if (store_->changes() != 1) {
+            SqliteStatement diag(store_->rawDb(), R"SQL(
+                SELECT revoked, expires_at_ms, max_ops, used_ops
+                FROM runtime_grants WHERE grant_id = ?1;
+            )SQL");
+            diag.bindText(1, gid);
+            if (!diag.stepRow()) {
+                if (errorOut) *errorOut = QStringLiteral("grant_not_found");
+            } else if (diag.colInt(0) != 0) {
+                if (errorOut) *errorOut = QStringLiteral("grant_revoked");
+            } else if (diag.colIsNull(1) || now >= diag.colInt64(1)) {
+                if (errorOut) *errorOut = QStringLiteral("grant_expired");
+            } else {
+                if (errorOut) *errorOut = QStringLiteral("grant_budget_exhausted");
+            }
+            return false;
+        }
+
+        if (remainingOpsOut) {
+            SqliteStatement sel(store_->rawDb(), "SELECT max_ops, used_ops FROM runtime_grants WHERE grant_id = ?1;");
+            sel.bindText(1, gid);
+            if (sel.stepRow()) {
+                *remainingOpsOut = std::max(0, sel.colInt(0) - sel.colInt(1));
+            }
         }
         tx.commit();
         return true;
@@ -843,7 +1074,7 @@ std::optional<StoredGrantRecord> RuntimeGrantStore::getGrant(const QString &gran
             SELECT grant_id, grant_kind, issuer_did, subject_id, mission_id, audience,
                    scopes_json, trust_tier, par_hash_sha256, grant_chain_ref, txn_context_hash,
                    grant_json, issued_at_ms, expires_at_ms, revoked, COALESCE(revoked_at_ms, 0),
-                   revocation_reason, revocation_receipt_id
+                   revocation_reason, revocation_receipt_id, max_ops, used_ops
             FROM runtime_grants WHERE grant_id = ?1;
         )SQL");
         st.bindText(1, grantId.trimmed());
@@ -871,26 +1102,48 @@ std::optional<StoredGrantRecord> RuntimeGrantStore::getGrant(const QString &gran
         r.revokedAtMs = st.colInt64(15);
         r.revocationReason = st.colText(16);
         r.revocationReceiptId = st.colText(17);
+        r.maxOps = st.colInt(18);
+        r.usedOps = st.colInt(19);
         return r;
     } catch (...) {
         return std::nullopt;
     }
 }
 
-QVector<StoredGrantRecord> RuntimeGrantStore::listGrants(bool includeRevoked, int limit) const {
+QVector<StoredGrantRecord> RuntimeGrantStore::listGrants(
+    bool includeRevoked,
+    int limit,
+    bool includeExpired,
+    qint64 nowMsOverride
+) const {
     QVector<StoredGrantRecord> out;
     if (!store_ || !store_->isOpen()) {
         return out;
     }
+    const qint64 nowMs = nowMsOverride > 0 ? nowMsOverride : QDateTime::currentMSecsSinceEpoch();
     std::lock_guard<std::recursive_mutex> lock(store_->mutex());
     try {
-        SqliteStatement st(
-            store_->rawDb(),
-            includeRevoked
-                ? "SELECT grant_id, grant_kind, issuer_did, subject_id, mission_id, audience, scopes_json, trust_tier, par_hash_sha256, grant_chain_ref, txn_context_hash, grant_json, issued_at_ms, expires_at_ms, revoked, COALESCE(revoked_at_ms, 0), revocation_reason, revocation_receipt_id FROM runtime_grants ORDER BY issued_at_ms DESC LIMIT ?1;"
-                : "SELECT grant_id, grant_kind, issuer_did, subject_id, mission_id, audience, scopes_json, trust_tier, par_hash_sha256, grant_chain_ref, txn_context_hash, grant_json, issued_at_ms, expires_at_ms, revoked, COALESCE(revoked_at_ms, 0), revocation_reason, revocation_receipt_id FROM runtime_grants WHERE revoked = 0 ORDER BY issued_at_ms DESC LIMIT ?1;"
+        QString sql = QStringLiteral(
+            "SELECT grant_id, grant_kind, issuer_did, subject_id, mission_id, audience, "
+            "scopes_json, trust_tier, par_hash_sha256, grant_chain_ref, txn_context_hash, "
+            "grant_json, issued_at_ms, expires_at_ms, revoked, COALESCE(revoked_at_ms, 0), "
+            "revocation_reason, revocation_receipt_id, max_ops, used_ops "
+            "FROM runtime_grants WHERE 1=1"
         );
+        if (!includeRevoked) {
+            sql += QStringLiteral(" AND revoked = 0");
+        }
+        if (!includeExpired) {
+            sql += QStringLiteral(" AND (expires_at_ms IS NULL OR expires_at_ms > ?2)");
+        }
+        sql += QStringLiteral(" ORDER BY issued_at_ms DESC LIMIT ?1;");
+
+        const QByteArray sqlUtf8 = sql.toUtf8();
+        SqliteStatement st(store_->rawDb(), sqlUtf8.constData());
         st.bindInt(1, std::clamp(limit, 1, 500));
+        if (!includeExpired) {
+            st.bindInt64(2, nowMs);
+        }
         while (st.stepRow()) {
             StoredGrantRecord r;
             r.grantId = st.colText(0);
@@ -913,6 +1166,8 @@ QVector<StoredGrantRecord> RuntimeGrantStore::listGrants(bool includeRevoked, in
             r.revokedAtMs = st.colInt64(15);
             r.revocationReason = st.colText(16);
             r.revocationReceiptId = st.colText(17);
+            r.maxOps = st.colInt(18);
+            r.usedOps = st.colInt(19);
             out.append(r);
         }
     } catch (...) {

@@ -289,6 +289,20 @@ void McpServer::setActionGate(ActionGate *gate) {
     actionGate_ = gate;
 }
 
+void McpServer::setRuntimeGrantStore(RuntimeGrantStore *grantStore) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    grantStore_ = grantStore;
+}
+
+void McpServer::setDelegationKeyResolver(
+    Crypto::DelegationChainVerifier::KeyResolver resolver,
+    const QString &expectedAudience
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    delegationKeyResolver_ = std::move(resolver);
+    expectedDelegationAudience_ = expectedAudience.trimmed();
+}
+
 void McpServer::registerTool(const McpToolSpec &spec, ToolHandler handler) {
     std::lock_guard<std::mutex> lock(mutex_);
     const QString name = spec.name.trimmed();
@@ -1263,6 +1277,81 @@ McpServer::ToolGateEvaluation McpServer::evaluateToolGate(
         effectiveGateTier = GateTier::ExceptionGate;
     }
 
+    const QString scope = spec.requiredScope.trimmed().isEmpty()
+        ? (QStringLiteral("mcp.tool:") + toolName)
+        : spec.requiredScope.trimmed();
+
+    QString batchDenyReason;
+    if (effectiveGateTier == GateTier::SessionBatchGrant) {
+        // Tier 1 SessionBatchGrant: verify `_meta.authority_grant_chain` cryptographically
+        // and atomically consume 1 operation from the leaf grant's bounded budget.
+        // Any failure (missing chain, invalid signature, scope widening, revocation, expiry
+        // at equality `now >= expires_at_ms`, or budget exhaustion) MUST fail closed to
+        // GateTier::ExceptionGate!
+        RuntimeGrantStore *grantStore = nullptr;
+        Crypto::DelegationChainVerifier::KeyResolver resolver;
+        QString expectedAud;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            grantStore = grantStore_;
+            resolver = delegationKeyResolver_;
+            expectedAud = expectedDelegationAudience_;
+        }
+
+        if (ctx.authorityGrantChainJson.isEmpty()) {
+            batchDenyReason = QStringLiteral("authority_grant_chain_missing");
+        } else if (ctx.authorityGrantChainJson.size() > Crypto::DelegationChainVerifier::kMaxDelegationDepth) {
+            batchDenyReason = QStringLiteral("delegation_depth_exceeded");
+        } else if (!grantStore || !resolver) {
+            batchDenyReason = QStringLiteral("delegation_verifier_unavailable");
+        } else {
+            QVector<Crypto::AuthorityGrantV1> chain;
+            chain.reserve(ctx.authorityGrantChainJson.size());
+            bool parseOk = true;
+            for (const QJsonValue &gv : ctx.authorityGrantChainJson) {
+                if (!gv.isObject()) {
+                    parseOk = false;
+                    batchDenyReason = QStringLiteral("authority_grant_chain_malformed");
+                    break;
+                }
+                QString parseErr;
+                const auto parsed = Crypto::AuthorityGrantV1::fromJson(gv.toObject(), &parseErr);
+                if (!parsed.has_value()) {
+                    parseOk = false;
+                    batchDenyReason = QStringLiteral("authority_grant_chain_malformed");
+                    break;
+                }
+                chain.append(*parsed);
+            }
+
+            if (parseOk && !chain.isEmpty()) {
+                const qint64 nowMs = ctx.nowMsOverride > 0 ? ctx.nowMsOverride : QDateTime::currentMSecsSinceEpoch();
+                Crypto::DelegationVerifyPolicy pol;
+                pol.nowMs = nowMs;
+                pol.expectedAudience = expectedAud;
+                pol.requiredScopes = {scope};
+                pol.expectedTxnContextHash = ctx.txnContextHash.trimmed();
+
+                const Crypto::DelegationVerifyResult ver = grantStore->verifyDelegationChain(chain, resolver, pol);
+                if (!ver.ok) {
+                    batchDenyReason = ver.errorCode.isEmpty() ? QStringLiteral("delegation_chain_denied") : ver.errorCode;
+                } else if (nowMs >= ver.effectiveExpiresAtMs) {
+                    // Fail closed at equality `now >= expires_at_ms`!
+                    batchDenyReason = QStringLiteral("grant_expired");
+                } else {
+                    QString budgetErr;
+                    if (grantStore->consumeGrantBudget(chain.last().grantId, nowMs, &budgetErr)) {
+                        eval.allowed = true;
+                        return eval;
+                    }
+                    batchDenyReason = budgetErr.isEmpty() ? QStringLiteral("grant_budget_exhausted") : budgetErr;
+                }
+            }
+        }
+        // Fail closed to GateTier::ExceptionGate!
+        effectiveGateTier = GateTier::ExceptionGate;
+    }
+
     if (effectiveGateTier != GateTier::ExceptionGate) {
         eval.allowed = true;
         return eval;
@@ -1277,11 +1366,13 @@ McpServer::ToolGateEvaluation McpServer::evaluateToolGate(
             {QStringLiteral("taint_escalated"), taintEscalated},
             {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
         };
+        if (!batchDenyReason.isEmpty()) {
+            eval.denialPayload.insert(QStringLiteral("batch_grant_error"), batchDenyReason);
+        }
         return eval;
     }
 
     const QString riskClass = spec.destructiveHint ? QStringLiteral("destructive") : QStringLiteral("egress");
-    const QString scope = QStringLiteral("mcp.tool:") + toolName;
     const QString cleanCid = approvedChallengeId.trimmed();
     QString expectedProposalDigest;
     if (!cleanCid.isEmpty()) {
@@ -1335,6 +1426,9 @@ McpServer::ToolGateEvaluation McpServer::evaluateToolGate(
         {QStringLiteral("taint_escalated"), taintEscalated},
         {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
     };
+    if (!batchDenyReason.isEmpty()) {
+        eval.denialPayload.insert(QStringLiteral("batch_grant_error"), batchDenyReason);
+    }
     return eval;
 }
 
@@ -1651,10 +1745,16 @@ void McpServer::handleToolsCallAsync(
         tool = tools_.at(*it);
     }
 
-    // Build enriched request context with MRTR inputResponses + progress callback from params/_meta
+    // Build enriched request context with MRTR inputResponses + progress callback + authority_grant_chain from params/_meta
     McpRequestContext enrichedCtx = ctx;
     enrichedCtx.callerId = normalizeCallerId(ctx);
     const QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
+    if (meta.value(QString::fromLatin1(kMcpMetaAuthorityGrantChain)).isArray()) {
+        enrichedCtx.authorityGrantChainJson = meta.value(QString::fromLatin1(kMcpMetaAuthorityGrantChain)).toArray();
+    }
+    if (enrichedCtx.txnContextHash.isEmpty() && meta.value(QStringLiteral("txn_context_hash")).isString()) {
+        enrichedCtx.txnContextHash = meta.value(QStringLiteral("txn_context_hash")).toString().trimmed();
+    }
 
     const QJsonValue progressToken = meta.value(QStringLiteral("progressToken"));
     if (notify && !progressToken.isUndefined() && !progressToken.isNull()) {

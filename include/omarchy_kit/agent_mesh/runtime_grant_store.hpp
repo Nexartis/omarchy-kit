@@ -76,6 +76,22 @@ struct MintRuntimeGrantRequest {
     QString txnContextHash;
     QString grantChainRef;
     std::optional<qint64> expiresInMs = 3600LL * 1000; // Default 1 hour; nullopt for non-expiring
+    int maxOps = 0; // 0 = unbounded legacy grant; > 0 = bounded Tier 1 batch budget
+};
+
+struct MintHandbackGrantRequest {
+    QString grantId;             // Optional; auto-generated "ag_<hex>" when empty
+    QString delegatorDid;        // Defaults to signer.signerDid()
+    QString delegateDid;         // Required target agent/peer DID
+    QString audience;            // Required target audience (e.g. "open-creator-studio:vela")
+    QStringList scopes;          // Required non-empty capabilities
+    qint64 ttlMs = 900000;       // Positive bounded TTL (<= 24h)
+    int maxOps = 1;              // Positive Tier 1 batch budget
+    int coarAssuranceRung = 2;   // 0..4
+    bool revocable = true;
+    QString txnContextHash;      // Optional WIMSE 64-hex SHA-256
+    QString rootGrantRef;        // Optional parent/root grant_id
+    std::optional<Crypto::AuthorityGrantV1> parentGrant; // Optional parent hop for monotonic attenuation
 };
 
 struct RuntimeGrantVerifyOptions {
@@ -120,6 +136,8 @@ struct StoredGrantRecord {
     qint64 revokedAtMs = 0;
     QString revocationReason;
     QString revocationReceiptId;
+    int maxOps = 0;
+    int usedOps = 0;
 
     QJsonObject toJson() const;
 };
@@ -168,7 +186,27 @@ public:
     bool storeDelegationChain(
         const QVector<Crypto::AuthorityGrantV1> &chain,
         const QString &rootGrantRef = {},
+        QString *errorOut = nullptr,
+        int maxOps = 0
+    );
+
+    // Mints a signed, monotonically attenuated AuthorityGrantV1 handback and persists it
+    // with bounded `max_ops` budget for Tier 1 SessionBatchGrant enforcement.
+    std::optional<Crypto::AuthorityGrantV1> mintAttenuatedHandbackGrant(
+        const MintHandbackGrantRequest &req,
+        const Crypto::ReceiptSigner &signer,
+        qint64 nowMs = 0,
         QString *errorOut = nullptr
+    );
+
+    // Atomically consumes 1 operation from a bounded grant's budget:
+    // enforces `used_ops < max_ops AND revoked = 0 AND expires_at_ms > nowMs`,
+    // ancestor revocation check, and `sqlite3_changes() == 1` (fail-closed at equality `now >= expires_at_ms`).
+    bool consumeGrantBudget(
+        const QString &grantId,
+        qint64 nowMs = 0,
+        QString *errorOut = nullptr,
+        int *remainingOpsOut = nullptr
     );
 
     Crypto::DelegationVerifyResult verifyDelegationChain(
@@ -186,7 +224,12 @@ public:
 
     bool isGrantRevoked(const QString &grantId) const;
     std::optional<StoredGrantRecord> getGrant(const QString &grantId) const;
-    QVector<StoredGrantRecord> listGrants(bool includeRevoked = true, int limit = 200) const;
+    QVector<StoredGrantRecord> listGrants(
+        bool includeRevoked = false,
+        int limit = 100,
+        bool includeExpired = false,
+        qint64 nowMsOverride = 0
+    ) const;
 
 private:
     SqliteStore *store_ = nullptr; // non-owning

@@ -6,6 +6,7 @@
 #include "omarchy_kit/agent_mesh/action_gate.hpp"
 #include "omarchy_kit/agent_mesh/agents_dir_projection.hpp"
 #include "omarchy_kit/agent_mesh/consent_store.hpp"
+#include "omarchy_kit/agent_mesh/door_presence_registry.hpp"
 #include "omarchy_kit/agent_mesh/headless_cli_client.hpp"
 #include "omarchy_kit/agent_mesh/mcp_server.hpp"
 #include "omarchy_kit/agent_mesh/mesh_client.hpp"

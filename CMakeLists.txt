@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.24)
-project(OmarchyKit VERSION 0.3.2 LANGUAGES CXX)
+project(OmarchyKit VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,7 +18,7 @@ option(OMARCHYKIT_BUILD_CRYPTO_ONLY "Build only portable OmarchyKit::Crypto (+ C
 option(OMARCHYKIT_BUILD_DBUS "Build OmarchyKit::Dbus target" ON)
 option(OMARCHYKIT_BUILD_CRYPTO "Build OmarchyKit::Crypto target" ON)
 option(OMARCHYKIT_BUILD_AGENT_MESH "Build OmarchyKit::AgentMesh target" ON)
-option(OMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST "Build the same-host playlist review verifier" OFF)
+option(OMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST "Build the same-host playlist review verifier" ${OMARCHYKIT_BUILD_AGENT_MESH})
 option(OMARCHYKIT_BUILD_MESHD "Build omarchy-meshd headless mesh broker" ON)
 option(OMARCHYKIT_BUILD_PLATFORM_GUI "Build OmarchyKit::PlatformGui target" ON)
 option(OMARCHYKIT_BUILD_UI "Build OmarchyKit::UI QML module target" ON)
@@ -26,6 +26,7 @@ if(OMARCHYKIT_BUILD_CRYPTO_ONLY)
     set(OMARCHYKIT_BUILD_DBUS OFF CACHE BOOL "" FORCE)
     set(OMARCHYKIT_BUILD_CRYPTO ON CACHE BOOL "" FORCE)
     set(OMARCHYKIT_BUILD_AGENT_MESH OFF CACHE BOOL "" FORCE)
+    set(OMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST OFF CACHE BOOL "" FORCE)
     set(OMARCHYKIT_BUILD_MESHD OFF CACHE BOOL "" FORCE)
     set(OMARCHYKIT_BUILD_PLATFORM_GUI OFF CACHE BOOL "" FORCE)
     set(OMARCHYKIT_BUILD_UI OFF CACHE BOOL "" FORCE)
@@ -177,6 +178,7 @@ endif()
 if(OMARCHYKIT_BUILD_CRYPTO)
     add_library(omarchy_kit_crypto STATIC
         include/omarchy_kit/crypto.hpp
+        include/omarchy_kit/crypto/approval_request_wire.hpp
         include/omarchy_kit/crypto/delegation_chain_verifier.hpp
         include/omarchy_kit/crypto/device_identity.hpp
         include/omarchy_kit/crypto/jcs_canonicalizer.hpp
@@ -188,6 +190,7 @@ if(OMARCHYKIT_BUILD_CRYPTO)
         include/omarchy_kit/crypto/sealed_box.hpp
         include/omarchy_kit/crypto/vault_bundle.hpp
         include/omarchy_kit/crypto/xwing_kem.hpp
+        src/crypto/approval_request_wire.cpp
         src/crypto/delegation_chain_verifier.cpp
         src/crypto/device_identity.cpp
         src/crypto/jcs_canonicalizer.cpp
@@ -227,6 +230,7 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         include/omarchy_kit/agent_mesh/action_gate.hpp
         include/omarchy_kit/agent_mesh/agents_dir_projection.hpp
         include/omarchy_kit/agent_mesh/consent_store.hpp
+        include/omarchy_kit/agent_mesh/door_presence_registry.hpp
         include/omarchy_kit/agent_mesh/headless_cli_client.hpp
         include/omarchy_kit/agent_mesh/mcp_server.hpp
         include/omarchy_kit/agent_mesh/mesh_client.hpp
@@ -243,6 +247,7 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         src/agent_mesh/action_gate.cpp
         src/agent_mesh/agents_dir_projection.cpp
         src/agent_mesh/consent_store.cpp
+        src/agent_mesh/door_presence_registry.cpp
         src/agent_mesh/headless_cli_client.cpp
         src/agent_mesh/mcp_server.cpp
         src/agent_mesh/mesh_client.cpp

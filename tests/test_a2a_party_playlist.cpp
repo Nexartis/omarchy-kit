@@ -442,13 +442,21 @@ private slots:
         );
         const QJsonObject gateCh = gateChResp.value(QStringLiteral("result")).toObject();
         const QString cid = gateCh.value(QStringLiteral("challenge_id")).toString();
-        const QString nonce = gateCh.value(QStringLiteral("nonce")).toString();
         QVERIFY(cid.startsWith(QStringLiteral("eg_")));
-        QVERIFY(!nonce.isEmpty());
+        // SECURITY INVARIANT: gate.challenge MUST NEVER leak secret nonce to callers!
+        QVERIFY(!gateCh.contains(QStringLiteral("nonce")));
+
+        // Non-UI gate.list also MUST NOT leak secret nonce!
+        const QJsonObject gateListResp = client.gateList(20);
+        const QJsonArray listedGates = gateListResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("challenges")).toArray();
+        QVERIFY(!listedGates.isEmpty());
+        for (const QJsonValue &gv : listedGates) {
+            QVERIFY(!gv.toObject().contains(QStringLiteral("nonce")));
+        }
 
         const QJsonObject nonUiGateResolve = client.call(
             QStringLiteral("gate.resolve"),
-            QJsonObject{{QStringLiteral("challenge_id"), cid}, {QStringLiteral("nonce"), nonce}, {QStringLiteral("decision"), QStringLiteral("approve")}}
+            QJsonObject{{QStringLiteral("challenge_id"), cid}, {QStringLiteral("nonce"), QStringLiteral("forged-nonce")}, {QStringLiteral("decision"), QStringLiteral("approve")}}
         );
         QCOMPARE(nonUiGateResolve.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
 

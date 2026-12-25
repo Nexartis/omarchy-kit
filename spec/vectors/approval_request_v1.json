@@ -1,0 +1,197 @@
+{
+  "_license": "MIT",
+  "schema": "omarchy.test-vectors.approval-request-v1/v1",
+  "issuer_ed25519_seed_hex": "4242424242424242424242424242424242424242424242424242424242424242",
+  "issuer_ed25519_pubkey_b64": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",
+  "valid_approval_request_v1": {
+    "schema": "omarchy.approval-request/v1",
+    "approval_id": "apr_0123456789abcdef01234567",
+    "challenge_id": "sb_0123456789abcdef01234567",
+    "gate_tier": "session_batch_grant",
+    "origin_app": "omarchy-rocks",
+    "origin_agent": "bezz",
+    "target_app": "open-creator-studio",
+    "target_agent": "vela",
+    "action_kind": "playlist_batch_handoff",
+    "risk_class": "write",
+    "context_id": "personal",
+    "workflow_id": "wf_djmix_round1_batch",
+    "audience": "open-creator-studio:vela",
+    "scopes": [
+      "playlist:review:load-and-open-project",
+      "studio:render_timeline"
+    ],
+    "max_ops": 5,
+    "ttl_ms": 900000,
+    "created_at_utc": "2026-12-25T00:00:00.000Z",
+    "expires_at_utc": "2026-12-25T00:15:00.000Z",
+    "summary": "Approve 5-clip DJ set mastering and NLE render batch.",
+    "proposal_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "txn_context_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "valid_approval_request_jcs": "{\"action_kind\":\"playlist_batch_handoff\",\"approval_id\":\"apr_0123456789abcdef01234567\",\"audience\":\"open-creator-studio:vela\",\"challenge_id\":\"sb_0123456789abcdef01234567\",\"context_id\":\"personal\",\"created_at_utc\":\"2026-12-25T00:00:00.000Z\",\"expires_at_utc\":\"2026-12-25T00:15:00.000Z\",\"gate_tier\":\"session_batch_grant\",\"max_ops\":5,\"origin_agent\":\"bezz\",\"origin_app\":\"omarchy-rocks\",\"proposal_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"risk_class\":\"write\",\"schema\":\"omarchy.approval-request/v1\",\"scopes\":[\"playlist:review:load-and-open-project\",\"studio:render_timeline\"],\"summary\":\"Approve 5-clip DJ set mastering and NLE render batch.\",\"target_agent\":\"vela\",\"target_app\":\"open-creator-studio\",\"ttl_ms\":900000,\"txn_context_hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"workflow_id\":\"wf_djmix_round1_batch\"}",
+  "valid_approval_request_sha256": "e30ce46d63ae9779d429d91553fbb155fafab84b6319cd86382420cefb5a5c2c",
+  "valid_approval_handback_v1": {
+    "schema": "omarchy.approval-handback/v1",
+    "approval_id": "apr_0123456789abcdef01234567",
+    "challenge_id": "sb_0123456789abcdef01234567",
+    "decision": "approved",
+    "gate_tier": "session_batch_grant",
+    "decided_at_utc": "2026-12-25T00:00:01.000Z",
+    "decided_by_door_id": "door_rocks_01",
+    "decided_by_app": "omarchy-rocks",
+    "auth_method": "ctrl_enter",
+    "proposal_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "SessionBatchGrant approved",
+    "max_ops": 5,
+    "grant_chain": [
+      {
+        "schema": "authority-grant/1",
+        "grant_id": "ag_0123456789abcdef0123456789abcdef",
+        "delegator": "did:omarchy:meshd:active-door-01",
+        "delegate": "did:omarchy:agent:open-creator-studio:vela",
+        "audience": "open-creator-studio:vela",
+        "scopes": [
+          "playlist:review:load-and-open-project",
+          "studio:render_timeline"
+        ],
+        "issued_at": "2026-12-25T00:00:01.000Z",
+        "expires_at": "2026-12-25T00:15:00.000Z",
+        "revocable": true,
+        "coar_assurance_rung": 2,
+        "txn_context_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "proof": {
+          "signer_ed25519_pubkey_b64": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",
+          "ed25519_sig_b64": "tmUsu/NEODyO95OgE1tQBok9NKF37k/k8ItdPTZdTar8hi/PTxzrfjL02DWqEoEet7+z99aV9ftg9PiWSI9WBg=="
+        }
+      }
+    ]
+  },
+  "valid_approval_handback_jcs": "{\"approval_id\":\"apr_0123456789abcdef01234567\",\"auth_method\":\"ctrl_enter\",\"challenge_id\":\"sb_0123456789abcdef01234567\",\"decided_at_utc\":\"2026-12-25T00:00:01.000Z\",\"decided_by_app\":\"omarchy-rocks\",\"decided_by_door_id\":\"door_rocks_01\",\"decision\":\"approved\",\"gate_tier\":\"session_batch_grant\",\"grant_chain\":[{\"audience\":\"open-creator-studio:vela\",\"coar_assurance_rung\":2,\"delegate\":\"did:omarchy:agent:open-creator-studio:vela\",\"delegator\":\"did:omarchy:meshd:active-door-01\",\"expires_at\":\"2026-12-25T00:15:00.000Z\",\"grant_id\":\"ag_0123456789abcdef0123456789abcdef\",\"issued_at\":\"2026-12-25T00:00:01.000Z\",\"proof\":{\"ed25519_sig_b64\":\"tmUsu/NEODyO95OgE1tQBok9NKF37k/k8ItdPTZdTar8hi/PTxzrfjL02DWqEoEet7+z99aV9ftg9PiWSI9WBg==\",\"signer_ed25519_pubkey_b64\":\"IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=\"},\"revocable\":true,\"schema\":\"authority-grant/1\",\"scopes\":[\"playlist:review:load-and-open-project\",\"studio:render_timeline\"],\"txn_context_hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"max_ops\":5,\"proposal_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reason\":\"SessionBatchGrant approved\",\"schema\":\"omarchy.approval-handback/v1\"}",
+  "valid_approval_handback_sha256": "0a1d5e51d17defcb595c0ab936e55ef67c48b71a0a51a77bc43282dcf7c78f90",
+  "adversarial_cases": [
+    {
+      "name": "unknown_key_rejected",
+      "kind": "request",
+      "payload": {
+        "schema": "omarchy.approval-request/v1",
+        "approval_id": "apr_0123456789abcdef01234567",
+        "challenge_id": "sb_0123456789abcdef01234567",
+        "gate_tier": "session_batch_grant",
+        "origin_app": "omarchy-rocks",
+        "origin_agent": "bezz",
+        "target_app": "open-creator-studio",
+        "target_agent": "vela",
+        "action_kind": "playlist_batch_handoff",
+        "risk_class": "write",
+        "context_id": "personal",
+        "workflow_id": "wf_djmix_round1_batch",
+        "audience": "open-creator-studio:vela",
+        "scopes": [
+          "playlist:review:load-and-open-project",
+          "studio:render_timeline"
+        ],
+        "max_ops": 5,
+        "ttl_ms": 900000,
+        "created_at_utc": "2026-12-25T00:00:00.000Z",
+        "expires_at_utc": "2026-12-25T00:15:00.000Z",
+        "summary": "Approve 5-clip DJ set mastering and NLE render batch.",
+        "proposal_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "txn_context_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "nonce": "leaked-secret-nonce"
+      },
+      "expected_error": "unknown_key"
+    },
+    {
+      "name": "exception_gate_multi_op_rejected",
+      "kind": "request",
+      "payload": {
+        "schema": "omarchy.approval-request/v1",
+        "approval_id": "apr_0123456789abcdef01234567",
+        "challenge_id": "sb_0123456789abcdef01234567",
+        "gate_tier": "exception_gate",
+        "origin_app": "omarchy-rocks",
+        "origin_agent": "bezz",
+        "target_app": "open-creator-studio",
+        "target_agent": "vela",
+        "action_kind": "playlist_batch_handoff",
+        "risk_class": "write",
+        "context_id": "personal",
+        "workflow_id": "wf_djmix_round1_batch",
+        "audience": "open-creator-studio:vela",
+        "scopes": [
+          "playlist:review:load-and-open-project",
+          "studio:render_timeline"
+        ],
+        "max_ops": 3,
+        "ttl_ms": 900000,
+        "created_at_utc": "2026-12-25T00:00:00.000Z",
+        "expires_at_utc": "2026-12-25T00:15:00.000Z",
+        "summary": "Approve 5-clip DJ set mastering and NLE render batch.",
+        "proposal_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "txn_context_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "expected_error": "exception_gate_max_ops"
+    },
+    {
+      "name": "denied_handback_with_grant_chain_rejected",
+      "kind": "handback",
+      "payload": {
+        "schema": "omarchy.approval-handback/v1",
+        "approval_id": "apr_0123456789abcdef01234567",
+        "challenge_id": "sb_0123456789abcdef01234567",
+        "decision": "denied",
+        "gate_tier": "session_batch_grant",
+        "decided_at_utc": "2026-12-25T00:00:01.000Z",
+        "decided_by_door_id": "door_rocks_01",
+        "decided_by_app": "omarchy-rocks",
+        "auth_method": "ctrl_enter",
+        "proposal_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "reason": "SessionBatchGrant approved",
+        "max_ops": 5,
+        "grant_chain": [
+          {
+            "schema": "authority-grant/1",
+            "grant_id": "ag_0123456789abcdef0123456789abcdef",
+            "delegator": "did:omarchy:meshd:active-door-01",
+            "delegate": "did:omarchy:agent:open-creator-studio:vela",
+            "audience": "open-creator-studio:vela",
+            "scopes": [
+              "playlist:review:load-and-open-project",
+              "studio:render_timeline"
+            ],
+            "issued_at": "2026-12-25T00:00:01.000Z",
+            "expires_at": "2026-12-25T00:15:00.000Z",
+            "revocable": true,
+            "coar_assurance_rung": 2,
+            "txn_context_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "proof": {
+              "signer_ed25519_pubkey_b64": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",
+              "ed25519_sig_b64": "tmUsu/NEODyO95OgE1tQBok9NKF37k/k8ItdPTZdTar8hi/PTxzrfjL02DWqEoEet7+z99aV9ftg9PiWSI9WBg=="
+            }
+          }
+        ]
+      },
+      "expected_error": "denied_with_grant_chain"
+    },
+    {
+      "name": "approved_batch_without_grant_chain_rejected",
+      "kind": "handback",
+      "payload": {
+        "schema": "omarchy.approval-handback/v1",
+        "approval_id": "apr_0123456789abcdef01234567",
+        "challenge_id": "sb_0123456789abcdef01234567",
+        "decision": "approved",
+        "gate_tier": "session_batch_grant",
+        "decided_at_utc": "2026-12-25T00:00:01.000Z",
+        "decided_by_door_id": "door_rocks_01",
+        "decided_by_app": "omarchy-rocks",
+        "auth_method": "ctrl_enter",
+        "proposal_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "reason": "SessionBatchGrant approved",
+        "max_ops": 5
+      },
+      "expected_error": "approved_missing_grant_chain"
+    }
+  ]
+}
