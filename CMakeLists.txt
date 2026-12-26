@@ -229,12 +229,14 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         include/omarchy_kit/agent_mesh/acp_server.hpp
         include/omarchy_kit/agent_mesh/action_gate.hpp
         include/omarchy_kit/agent_mesh/agents_dir_projection.hpp
+        include/omarchy_kit/agent_mesh/collab_metadata.hpp
         include/omarchy_kit/agent_mesh/consent_store.hpp
         include/omarchy_kit/agent_mesh/door_presence_registry.hpp
         include/omarchy_kit/agent_mesh/headless_cli_client.hpp
         include/omarchy_kit/agent_mesh/mcp_server.hpp
         include/omarchy_kit/agent_mesh/mesh_client.hpp
         include/omarchy_kit/agent_mesh/mesh_daemon.hpp
+        include/omarchy_kit/agent_mesh/mesh_handoff_inbox.hpp
         include/omarchy_kit/agent_mesh/omarchy_host_probe.hpp
         include/omarchy_kit/agent_mesh/peer_admission_policy.hpp
         include/omarchy_kit/agent_mesh/privacy_shield_lock.hpp
@@ -246,12 +248,14 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         src/agent_mesh/acp_server.cpp
         src/agent_mesh/action_gate.cpp
         src/agent_mesh/agents_dir_projection.cpp
+        src/agent_mesh/collab_metadata.cpp
         src/agent_mesh/consent_store.cpp
         src/agent_mesh/door_presence_registry.cpp
         src/agent_mesh/headless_cli_client.cpp
         src/agent_mesh/mcp_server.cpp
         src/agent_mesh/mesh_client.cpp
         src/agent_mesh/mesh_daemon.cpp
+        src/agent_mesh/mesh_handoff_inbox.cpp
         src/agent_mesh/omarchy_host_probe.cpp
         src/agent_mesh/peer_admission_policy.cpp
         src/agent_mesh/privacy_shield_lock.cpp
@@ -529,6 +533,10 @@ if(OMARCHYKIT_BUILD_TESTS)
         omarchy_kit_add_test_exe(omarchy_kit_agent_mesh_tests tests/test_agent_mesh.cpp)
         target_link_libraries(omarchy_kit_agent_mesh_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
         add_test(NAME omarchy_kit_agent_mesh_tests COMMAND omarchy_kit_agent_mesh_tests)
+
+        omarchy_kit_add_test_exe(omarchy_kit_collab_metadata_tests tests/test_collab_metadata.cpp)
+        target_link_libraries(omarchy_kit_collab_metadata_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
+        add_test(NAME omarchy_kit_collab_metadata_tests COMMAND omarchy_kit_collab_metadata_tests)
     endif()
 
     if(OMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST)
