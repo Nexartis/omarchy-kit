@@ -3,6 +3,7 @@
 
 #include "omarchy_kit/core/cancellation_registry.hpp"
 
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -28,7 +29,7 @@ struct AcpSessionState {
     QString modelId = QStringLiteral("default");
     QHash<QString, QString> configOptions;
     QJsonArray mcpServers;
-    int protocolVersion = 2;
+    int protocolVersion = 1;
 };
 
 struct AcpServerInfo {
@@ -37,9 +38,10 @@ struct AcpServerInfo {
     QString title = QStringLiteral("Omarchy ACP Agent");
     QStringList supportedModes{QStringLiteral("default"), QStringLiteral("plan"), QStringLiteral("auto")};
     QStringList availableModels{QStringLiteral("default")};
+    int permissionTimeoutMs = 120000;
 };
 
-// Bidirectional JSON-RPC 2.0 ACP v1/v2 Server.
+// Bidirectional JSON-RPC 2.0 ACP v1 Server.
 // Supports `initialize`, `session/new`, `session/prompt`, `session/set_mode`,
 // `session/set_config_option`, `session/set_model`, `session/cancel`, plus
 // server->client `session/update` notifications and `session/request_permission`.
@@ -113,14 +115,14 @@ signals:
 private:
     struct PendingClientCall {
         QString sessionId;
+        QString turnKey;
+        QDeadlineTimer deadline;
         std::function<void(bool ok, const QJsonValue &result)> callback;
     };
     struct ActivePromptTurn {
-        QString turnKey;
         QString sessionId;
-        QString requestKey;
+        QJsonValue requestId;
         std::shared_ptr<std::atomic<bool>> finished;
-        std::function<void()> cancelFinish;
     };
 
     void sendJson(const QJsonObject &obj);
@@ -134,8 +136,12 @@ private:
     void handleSessionSetModel(const QJsonValue &id, const QJsonObject &params);
     void handleSessionCancel(const QJsonValue &id, const QJsonObject &params);
     void handleCancelRequest(const QJsonValue &id, const QJsonObject &params);
-    void cancelActiveTurn(const QString &turnKey);
-    void abortPendingClientCallsForSession(const QString &sessionId);
+    void finishPromptTurns(const QStringList &turnKeys, bool ok, const QString &reason,
+                           const QString &cancelSession = {});
+    void requestTurnPermission(
+        const QString &sessionId, const QString &turnKey, const QJsonObject &toolCall,
+        const QJsonArray &options, std::function<void(bool, const QString &)> callback
+    );
 
     AcpServerInfo info_;
     Core::CancellationRegistry cancellationRegistry_;
@@ -146,7 +152,7 @@ private:
     QIODevice *inputDevice_ = nullptr;
     QIODevice *outputDevice_ = nullptr;
     QByteArray readBuf_;
-    int negotiatedProtocolVersion_ = 2;
+    int negotiatedProtocolVersion_ = 0;
     int nextOutboundId_ = 1;
     qint64 nextTurnSeq_ = 1;
     QHash<QString, AcpSessionState> sessions_;

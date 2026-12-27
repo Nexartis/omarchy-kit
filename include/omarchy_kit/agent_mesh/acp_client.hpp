@@ -5,6 +5,7 @@
 #include "omarchy_kit/core/pidfd_process_guard.hpp"
 #include "omarchy_kit/core/privacy_redactor.hpp"
 
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
@@ -17,7 +18,7 @@
 
 namespace OmarchyKit::AgentMesh {
 
-// Bidirectional JSON-RPC 2.0 ACP v1/v2 client with strict toolPrefix + kDeniedTools
+// Bidirectional JSON-RPC 2.0 ACP v1 client with strict toolPrefix + kDeniedTools
 // permission allowlist (ported cleanly from omarchy-rocks).
 class AcpClient : public QObject {
     Q_OBJECT
@@ -60,7 +61,7 @@ public:
     void connectTransport(
         OutboundSender sender,
         const QString &workspaceDir = QStringLiteral("."),
-        int preferredProtocolVersion = 2
+        int preferredProtocolVersion = 1
     );
 
     void feedMessage(const QJsonObject &msg);
@@ -77,6 +78,8 @@ public:
     );
     void cancel();
     void disconnectClient();
+    // May shorten the two-minute limit for subsequent prompts.
+    void setPromptTimeoutMs(int timeoutMs);
     void sendPrompt(const QString &systemContext, const QString &userMessage);
 
     // Strict security boundary helper: denies kDeniedTools (run_command, bash, shell, exec,
@@ -103,6 +106,8 @@ signals:
     void planUpdated(const QJsonObject &plan);
     void sessionInfoUpdated(const QJsonObject &info);
     void promptCompleted(const QString &fullText);
+    // Terminal after dispatch. Clear local turn state without retrying.
+    void promptInterrupted(const QString &reason);
     void promptFailed(const QString &error);
     void modeChanged(const QString &modeId);
     void configOptionChanged(const QString &configId, const QString &value);
@@ -145,9 +150,13 @@ private:
     QByteArray readBuf_;
     int nextId_ = 1;
     QHash<int, RpcCallback> pending_;
+    int promptTimeoutMs_ = 120000;
+    int activePromptId_ = 0;
+    int cancelledThroughId_ = 0;
+    QDeadlineTimer permissionDeadline_;
     bool connected_ = false;
     bool mockMode_ = false;
-    int protocolVersion_ = 2;
+    int protocolVersion_ = 0;
     QString sessionId_;
     QString activeHarness_;
     QString agentName_;

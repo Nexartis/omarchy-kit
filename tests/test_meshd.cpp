@@ -864,7 +864,7 @@ private slots:
         QVERIFY(card1.contains(QStringLiteral("signatures")));
         QVERIFY(!card1.contains(QStringLiteral("url")));
         QVERIFY(!card1.contains(QStringLiteral("protocolVersion")));
-        QCOMPARE(card1.value(QStringLiteral("version")).toString(), QStringLiteral("0.4.0"));
+        QCOMPARE(card1.value(QStringLiteral("version")).toString(), QStringLiteral("0.5.0"));
         QCOMPARE(card1.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject().value(QStringLiteral("protocolBinding")).toString(), QStringLiteral("OMARCHY-UNIX"));
         QCOMPARE(card1.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject().value(QStringLiteral("protocolVersion")).toString(), QStringLiteral("1.0"));
         QCOMPARE(card1.value(QStringLiteral("capabilities")).toObject().value(QStringLiteral("extendedAgentCard")).toBool(true), false);

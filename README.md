@@ -1,4 +1,4 @@
-# Nexartis OmarchyKit (`OmarchyKit` v0.3.2)
+# Nexartis OmarchyKit
 
 Pure MIT-licensed C++20 / Qt 6 (`6.8+`) / OpenSSL (`3.5+`) foundational SDK for headless Omarchy daemons, post-quantum cryptographic identity and delegation, 4-plane local agent mesh orchestration, and Omarchy desktop UI integration.
 
@@ -6,10 +6,16 @@ Pure MIT-licensed C++20 / Qt 6 (`6.8+`) / OpenSSL (`3.5+`) foundational SDK for 
 
 OmarchyKit converges four open agentic planes over a single zero-trust local substrate:
 
-1. **Agent ↔ Harness Plane — Zed ACP v1/v2 (`AcpServer`, `AcpClient`, `HeadlessCliClient`):** Bidirectional JSON-RPC 2.0 sessions with hierarchical `CancellationRegistry` (`session/cancel` & `$/cancel_request`), strict `sessionId` demuxing, rich typed updates (`agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `session_info_update`), extensible harness allowlists, `PidfdProcessGuard` kernel process-group isolation, and `PrivacyRedactor` + `PrivacyShieldLock` egress blocking.
+1. **Agent ↔ Harness Plane — Zed ACP v1 (`AcpServer`, `AcpClient`, `HeadlessCliClient`):** Bidirectional JSON-RPC 2.0 sessions with mandatory v1 initialization and unambiguous one-time permissions, hierarchical `CancellationRegistry` (`session/cancel` & `$/cancel_request`), strict `sessionId` demuxing, rich typed updates (`agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `session_info_update`), extensible harness allowlists, `PidfdProcessGuard` kernel process-group isolation, and `PrivacyRedactor` + `PrivacyShieldLock` egress blocking.
 2. **Agent ↔ Tools Plane — MCP `2025-11-25` & `2026-07-28` / SEP-2663 (`McpServer`):** Dual-negotiation stateful + stateless core (`server/discover`), async tool execution (`registerAsyncTool` / `handleJsonRpcAsync`), `capabilities.extensions["io.modelcontextprotocol/tasks"]` (`tasks/get`, `tasks/result`, `tasks/update`, `tasks/cancel`, `tasks/list`), SQLite-durable `pending_elicitations`, 24h task TTL, `_meta["io.modelcontextprotocol/idempotencyKey"]` deduplication, `notifications/progress`, `notifications/cancelled`, `TaintLatch` mutation & `sensitiveReadHint` escalation, and HTTP `503 Retry-After` backpressure.
 3. **Agent ↔ Agent Plane — A2A v1.0 & Post-Quantum Mesh (`AgentsDirProjection`, `MeshDaemon`, `SealedBox`, `DelegationChainVerifier`):** Static `O_NOFOLLOW` `agents.d/*.json` projection into A2A v1.0 Agent Cards (`supportedInterfaces[]` with `OMARCHY-UNIX` / `JSONRPC` binding, `capabilities.extendedAgentCard`, normalized `skills[].tags[]` & `examples[]`, dual `EdDSA` + `ML-DSA-65` JWS `signatures[]`), `X-Wing` hybrid KEM sealed boxes, and depth-bounded attenuated delegations.
 4. **Agent ↔ Operator Plane — AG-UI / Trusted `Omarchy.UI` (`ActionGate`, `ExceptionGateSheet`, `InlineElicitation`, `Omarchy.UI`):** Split human-in-the-loop consent separating non-blocking inline elicitations from kernel-provenance-enforced (`isTrustedUiScope`) `ExceptionGate` approvals with 400ms arming delay and zero bare-Enter confirmation.
+
+### ACP prompt lifecycle
+
+Only an active prompt may authorize a one-time permission. The client closes the permission window before sending `session/cancel` and on completion, interruption or timeout. Wait for the terminal signal before sending another prompt. The client ignores overlapping calls and disconnects on timeout or missing stop reason. Client prompt and server permission deadlines default to two minutes. Applications may shorten them with `AcpClient::setPromptTimeoutMs` and `AcpServerInfo::permissionTimeoutMs`.
+
+Connect `AcpClient::promptInterrupted(const QString &reason)` to clear the active turn without replaying the prompt. The reason is `cancelled` after explicit cancellation or `interrupted` after other incomplete outcomes, including transport errors, timeouts and malformed terminal replies. Only `end_turn` emits `promptCompleted` for a dispatched ACP prompt.
 
 ## Targets & Dependency DAG
 
@@ -49,7 +55,7 @@ OmarchyKit splits cleanly into six static/QML library targets plus the headless 
    - `PrivacyShieldLock` — kernel-backed `flock(LOCK_EX | LOCK_NB)` locks under `/run/user/$UID/omarchy/privacy-shield.d` (`0700` dir, `0600` lock files, automatic kernel release on crash)
    - `MeshDaemon` & `MeshClient` — local `AF_UNIX` NDJSON-RPC 2.0 broker (`privacy.status`, `privacy.shield.enable`, `privacy.shield.disable`, `mesh.send`, `mesh.receive_envelope`, `mesh.poll`, `mesh.ack`, `mesh.threads`, `mesh.admission.upsert`, `grants.*`, `gate.*`, `agents.card`, `health.v2`)
    - `RuntimeGrantStore`, `PeerAdmissionPolicy`, `ActionGate` (with TTL-expired & bounded `kMaxConsumedNonces = 10000` `consumedNonces` pruning via `ActionGate::pruneExpired()` + `SqliteStore::pruneExpiredNonces()`), `ConsentStore`, `AgentsDirProjection` (with detached Ed25519 manifest signature verification via `loadAgentsDirVerified`), `OmarchyHostProbe`
-   - `AcpClient`, `AcpServer`, `McpServer`, `HeadlessCliClient` — converged ACP v1/v2, MCP `2025-11-25` & `2026-07-28`/SEP-2663, and headless CLI integration with strict allowlisting, `PidfdProcessGuard`, `PrivacyRedactor` egress guard, and fail-closed peer checks
+   - `AcpClient`, `AcpServer`, `McpServer`, `HeadlessCliClient` — converged ACP v1, MCP `2025-11-25` & `2026-07-28`/SEP-2663, and headless CLI integration with strict allowlisting, `PidfdProcessGuard`, `PrivacyRedactor` egress guard, and fail-closed peer checks
 
 5. **`OmarchyKit::PlatformGui`** (`STATIC`, links `OmarchyKit::Core`, `OmarchyKit::Dbus`, `Qt6::Gui`, `Qt6::Quick`):
    - `Theme` — live Omarchy theme palette watcher (`colors.toml`)
