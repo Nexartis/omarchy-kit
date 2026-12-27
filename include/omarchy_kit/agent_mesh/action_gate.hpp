@@ -108,6 +108,9 @@ public:
     void attachOplog(SqliteStore *oplogStore, const Crypto::ReceiptSigner *signer);
 
     GateChallenge createChallenge(const GateChallengeRequest &req);
+    // Change the presentation and rotate its nonce atomically, preserving the immutable proposal.
+    bool transferApproval(const ApprovalRequestRow &row, qint64 generation, const QString &doorId,
+                          const QString &appId, const QString &epoch);
     bool rearmChallenge(const QString &challengeId, QString *errorOut = nullptr);
     bool invalidateChallenge(
         const QString &challengeId,

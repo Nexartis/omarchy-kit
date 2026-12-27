@@ -35,6 +35,49 @@ class TestAgentMesh : public QObject {
     Q_OBJECT
 
 private slots:
+    void testV4UpgradeWaitsForPendingV3Approval() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        qint64 now = 100000;
+        SqliteStore store([&] { return now; });
+        SqliteStoreOpenOptions opts;
+        opts.dbPath = tmp.path() + "/pending.db";
+        opts.contextId = "work";
+        if (SqliteStore::hasSqlCipherSupport()) {
+            opts.encryptionKeyHex = QString(64, QLatin1Char('a'));
+        }
+        QVERIFY(store.open(opts).ok);
+        ApprovalRequestRow row;
+        row.approvalId = "apr_before_upgrade";
+        row.contextId = "work";
+        row.expiresAtMs = now + 1000;
+        QVERIFY(store.insertApprovalRequest(row));
+        {
+            SqliteTransaction tx(store.rawDb());
+            SqliteStatement(store.rawDb(), "DROP TABLE standalone_challenges;").execDone();
+            SqliteStatement(store.rawDb(), "DROP TABLE approval_presentations;").execDone();
+            SqliteStatement(store.rawDb(), "DROP TABLE approval_policies;").execDone();
+            SqliteStatement(store.rawDb(), "DELETE FROM schema_migrations WHERE version=4;").execDone();
+            tx.commit();
+        }
+        QCOMPARE(store.schemaVersion(), 3);
+        store.close();
+        for (int i = 0; i < 2; ++i) {
+            const auto held = store.open(opts);
+            QCOMPARE(held.error, SqliteOpenError::MigrationFailed);
+            QCOMPARE(held.message, QStringLiteral("approval_upgrade_pending"));
+            QVERIFY(!store.isOpen());
+        }
+        now = row.expiresAtMs;
+        QVERIFY(store.open(opts).ok);
+        QCOMPARE(store.schemaVersion(), 4);
+        const auto preserved = store.getApprovalRequest(row.approvalId);
+        QVERIFY(preserved.has_value());
+        QCOMPARE(preserved->expiresAtMs, row.expiresAtMs);
+        QCOMPARE(preserved->status, QStringLiteral("pending"));
+        QVERIFY(!store.approvalPresentation(row.approvalId));
+    }
+
     void testSqliteStoreFailClosedSqlCipherAndStandardWal() {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
@@ -88,7 +131,7 @@ private slots:
         const SqliteOpenResult okRes = store.open(stdOpts);
         QVERIFY2(okRes.ok, qPrintable(okRes.message));
         QVERIFY(timer.elapsed() < 300);
-        QCOMPARE(store.schemaVersion(), 3);
+        QCOMPARE(store.schemaVersion(), 4);
 
         // Verify DB and any newly created WAL/SHM sidecars are strictly 0600 immediately after open.
         for (const QString &dbArtifact : {
@@ -1160,7 +1203,7 @@ private slots:
             SqliteStore seedStore;
             const SqliteOpenResult open1 = seedStore.open(opts);
             QVERIFY2(open1.ok, qPrintable(open1.message));
-            QCOMPARE(seedStore.schemaVersion(), 3);
+            QCOMPARE(seedStore.schemaVersion(), 4);
 
             ThreadRow thr;
             thr.threadId = QStringLiteral("thr_pre_mig");
@@ -1222,7 +1265,7 @@ private slots:
         SqliteStore migrated;
         const SqliteOpenResult open2 = migrated.open(opts);
         QVERIFY2(open2.ok, qPrintable(open2.message));
-        QCOMPARE(migrated.schemaVersion(), 3);
+        QCOMPARE(migrated.schemaVersion(), 4);
 
         // Pre-existing v1 data survived cleanly.
         const auto survivedThr = migrated.getThread(QStringLiteral("thr_pre_mig"));
@@ -4266,7 +4309,7 @@ private slots:
         opts.contextId = QStringLiteral("personal");
         opts.privacyTier = PrivacyTier::Standard;
         QVERIFY(store.open(opts).ok);
-        QCOMPARE(store.schemaVersion(), 3);
+        QCOMPARE(store.schemaVersion(), 4);
 
         RuntimeGrantStore grantStore(&store);
         const ReceiptSigner issuer = ReceiptSigner::generateEphemeral(

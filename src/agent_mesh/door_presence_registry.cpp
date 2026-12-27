@@ -265,7 +265,7 @@ std::optional<DoorRegistration> DoorPresenceRegistry::registerDoor(
 
     if (const auto existing = doors_.constFind(doorId); existing != doors_.constEnd()) {
         // Prevent hijacking another live process's doorId.
-        if (existing->pid != peer.pid || (existing->startTimeTicks > 0 && peer.startTimeTicks > 0 && existing->startTimeTicks != peer.startTimeTicks)) {
+        if (existing->pid != peer.pid || existing->startTimeTicks != peer.startTimeTicks) {
             return fail(QStringLiteral("door_id_owned_by_another_process"));
         }
     }
@@ -281,6 +281,9 @@ std::optional<DoorRegistration> DoorPresenceRegistry::registerDoor(
     stored.isTrustedUiScope = (surface == QLatin1String("cli")) ? false : peer.isTrustedUiScope;
     stored.supportsTier1 = reg.supportsTier1;
     stored.supportsTier2 = (surface == QLatin1String("cli")) ? false : (reg.supportsTier2 && peer.isTrustedUiScope);
+    stored.supportedActions = reg.supportedActions;
+    stored.requiresSquircleReview = reg.requiresSquircleReview;
+    stored.epoch = QString::fromLatin1(Crypto::randomBytes(16).toHex());
     stored.registeredAtMs = now;
     stored.lastHeartbeatMs = now;
     stored.ttlMs = std::clamp(reg.ttlMs > 0 ? reg.ttlMs : kDefaultDoorTtlMs, kMinDoorTtlMs, kMaxDoorTtlMs);
@@ -313,7 +316,7 @@ bool DoorPresenceRegistry::heartbeat(
         if (errorOut) *errorOut = QStringLiteral("door_not_found");
         return false;
     }
-    if (it->pid != peer.pid || (it->startTimeTicks > 0 && peer.startTimeTicks > 0 && it->startTimeTicks != peer.startTimeTicks)) {
+    if (it->pid != peer.pid || it->startTimeTicks != peer.startTimeTicks) {
         if (errorOut) *errorOut = QStringLiteral("door_ownership_mismatch");
         return false;
     }
@@ -346,8 +349,8 @@ bool DoorPresenceRegistry::unregister(
         return false;
     }
     const bool sameOwner = (it->pid == peer.pid)
-        && (it->startTimeTicks == 0 || peer.startTimeTicks == 0 || it->startTimeTicks == peer.startTimeTicks);
-    if (!sameOwner && !peer.isTrustedUiScope) {
+        && it->startTimeTicks == peer.startTimeTicks;
+    if (!sameOwner) {
         if (errorOut) *errorOut = QStringLiteral("door_ownership_mismatch");
         return false;
     }
@@ -387,6 +390,34 @@ QVector<DoorRegistration> DoorPresenceRegistry::listDoors(bool pruneStale) {
 int DoorPresenceRegistry::pruneStaleDoors() {
     std::lock_guard<std::mutex> lock(mutex_);
     return pruneStaleLocked(nowMsLocked());
+}
+
+void DoorPresenceRegistry::clear() {
+    std::lock_guard lock(mutex_);
+    doors_.clear();
+}
+
+bool DoorPresenceRegistry::recordAttention(const QString &doorId, const Core::PeerProvenance &peer) {
+    ActiveWindowProvider provider;
+    {
+        std::lock_guard lock(mutex_);
+        provider = activeWindowProvider_;
+    }
+    const auto active = provider ? provider() : ActiveWindowInfo{};
+    if (!peer.verified || !peer.isTrustedUiScope || peer.isSandboxProcess || peer.isBrowserOrigin
+        || !active.available || active.pid != peer.pid || active.pid <= 0 || !peer.startTimeTicks) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    const auto now = nowMsLocked();
+    pruneStaleLocked(now);
+    auto it = doors_.find(doorId);
+    if (it == doors_.end() || it->pid != peer.pid || it->startTimeTicks != peer.startTimeTicks
+        || !it->isTrustedUiScope) {
+        return false;
+    }
+    it->attendedAtMs = now;
+    return true;
 }
 
 DoorSelectionResult DoorPresenceRegistry::selectActiveDoor(const DoorSelectRequest &req) {
@@ -453,7 +484,35 @@ DoorSelectionResult DoorPresenceRegistry::selectActiveDoor(const DoorSelectReque
     QVector<DoorRegistration> liveDoors;
     liveDoors.reserve(doors_.size());
     for (auto it = doors_.constBegin(); it != doors_.constEnd(); ++it) {
+        if (it->requiresSquircleReview && !req.isSquircleReview) continue;
+        if (!it->supportedActions.isEmpty() && !it->supportedActions.contains(req.actionKind)) continue;
         liveDoors.append(it.value());
+    }
+    if (!req.preference.isEmpty() || !req.onlyApp.isEmpty()) {
+        // The verified host signals a user gesture while focused. A heartbeat never extends attention.
+        const auto recent = [now](const DoorRegistration &d) {
+            return d.attendedAtMs > 0 && now >= d.attendedAtMs && now - d.attendedAtMs < kDefaultDoorTtlMs
+                ? d.attendedAtMs : qint64(0);
+        };
+        std::sort(liveDoors.begin(), liveDoors.end(), [&](const DoorRegistration &a, const DoorRegistration &b) {
+            if (recent(a) != recent(b)) return recent(a) > recent(b);
+            return a.doorId < b.doorId;
+        });
+        const bool follow = req.preference == QLatin1String("follow");
+        for (const auto &d : liveDoors) {
+            if (!isDoorEligibleForTier(d, req.tier, false)
+                || (!req.onlyApp.isEmpty() && d.appId != req.onlyApp)
+                || (follow ? recent(d) == 0 : (!req.preference.isEmpty() && d.appId != req.preference))) {
+                continue;
+            }
+            res.ok = true;
+            res.selectionReason = follow ? QStringLiteral("operator_attention") : QStringLiteral("operator_preference");
+            res.door = d;
+            return res;
+        }
+        res.errorCode = QStringLiteral("no_eligible_door");
+        res.reason = QStringLiteral("No available door matches the operator policy");
+        return res;
     }
     std::sort(liveDoors.begin(), liveDoors.end(), [](const DoorRegistration &a, const DoorRegistration &b) {
         if (a.lastHeartbeatMs != b.lastHeartbeatMs) {

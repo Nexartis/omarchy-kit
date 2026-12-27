@@ -213,6 +213,24 @@ struct GateChallengeRow {
     QJsonObject toJson() const;
 };
 
+// Broker-owned data kept outside the request envelope and client projections.
+struct ApprovalPresentation {
+    QString epoch;
+    qint64 generation = 1;
+    QString requesterBoot;
+    qint64 requesterPid = -1;
+    QString requesterStart;
+    QString requesterApp;
+    bool movable = false;
+};
+
+struct ApprovalPolicy {
+    int revision = 0;
+    QString defaultApp;
+    QString onlyApp;
+    QJsonObject actionApps;
+};
+
 struct ApprovalRequestRow {
     QString approvalId;
     QString challengeId;
@@ -478,13 +496,25 @@ public:
     QVector<SqliteTaskRow> listChildTasks(const QString &parentTaskId, int limit = 200) const;
 
     // Schema v3: Durable HITL Active-Door approval requests & handback reconciliation
-    bool insertApprovalRequest(const ApprovalRequestRow &row, QString *errorOut = nullptr);
+    bool insertApprovalRequest(const ApprovalRequestRow &row, QString *errorOut = nullptr,
+                               const ApprovalPresentation *binding = nullptr);
+    std::optional<ApprovalPresentation> approvalPresentation(const QString &approvalId) const;
+    std::optional<QJsonArray> pendingApprovals(const QString &contextId, qint64 nowMs, int limit) const;
+    bool admitStandaloneChallenge(const QString &challengeId, const QString &contextId);
+    bool isStandaloneChallenge(const QString &challengeId, const QString &contextId) const;
+    std::optional<QStringList> standaloneChallenges(const QString &contextId, qint64 nowMs, int limit) const;
+    std::optional<ApprovalPolicy> approvalPolicy(const QString &contextId) const;
+    bool saveApprovalPolicy(const QString &contextId, const ApprovalPolicy &policy, qint64 nowMs);
+    bool transferApproval(const ApprovalRequestRow &row, qint64 generation, const QString &doorId,
+                          const QString &appId, const QString &epoch, const QString &nonce, qint64 nowMs);
     bool upsertApprovalRequest(const ApprovalRequestRow &row, QString *errorOut = nullptr);
     std::optional<ApprovalRequestRow> getApprovalRequest(const QString &approvalId) const;
     QVector<ApprovalRequestRow> listApprovalRequests(
         const QString &routedDoorId = {},
         const QString &statusFilter = {},
-        int limit = 100
+        int limit = 100,
+        const QString &contextId = {},
+        const QString &doorEpoch = {}
     ) const;
     bool resolveApprovalRequest(
         const QString &approvalId,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "omarchy_kit/agent_mesh/mesh_daemon.hpp"
+#include "approval_routing.hpp"
 
 #include "omarchy_kit/agent_mesh/mesh_client.hpp"
 #include "omarchy_kit/core/fs_util.hpp"
@@ -12,6 +13,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -181,7 +183,8 @@ bool MeshDaemon::start(const MeshDaemonOptions &options, QString *errorOut) {
     if (options_.socketPath.trimmed().isEmpty()) {
         options_.socketPath = MeshClient::resolveSocketPath();
     }
-    if (options_.dbPath.trimmed().isEmpty()) {
+    options_.dbPath = options_.dbPath.trimmed();
+    if (options_.dbPath.isEmpty()) {
         options_.dbPath = Core::FsUtil::xdgStateDir(QStringLiteral("omarchy-meshd")) + QStringLiteral("/mesh.db");
     }
     if (options_.encryptionKeyHex.trimmed().isEmpty() && options_.dbPath.trimmed() != QLatin1String(":memory:")) {
@@ -214,6 +217,24 @@ bool MeshDaemon::start(const MeshDaemonOptions &options, QString *errorOut) {
         options_.identityDir = Core::FsUtil::xdgDataDir(QStringLiteral("omarchy-meshd")) + QStringLiteral("/identity");
     }
 
+    // Route/resolve serialization covers one owner. Keep the same ownership
+    // fence for every socket serving this store, including after a restart.
+    std::unique_ptr<QLockFile> ownership;
+    if (options_.dbPath != QLatin1String(":memory:")) {
+        const QFileInfo db(options_.dbPath);
+        if (!db.dir().exists() && !Core::FsUtil::ensurePrivateDir0700(db.absolutePath())) {
+            if (errorOut) *errorOut = QStringLiteral("approval_store_directory_unavailable");
+            return false;
+        }
+        const QString canonical = db.exists() ? db.canonicalFilePath()
+            : db.dir().canonicalPath() + QLatin1Char('/') + db.fileName();
+        ownership = std::make_unique<QLockFile>(canonical + QStringLiteral(".broker.lock"));
+        ownership->setStaleLockTime(0);
+        if (canonical.isEmpty() || !ownership->tryLock(0)) {
+            if (errorOut) *errorOut = QStringLiteral("approval_store_busy");
+            return false;
+        }
+    }
     SqliteStoreOpenOptions dbOpts;
     dbOpts.dbPath = options_.dbPath;
     dbOpts.contextId = options_.activeContextId;
@@ -241,6 +262,7 @@ bool MeshDaemon::start(const MeshDaemonOptions &options, QString *errorOut) {
         return false;
     }
 
+    ownership_ = std::move(ownership);
     deviceIdentity_ = std::make_unique<Crypto::DeviceIdentity>(options_.identityDir, /*enableMlDsa65=*/true);
     if (!deviceIdentity_->isValid()) {
         if (errorOut) *errorOut = QStringLiteral("Failed to initialize DeviceIdentity");
@@ -320,6 +342,7 @@ void MeshDaemon::stop() {
     cachedAgentsCardKey_.clear();
     cachedAgentsCard_ = QJsonObject{};
     heldLocks_.clear();
+    doorRegistry_.clear();
     if (rpcServer_) {
         rpcServer_->stop();
         rpcServer_.reset();
@@ -330,6 +353,7 @@ void MeshDaemon::stop() {
     signer_.reset();
     deviceIdentity_.reset();
     store_.close();
+    ownership_.reset();
 }
 
 bool MeshDaemon::isRunning() const {
@@ -354,6 +378,8 @@ Core::HealthV2Report MeshDaemon::healthReport() const {
         {QStringLiteral("sqlcipher"), SqliteStore::hasSqlCipherSupport()},
         {QStringLiteral("pqc_mldsa65"), signer_ ? signer_->hasPqcCosigner() : false},
         {QStringLiteral("privacy_shield"), true},
+        {QStringLiteral("approval_inbox_v2"), true},
+        {QStringLiteral("approval_movable_v2"), true},
         {QStringLiteral("dual_negotiation_mcp"), true},
     };
     rep.metrics = QJsonObject{
@@ -392,7 +418,18 @@ QJsonObject MeshDaemon::dispatchRpc(
     }
 
     const QJsonObject p = params.toObject();
-    const bool isPrivilegedStateOrInboxMethod =
+    const bool routing = method == QLatin1String("approval.inbox") || method == QLatin1String("approval.preferences")
+        || method == QLatin1String("approval.move") || method == QLatin1String("door.attend");
+    // The purpose-built Voyager presenter does not administer grants, shields, transport or standalone gates.
+    if (Routing::application(peer) == QLatin1String("auris") && !routing
+        && method != QLatin1String("door.register") && method != QLatin1String("door.heartbeat")
+        && method != QLatin1String("door.unregister") && method != QLatin1String("approval.poll")
+        && method != QLatin1String("approval.resolve") && method != QLatin1String("approval.status")
+        && method != QLatin1String("privacy.status") && method != QLatin1String("health")
+        && method != QLatin1String("health.v2")) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("presenter_scope_only"));
+    }
+    const bool isPrivilegedStateOrInboxMethod = routing ||
         (method == QLatin1String("privacy.shield.enable"))
         || (method == QLatin1String("privacy.shield.disable"))
         || (method == QLatin1String("grants.mint"))
@@ -412,6 +449,7 @@ QJsonObject MeshDaemon::dispatchRpc(
         || (method == QLatin1String("door.unregister"))
         || (method == QLatin1String("door.list"))
         || (method == QLatin1String("approval.create"))
+        || (method == QLatin1String("approval.create_movable"))
         || (method == QLatin1String("approval.poll"))
         || (method == QLatin1String("approval.resolve"))
         || (method == QLatin1String("approval.status"));
@@ -437,6 +475,36 @@ QJsonObject MeshDaemon::dispatchRpc(
         );
     }
 
+    const bool approval = method.startsWith(QLatin1String("approval."));
+    std::unique_lock lock(routingMutex_, std::defer_lock);
+    if (approval || method.startsWith(QLatin1String("door.")) || method.startsWith(QLatin1String("gate."))
+        || method.startsWith(QLatin1String("privacy.shield."))) {
+        lock.lock();
+    }
+    if (routing || approval || method.startsWith(QLatin1String("gate."))
+        || method == QLatin1String("door.list") || method == QLatin1String("door.register")
+        || method == QLatin1String("door.heartbeat")) {
+        if (isApprovalRoutingPrivacyBlocked()
+            || p.contains(QStringLiteral("privacyTier")) || p.contains(QStringLiteral("existenceHidden"))
+            || (p.contains(QStringLiteral("privacy_tier"))
+                && p.value(QStringLiteral("privacy_tier")).toString() != QLatin1String("standard"))
+            || (p.contains(QStringLiteral("existence_hidden"))
+                && p.value(QStringLiteral("existence_hidden")).toBool(true))) {
+            return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("approval_routing_privacy_blocked"));
+        }
+    }
+    if (routing && Routing::application(peer).isEmpty()) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("trusted_presenter_required"));
+    }
+    if (routing || approval || method.startsWith(QLatin1String("gate.")) || (method.startsWith(QLatin1String("door.")) && method != QLatin1String("door.unregister"))) {
+        if (p.contains(QStringLiteral("context_id")) && p.value(QStringLiteral("context_id")).toString() != options_.activeContextId) {
+            return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("approval_context_mismatch"));
+        }
+    }
+    if (routing) {
+        if (!params.isObject()) return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("object_required"));
+        return handleApprovalRouting(method, id, p, peer);
+    }
     if (method == QLatin1String("privacy.status")) {
         return handlePrivacyStatus(id, p, peer);
     }
@@ -495,10 +563,16 @@ QJsonObject MeshDaemon::dispatchRpc(
         return handleDoorUnregister(id, p, peer);
     }
     if (method == QLatin1String("door.list")) {
+        if (!peer.isTrustedUiScope) {
+            return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("trusted UI scope required"));
+        }
         return handleDoorList(id);
     }
-    if (method == QLatin1String("approval.create")) {
-        return handleApprovalCreate(id, p, peer);
+    if (method == QLatin1String("approval.create") || method == QLatin1String("approval.create_movable")) {
+        if (p.contains(QStringLiteral("allow_presentation_move"))) {
+            return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("unsupported_route_flag"));
+        }
+        return handleApprovalCreate(id, p, peer, method == QLatin1String("approval.create_movable"));
     }
     if (method == QLatin1String("approval.poll")) {
         return handleApprovalPoll(id, p, peer);
@@ -507,7 +581,7 @@ QJsonObject MeshDaemon::dispatchRpc(
         return handleApprovalResolve(id, p, peer);
     }
     if (method == QLatin1String("approval.status")) {
-        return handleApprovalStatus(id, p);
+        return handleApprovalStatus(id, p, peer);
     }
     if (method == QLatin1String("agents.card")) {
         return handleAgentsCard(id);
@@ -1210,6 +1284,10 @@ QJsonObject MeshDaemon::handleGateChallenge(const QJsonValue &id, const QJsonObj
     req.targetApp = params.value(QStringLiteral("target_app")).toString().trimmed();
 
     const GateChallenge ch = actionGate_->createChallenge(req);
+    if (!store_.admitStandaloneChallenge(ch.challengeId, options_.activeContextId)) {
+        (void)actionGate_->invalidateChallenge(ch.challengeId, QStringLiteral("failed"));
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInternalError, QStringLiteral("standalone_gate_unavailable"));
+    }
     // SECURITY INVARIANT: NEVER return secret `ch.nonce` from gate.challenge!
     // Nonces are delivered ONLY to Trusted UI peers via gate.list / approval.poll.
     return Core::makeJsonRpcResult(id, ch.toPublicJson());
@@ -1221,12 +1299,18 @@ QJsonObject MeshDaemon::handleGateList(
     const Core::PeerProvenance &peer
 ) {
     const int limit = params.value(QStringLiteral("limit")).toInt(100);
-    const QVector<GateChallenge> pending = actionGate_->listPendingChallenges(limit);
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const auto pending = store_.standaloneChallenges(options_.activeContextId, now, limit);
+    if (!pending) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInternalError, QStringLiteral("standalone_gates_unavailable"));
+    }
     QJsonArray arr;
-    for (const GateChallenge &ch : pending) {
-        QJsonObject obj = ch.toPublicJson();
+    for (const auto &cid : *pending) {
+        const auto ch = actionGate_->getChallenge(cid);
+        if (!ch || ch->status != QLatin1String("pending") || ch->expiresAtMs <= now) continue;
+        QJsonObject obj = ch->toPublicJson();
         if (peer.verified && peer.isTrustedUiScope) {
-            obj.insert(QStringLiteral("nonce"), ch.nonce);
+            obj.insert(QStringLiteral("nonce"), ch->nonce);
         }
         arr.append(obj);
     }
@@ -1249,6 +1333,9 @@ QJsonObject MeshDaemon::handleGateResolve(
         act = GateResolutionAction::Cancel;
     }
 
+    if (!store_.isStandaloneChallenge(cid, options_.activeContextId)) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("approval_route_required"));
+    }
     const auto existing = actionGate_->getChallenge(cid);
     const GateVerdict v = (existing.has_value() && existing->tier == GateTier::SessionBatchGrant)
         ? actionGate_->resolveSessionBatchGrant(cid, nonce, act, peer, authMethod, /*allowCliOptIn=*/false)
@@ -1276,6 +1363,9 @@ QJsonObject MeshDaemon::handleDoorRegister(
     }
 
     QString err;
+    if (reg.surfaceKind == QLatin1String("cli") || !Routing::configureDoor(reg, peer, params)) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("door_identity_mismatch"));
+    }
     const auto registered = doorRegistry_.registerDoor(reg, peer, &err);
     if (!registered.has_value()) {
         const int code = (err == QLatin1String("door_trusted_ui_required")
@@ -1336,8 +1426,8 @@ bool MeshDaemon::isApprovalRoutingPrivacyBlocked(QString *reasonOut) const {
         if (reasonOut) *reasonOut = r;
         return true;
     };
-    if (options_.activePrivacyTier == Core::PrivacyTier::LocalOnly) {
-        return block(QStringLiteral("Active context is local_only; approval routing refused"));
+    if (options_.activePrivacyTier != Core::PrivacyTier::Standard) {
+        return block(QStringLiteral("Active context does not admit approval routing"));
     }
     if (options_.existenceHidden) {
         return block(QStringLiteral("Active context is existence_hidden; approval routing refused"));
@@ -1361,10 +1451,8 @@ bool MeshDaemon::isApprovalRoutingPrivacyBlocked(QString *reasonOut) const {
     if (insp.dirInvalidOrUnreadable || !insp.errors.isEmpty()) {
         return block(QStringLiteral("Privacy shield lock directory invalid or unreadable"));
     }
-    for (const ActiveShieldLockInfo &lk : insp.activeLocks) {
-        if (Core::parsePrivacyTier(lk.tier) == Core::PrivacyTier::LocalOnly) {
-            return block(QStringLiteral("Active local_only privacy shield lock blocks approval routing"));
-        }
+    if (!insp.activeLocks.isEmpty()) {
+        return block(QStringLiteral("Active privacy shield blocks approval routing"));
     }
     return false;
 }
@@ -1390,9 +1478,12 @@ QJsonObject MeshDaemon::handleDoorList(const QJsonValue &id) {
 QJsonObject MeshDaemon::handleApprovalCreate(
     const QJsonValue &id,
     const QJsonObject &params,
-    const Core::PeerProvenance &peer
+    const Core::PeerProvenance &peer,
+    bool movable
 ) {
-    (void)peer;
+    if (peer.pid <= 0 || !peer.startTimeTicks) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("approval_requester_unverified"));
+    }
     const QString tierStr = params.value(QStringLiteral("gate_tier"))
                                 .toString(params.value(QStringLiteral("tier")).toString(QStringLiteral("exception_gate")))
                                 .trimmed()
@@ -1430,7 +1521,9 @@ QJsonObject MeshDaemon::handleApprovalCreate(
         Crypto::kApprovalMinTtlMs,
         Crypto::kApprovalMaxTtlMs
     );
-    const bool allowCliFallback = params.value(QStringLiteral("allow_cli_fallback_for_tier1")).toBool(false);
+    if (params.value(QStringLiteral("allow_cli_fallback_for_tier1")).toBool(false)) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("cli_route_unavailable"));
+    }
 
     QStringList scopes;
     for (const QJsonValue &sv : params.value(QStringLiteral("scopes")).toArray()) {
@@ -1474,15 +1567,8 @@ QJsonObject MeshDaemon::handleApprovalCreate(
     wireReq.txnContextHash = txnContextHash;
     wireReq.sanitizeTextFields();
 
-    if (params.value(QStringLiteral("parent_grant_chain")).isArray()) {
-        for (const QJsonValue &gv : params.value(QStringLiteral("parent_grant_chain")).toArray()) {
-            QString gErr;
-            const auto g = Crypto::AuthorityGrantV1::fromJson(gv.toObject(), &gErr);
-            if (!g.has_value()) {
-                return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid parent_grant_chain: ") + gErr);
-            }
-            wireReq.parentGrantChain.append(*g);
-        }
+    if (params.contains(QStringLiteral("parent_grant_chain"))) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("delegated_approval_unsupported"));
     }
 
     QString wireErr;
@@ -1507,7 +1593,37 @@ QJsonObject MeshDaemon::handleApprovalCreate(
     selReq.lockDir = options_.lockDir;
     selReq.activePrivacyTier = options_.activePrivacyTier;
     selReq.existenceHidden = options_.existenceHidden;
-    selReq.allowCliFallbackForTier1 = allowCliFallback;
+    selReq.allowCliFallbackForTier1 = false;
+
+    const auto policy = store_.approvalPolicy(ctxId);
+    if (!policy) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("approval_policy_unavailable"));
+    }
+    selReq.preference = policy->actionApps.value(actionKind).toString(policy->defaultApp);
+    selReq.onlyApp = policy->onlyApp;
+    selReq.actionKind = actionKind;
+    ApprovalRequestRow row;
+    row.gateTier = wireReq.gateTier;
+    row.originApp = wireReq.originApp;
+    row.originAgent = wireReq.originAgent;
+    row.targetApp = wireReq.targetApp;
+    row.targetAgent = wireReq.targetAgent;
+    row.actionKind = wireReq.actionKind;
+    row.riskClass = wireReq.riskClass;
+    row.workflowId = wireReq.workflowId;
+    row.audience = wireReq.audience;
+    row.scopes = wireReq.scopes;
+    row.maxOps = wireReq.maxOps;
+    row.txnContextHash = wireReq.txnContextHash;
+    const auto requesterApp = Routing::application(peer);
+    selReq.isSquircleReview = Routing::isSquircleReview(row, requesterApp)
+        && params.value("context_id") == options_.activeContextId && params.value("origin_app") == requesterApp
+        && params.value("max_ops").toInteger() == 1 && params.value("scopes").toArray() == QJsonArray{row.actionKind}
+        && !params.contains("payload");
+    // A general-purpose presenter must not widen the owner's admitted contract.
+    if (movable && !selReq.isSquircleReview) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("unsupported_movable_request"));
+    }
 
     const DoorSelectionResult sel = doorRegistry_.selectActiveDoor(selReq);
     if (!sel.ok || !sel.door.has_value()) {
@@ -1544,25 +1660,12 @@ QJsonObject MeshDaemon::handleApprovalCreate(
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, wireErr);
     }
 
-    ApprovalRequestRow row;
     row.approvalId = wireReq.approvalId;
     row.challengeId = ch.challengeId;
-    row.gateTier = wireReq.gateTier;
     row.status = QStringLiteral("pending");
-    row.originApp = wireReq.originApp;
-    row.originAgent = wireReq.originAgent;
-    row.targetApp = wireReq.targetApp;
-    row.targetAgent = wireReq.targetAgent;
     row.routedDoorId = sel.door->doorId;
     row.routedDoorApp = sel.door->appId;
-    row.actionKind = wireReq.actionKind;
-    row.riskClass = wireReq.riskClass;
     row.contextId = wireReq.contextId;
-    row.workflowId = wireReq.workflowId;
-    row.audience = wireReq.audience;
-    row.scopes = wireReq.scopes;
-    row.maxOps = wireReq.maxOps;
-    row.txnContextHash = wireReq.txnContextHash;
     row.proposalDigest = ch.proposalDigest;
     row.summary = wireReq.summary;
     row.requestJson = wireReq.toJson();
@@ -1571,7 +1674,9 @@ QJsonObject MeshDaemon::handleApprovalCreate(
     row.expiresAtMs = ch.expiresAtMs;
 
     QString dbErr;
-    if (!store_.insertApprovalRequest(row, &dbErr)) {
+    const ApprovalPresentation binding{sel.door->epoch, 1, bootId_, peer.pid, QString::number(peer.startTimeTicks),
+                                       requesterApp, movable};
+    if (!store_.insertApprovalRequest(row, &dbErr, &binding)) {
         (void)actionGate_->invalidateChallenge(ch.challengeId, QStringLiteral("failed"));
         const bool dup = store_.getApprovalRequest(row.approvalId).has_value();
         return Core::makeJsonRpcError(
@@ -1583,7 +1688,7 @@ QJsonObject MeshDaemon::handleApprovalCreate(
 
     store_.appendOplog(
         ctxId,
-        QStringLiteral("approval.create"),
+        movable ? QStringLiteral("approval.create_movable") : QStringLiteral("approval.create"),
         row.approvalId,
         QStringLiteral("pending"),
         {},
@@ -1603,6 +1708,8 @@ QJsonObject MeshDaemon::handleApprovalCreate(
         {QStringLiteral("approval_id"), row.approvalId},
         {QStringLiteral("challenge_id"), ch.challengeId},
         {QStringLiteral("status"), QStringLiteral("pending")},
+        {QStringLiteral("generation"), binding.generation},
+        {QStringLiteral("movable"), binding.movable},
         {QStringLiteral("gate_tier"), row.gateTier},
         {QStringLiteral("routed_door_id"), row.routedDoorId},
         {QStringLiteral("routed_door_app"), row.routedDoorApp},
@@ -1635,7 +1742,13 @@ QJsonObject MeshDaemon::handleApprovalPoll(
 
     const QString doorId = params.value(QStringLiteral("door_id")).toString().trimmed();
     const int limit = params.value(QStringLiteral("limit")).toInt(50);
-    const QVector<ApprovalRequestRow> rows = store_.listApprovalRequests(doorId, QStringLiteral("pending"), limit);
+    const auto door = doorRegistry_.getDoor(doorId);
+    if (!door || door->pid != peer.pid || door->startTimeTicks != peer.startTimeTicks
+        || door->appId != Routing::application(peer)) {
+        return Core::makeJsonRpcResult(id, QJsonObject{{QStringLiteral("approvals"), QJsonArray{}}});
+    }
+    const auto rows = store_.listApprovalRequests(doorId, QStringLiteral("pending"), limit,
+                                                   options_.activeContextId, door->epoch);
 
     QJsonArray arr;
     for (const ApprovalRequestRow &row : rows) {
@@ -1646,7 +1759,11 @@ QJsonObject MeshDaemon::handleApprovalPoll(
         if (!ch.has_value() || ch->status != QLatin1String("pending")) {
             continue;
         }
+        const auto binding = store_.approvalPresentation(row.approvalId);
+        if (!binding || doorId != row.routedDoorId || !isCurrentPresenter(row, *binding, peer)
+            || ch->proposalDigest != row.proposalDigest || ch->contextId != row.contextId) continue;
         QJsonObject item = row.toJson();
+        item.insert(QStringLiteral("generation"), binding->generation);
         item.insert(QStringLiteral("nonce"), ch->nonce);
         arr.append(item);
     }
@@ -1663,7 +1780,7 @@ QJsonObject MeshDaemon::handleApprovalResolve(
     }
     const QString approvalId = params.value(QStringLiteral("approval_id")).toString().trimmed();
     const QString nonce = params.value(QStringLiteral("nonce")).toString().trimmed();
-    const QString decisionStr = params.value(QStringLiteral("decision")).toString(QStringLiteral("deny")).trimmed().toLower();
+    const QString decisionStr = params.value(QStringLiteral("decision")).toString().trimmed().toLower();
     const QString doorId = params.value(QStringLiteral("door_id")).toString().trimmed();
     const QString authMethod = params.value(QStringLiteral("auth_method")).toString(QStringLiteral("trusted_ui")).trimmed();
     const QString reason = params.value(QStringLiteral("reason")).toString().trimmed();
@@ -1678,6 +1795,20 @@ QJsonObject MeshDaemon::handleApprovalResolve(
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("approval_already_resolved"));
     }
 
+    const auto binding = store_.approvalPresentation(approvalId);
+    const bool requireRevision = (binding && binding->movable) || Routing::application(peer) == QLatin1String("auris");
+    if (!binding || doorId != row.routedDoorId || !isCurrentPresenter(row, *binding, peer)
+        || ((requireRevision || params.contains(QStringLiteral("generation")))
+            && params.value(QStringLiteral("generation")).toInteger(-1) != binding->generation)
+        || ((requireRevision || params.contains(QStringLiteral("proposal_digest")))
+            && params.value(QStringLiteral("proposal_digest")).toString() != row.proposalDigest)) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("approval_presentation_changed"));
+    }
+    if (decisionStr != QLatin1String("deny") && decisionStr != QLatin1String("denied")
+        && decisionStr != QLatin1String("approve") && decisionStr != QLatin1String("approved")
+        && decisionStr != QLatin1String("cancel") && decisionStr != QLatin1String("cancelled")) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid approval decision"));
+    }
     GateResolutionAction act = GateResolutionAction::Deny;
     QString finalDecision = QStringLiteral("denied");
     if (decisionStr == QLatin1String("approve") || decisionStr == QLatin1String("approved")) {
@@ -1691,7 +1822,7 @@ QJsonObject MeshDaemon::handleApprovalResolve(
     // Pre-validate handback parameters & wire invariants BEFORE consuming the single-use ActionGate nonce!
     static const QRegularExpression kOpaqueTokenRe(QStringLiteral("\\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\\z"));
     static const QRegularExpression kDidRe(QStringLiteral("\\Adid:[a-z0-9]+:[A-Za-z0-9._:-]{1,192}\\z"));
-    const QString effectiveDoorId = doorId.isEmpty() ? row.routedDoorId : doorId;
+    const QString effectiveDoorId = row.routedDoorId;
     const QString effectiveAuthMethod = authMethod.isEmpty() ? QStringLiteral("trusted_ui") : authMethod;
     if (!effectiveDoorId.isEmpty() && (!kOpaqueTokenRe.match(effectiveDoorId).hasMatch() || effectiveDoorId.size() > 128)) {
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid door_id"));
@@ -1699,11 +1830,12 @@ QJsonObject MeshDaemon::handleApprovalResolve(
     if (!kOpaqueTokenRe.match(effectiveAuthMethod).hasMatch() || effectiveAuthMethod.size() > 64) {
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid auth_method"));
     }
-    const QString effectiveDelegateDid = !delegateDidParam.isEmpty()
-        ? delegateDidParam
-        : QStringLiteral("did:omarchy:agent:%1").arg(
-              row.targetAgent.isEmpty() ? row.targetApp : (row.targetApp + QLatin1Char(':') + row.targetAgent)
-          );
+    const QString effectiveDelegateDid = QStringLiteral("did:omarchy:agent:%1").arg(
+        row.targetAgent.isEmpty() ? row.targetApp : (row.targetApp + QLatin1Char(':') + row.targetAgent)
+    );
+    if (!delegateDidParam.isEmpty() && delegateDidParam != effectiveDelegateDid) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid delegate_did"));
+    }
     if (finalDecision == QLatin1String("approved")) {
         if (!kDidRe.match(effectiveDelegateDid).hasMatch()) {
             return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("invalid delegate_did"));
@@ -1754,13 +1886,17 @@ QJsonObject MeshDaemon::handleApprovalResolve(
     };
 
     if (finalDecision == QLatin1String("approved") && !row.scopes.isEmpty()) {
-        const qint64 remainingTtl = (row.expiresAtMs > nowMs) ? (row.expiresAtMs - nowMs) : 60000;
+        const qint64 remainingTtl = row.expiresAtMs - nowMs;
+        if (remainingTtl <= 0) {
+            rollbackOnFailure();
+            return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("approval_deadline_too_close"));
+        }
         MintHandbackGrantRequest mintReq;
         mintReq.delegatorDid = signer_->signerDid();
         mintReq.delegateDid = effectiveDelegateDid;
         mintReq.audience = row.audience.isEmpty() ? row.targetApp : row.audience;
         mintReq.scopes = row.scopes;
-        mintReq.ttlMs = std::clamp(remainingTtl, qint64(1000), 24LL * 3600LL * 1000LL);
+        mintReq.ttlMs = remainingTtl;
         mintReq.maxOps = handback.maxOps;
         mintReq.coarAssuranceRung = 2;
         mintReq.revocable = true;
@@ -1820,7 +1956,8 @@ QJsonObject MeshDaemon::handleApprovalResolve(
     });
 }
 
-QJsonObject MeshDaemon::handleApprovalStatus(const QJsonValue &id, const QJsonObject &params) {
+QJsonObject MeshDaemon::handleApprovalStatus(const QJsonValue &id, const QJsonObject &params,
+                                               const Core::PeerProvenance &peer) {
     const QString approvalId = params.value(QStringLiteral("approval_id")).toString().trimmed();
     if (approvalId.isEmpty()) {
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("approval_id is required"));
@@ -1832,6 +1969,13 @@ QJsonObject MeshDaemon::handleApprovalStatus(const QJsonValue &id, const QJsonOb
         return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("approval_not_found"));
     }
     const ApprovalRequestRow &row = *rowOpt;
+    const auto binding = store_.approvalPresentation(approvalId);
+    if (!binding || row.contextId != options_.activeContextId
+        || !((binding->requesterBoot == bootId_ && binding->requesterPid == peer.pid
+              && binding->requesterStart == QString::number(peer.startTimeTicks))
+             || isCurrentPresenter(row, *binding, peer))) {
+        return Core::makeJsonRpcError(id, Core::kJsonRpcInvalidParams, QStringLiteral("approval_not_found"));
+    }
     QString effectiveStatus = row.status;
     if (effectiveStatus == QLatin1String("pending") && row.expiresAtMs > 0 && nowMs >= row.expiresAtMs) {
         effectiveStatus = QStringLiteral("expired");
@@ -1849,6 +1993,8 @@ QJsonObject MeshDaemon::handleApprovalStatus(const QJsonValue &id, const QJsonOb
         {QStringLiteral("proposal_digest"), row.proposalDigest},
         {QStringLiteral("created_at_ms"), row.createdAtMs},
         {QStringLiteral("updated_at_ms"), row.updatedAtMs},
+        {QStringLiteral("generation"), binding->generation},
+        {QStringLiteral("movable"), binding->movable},
         {QStringLiteral("expires_at_ms"), row.expiresAtMs},
         {QStringLiteral("decision"), row.decision},
     };

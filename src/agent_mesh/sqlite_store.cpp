@@ -26,6 +26,7 @@
 #endif
 
 #include <algorithm>
+#include <limits>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -37,7 +38,7 @@ namespace OmarchyKit::AgentMesh {
 
 namespace {
 
-constexpr int kCurrentSchemaVersion = 3;
+constexpr int kCurrentSchemaVersion = 4;
 
 QString zeroOplogHash() {
     return QString(64, QLatin1Char('0'));
@@ -371,6 +372,32 @@ CREATE TABLE IF NOT EXISTS approval_requests (
 CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(status, expires_at_ms);
 CREATE INDEX IF NOT EXISTS idx_approval_requests_door ON approval_requests(routed_door_id, status);
 CREATE INDEX IF NOT EXISTS idx_approval_requests_challenge ON approval_requests(challenge_id);
+)SQL";
+
+constexpr const char *kMigrationV4TablesSql = R"SQL(
+CREATE TABLE IF NOT EXISTS standalone_challenges (
+    challenge_id TEXT PRIMARY KEY REFERENCES gate_challenges(challenge_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS approval_presentations (
+    approval_id TEXT PRIMARY KEY REFERENCES approval_requests(approval_id) ON DELETE CASCADE,
+    door_epoch TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK(generation > 0),
+    requester_boot TEXT NOT NULL,
+    requester_pid INTEGER NOT NULL,
+    requester_start TEXT NOT NULL,
+    requester_app TEXT NOT NULL,
+    movable INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS approval_policies (
+    operator_uid INTEGER NOT NULL,
+    context_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    default_app TEXT NOT NULL,
+    only_app TEXT NOT NULL,
+    action_apps TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(operator_uid,context_id)
+);
 )SQL";
 
 QString encodeStringListJson(const QStringList &items) {
@@ -1157,11 +1184,11 @@ SqliteOpenResult SqliteStore::open(const SqliteStoreOpenOptions &options) {
                     QStringLiteral("Refusing symlink database or WAL/SHM sidecar path: ") + candidatePath
                 );
             }
-            if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
+            if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1) {
                 return fail(
                     SqliteOpenError::PermissionError,
                     QStringLiteral("PermissionError"),
-                    QStringLiteral("Database or sidecar file is not a regular file owned by current user")
+                    QStringLiteral("Database or sidecar must be a single-link regular file owned by the current user")
                 );
             }
             if (chmodExisting && ::chmod(rawCandidate.constData(), 0600) != 0) {
@@ -1513,6 +1540,24 @@ bool SqliteStore::runMigrationsLocked(QString *errorOut) {
                 return false;
             }
             recordMigration(3);
+        }
+        if (!hasMigration(4)) {
+            // V3 has no authenticated presentation epoch. Refuse the whole upgrade while a
+            // prior owner can still reply. BEGIN IMMEDIATE excludes a concurrent admission.
+            SqliteStatement openRequest(db_, R"SQL(
+                SELECT 1 FROM approval_requests
+                WHERE status='pending' AND (expires_at_ms<=0 OR expires_at_ms>?1)
+                UNION ALL
+                SELECT 1 FROM gate_challenges
+                WHERE status='pending' AND (expires_at_ms<=0 OR expires_at_ms>?1) LIMIT 1;
+            )SQL");
+            openRequest.bindInt64(1, clockMs_());
+            if (openRequest.stepRow()) {
+                if (errorOut) *errorOut = QStringLiteral("approval_upgrade_pending");
+                return false;
+            }
+            if (!execSql(db_, kMigrationV4TablesSql, errorOut)) return false;
+            recordMigration(4);
         }
 
         tx.commit();
@@ -3351,6 +3396,238 @@ QVector<SqliteTaskRow> SqliteStore::listChildTasks(const QString &parentTaskId, 
 }
 
 // ----------------------------------------------------------------------------
+// Schema v4: authority-owned routing state. Presentation moves never edit the signed proposal.
+std::optional<ApprovalPresentation> SqliteStore::approvalPresentation(const QString &approvalId) const {
+    std::lock_guard lock(mutex_);
+    if (!db_) return std::nullopt;
+    try {
+        SqliteStatement slot(db_, R"SQL(
+            SELECT door_epoch, generation, requester_boot, requester_pid, requester_start, requester_app, movable
+            FROM approval_presentations WHERE approval_id = ?1;
+        )SQL");
+        slot.bindText(1, approvalId);
+        if (!slot.stepRow()) return std::nullopt;
+        return ApprovalPresentation{slot.colText(0), slot.colInt64(1), slot.colText(2), slot.colInt64(3), slot.colText(4),
+                                    slot.colText(5), slot.colInt(6) == 1};
+    } catch (const std::exception &) {
+        return std::nullopt;
+    }
+}
+
+std::optional<QJsonArray> SqliteStore::pendingApprovals(const QString &contextId, qint64 nowMs, int limit) const {
+    std::lock_guard lock(mutex_);
+    if (!db_) return std::nullopt;
+    try {
+        // Never select handback, nonce, payload, summary or source scope for the shared inbox.
+        SqliteStatement st(db_, R"SQL(
+            SELECT r.approval_id,r.gate_tier,r.routed_door_id,r.routed_door_app,p.generation,
+                   r.expires_at_ms,g.status,g.expires_at_ms,p.movable,p.door_epoch
+            FROM approval_requests AS r
+            LEFT JOIN approval_presentations AS p ON p.approval_id=r.approval_id
+            LEFT JOIN gate_challenges AS g ON g.challenge_id=r.challenge_id
+                AND g.context_id=r.context_id AND g.proposal_digest=r.proposal_digest
+            WHERE r.context_id=?1 AND r.expires_at_ms>?2 AND r.status='pending'
+            ORDER BY r.expires_at_ms ASC, r.approval_id ASC LIMIT ?3;
+        )SQL");
+        st.bindText(1, contextId);
+        st.bindInt64(2, nowMs);
+        st.bindInt(3, limit);
+        QJsonArray rows;
+        while (st.stepRow()) {
+            if (st.colIsNull(4) || st.colText(6) != QLatin1String("pending") || st.colInt64(7) <= nowMs) {
+                return std::nullopt;
+            }
+            rows.append(QJsonObject{
+                {QStringLiteral("approval_id"), st.colText(0)},
+                {QStringLiteral("gate_tier"), st.colText(1)},
+                {QStringLiteral("routed_door_id"), st.colText(2)},
+                {QStringLiteral("routed_door_app"), st.colText(3)},
+                {QStringLiteral("generation"), st.colInt64(4)},
+                {QStringLiteral("expires_at_ms"), st.colInt64(5)},
+                {QStringLiteral("movable"), st.colInt(8) == 1},
+                {QStringLiteral("door_instance"), st.colText(9)},
+            });
+        }
+        return rows;
+    } catch (const std::exception &) {
+        return std::nullopt;
+    }
+}
+
+// Standalone is a positive admission from gate.challenge only. A crash before the routed
+// presentation commits can leave a challenge without a request. Such a row is never eligible.
+bool SqliteStore::admitStandaloneChallenge(const QString &challengeId, const QString &contextId) {
+    std::lock_guard lock(mutex_);
+    if (!db_ || challengeId.isEmpty()) return false;
+    try {
+        SqliteStatement st(db_, R"SQL(
+            INSERT INTO standalone_challenges(challenge_id)
+            SELECT challenge_id FROM gate_challenges
+            WHERE challenge_id=?1 AND context_id=?2 AND status='pending'
+            AND NOT EXISTS(SELECT 1 FROM approval_requests WHERE challenge_id=?1);
+        )SQL");
+        st.bindText(1, challengeId);
+        st.bindText(2, contextId);
+        st.execDone();
+        return changes() == 1;
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+bool SqliteStore::isStandaloneChallenge(const QString &challengeId, const QString &contextId) const {
+    std::lock_guard lock(mutex_);
+    if (!db_ || challengeId.trimmed().isEmpty()) return false;
+    try {
+        SqliteStatement st(db_, R"SQL(
+            SELECT 1 FROM standalone_challenges s JOIN gate_challenges g USING(challenge_id)
+            WHERE s.challenge_id=?1 AND g.context_id=?2
+            AND NOT EXISTS(SELECT 1 FROM approval_requests WHERE challenge_id=?1);
+        )SQL");
+        st.bindText(1, challengeId.trimmed());
+        st.bindText(2, contextId);
+        return st.stepRow();
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+std::optional<QStringList> SqliteStore::standaloneChallenges(const QString &contextId, qint64 nowMs, int limit) const {
+    std::lock_guard lock(mutex_);
+    if (!db_) return std::nullopt;
+    try {
+        SqliteStatement st(db_, R"SQL(
+            SELECT g.challenge_id FROM standalone_challenges s JOIN gate_challenges g USING(challenge_id)
+            WHERE g.context_id=?1 AND g.status='pending' AND g.expires_at_ms>?2
+            AND NOT EXISTS(SELECT 1 FROM approval_requests r WHERE r.challenge_id=g.challenge_id)
+            ORDER BY g.created_at_ms DESC,g.challenge_id ASC LIMIT ?3;
+        )SQL");
+        st.bindText(1, contextId);
+        st.bindInt64(2, nowMs);
+        st.bindInt(3, std::clamp(limit, 1, 500));
+        QStringList ids;
+        while (st.stepRow()) ids.append(st.colText(0));
+        return ids;
+    } catch (const std::exception &) {
+        return std::nullopt;
+    }
+}
+
+std::optional<ApprovalPolicy> SqliteStore::approvalPolicy(const QString &contextId) const {
+    std::lock_guard lock(mutex_);
+    if (!db_) return std::nullopt;
+    try {
+        SqliteStatement st(db_, R"SQL(
+            SELECT revision, default_app, only_app, action_apps FROM approval_policies
+            WHERE operator_uid = ?1 AND context_id = ?2;
+        )SQL");
+        st.bindInt64(1, ::geteuid());
+        st.bindText(2, contextId);
+        if (!st.stepRow()) return ApprovalPolicy{};
+        const auto rules = QJsonDocument::fromJson(st.colText(3).toUtf8());
+        if (!rules.isObject()) return std::nullopt;
+        return ApprovalPolicy{st.colInt(0), st.colText(1), st.colText(2), rules.object()};
+    } catch (const std::exception &) {
+        return std::nullopt;
+    }
+}
+
+bool SqliteStore::saveApprovalPolicy(const QString &contextId, const ApprovalPolicy &policy, qint64 nowMs) {
+    std::lock_guard lock(mutex_);
+    if (!db_ || policy.revision < 0 || policy.revision == std::numeric_limits<int>::max()) return false;
+    try {
+        SqliteTransaction tx(db_);
+        const auto current = approvalPolicy(contextId);
+        if (!current || current->revision != policy.revision) return false;
+        if (!policy.onlyApp.isEmpty() && current->onlyApp != policy.onlyApp) {
+            // A new hard restriction may never grandfather an outstanding card elsewhere.
+            SqliteStatement conflict(db_, R"SQL(
+                SELECT 1 FROM approval_requests WHERE context_id = ?1 AND status = 'pending'
+                AND expires_at_ms > ?2 AND routed_door_app != ?3 LIMIT 1;
+            )SQL");
+            conflict.bindText(1, contextId);
+            conflict.bindInt64(2, nowMs);
+            conflict.bindText(3, policy.onlyApp);
+            if (conflict.stepRow()) return false;
+        }
+        SqliteStatement st(db_, R"SQL(
+            INSERT INTO approval_policies(operator_uid,context_id,revision,default_app,only_app,action_apps,updated_at_ms)
+            VALUES (?1,?2,?3,?4,?5,?6,?7)
+            ON CONFLICT(operator_uid,context_id) DO UPDATE SET
+              revision=excluded.revision, default_app=excluded.default_app, only_app=excluded.only_app,
+              action_apps=excluded.action_apps, updated_at_ms=excluded.updated_at_ms;
+        )SQL");
+        st.bindInt64(1, ::geteuid());
+        st.bindText(2, contextId);
+        st.bindInt(3, policy.revision + 1);
+        st.bindText(4, policy.defaultApp);
+        st.bindText(5, policy.onlyApp);
+        st.bindText(6, QString::fromUtf8(QJsonDocument(policy.actionApps).toJson(QJsonDocument::Compact)));
+        st.bindInt64(7, nowMs);
+        st.execDone();
+        tx.commit();
+        return true;
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+bool SqliteStore::transferApproval(const ApprovalRequestRow &row, qint64 generation, const QString &doorId,
+                                   const QString &appId, const QString &epoch, const QString &nonce, qint64 nowMs) {
+    std::lock_guard lock(mutex_);
+    if (!db_ || nonce.isEmpty() || epoch.isEmpty() || generation <= 0) return false;
+    try {
+        SqliteTransaction tx(db_);
+        SqliteStatement slot(db_, R"SQL(
+            UPDATE approval_presentations SET door_epoch=?1,generation=generation+1
+            WHERE approval_id=?2 AND generation=?3 AND door_epoch!=?1 AND movable=1;
+        )SQL");
+        slot.bindText(1, epoch);
+        slot.bindText(2, row.approvalId);
+        slot.bindInt64(3, generation);
+        slot.execDone();
+        if (changes() != 1) return false;
+        const auto hlc = tickHlcLocked();
+        SqliteStatement request(db_, R"SQL(
+            UPDATE approval_requests SET routed_door_id=?1,routed_door_app=?2,updated_at_ms=?3,
+                hlc_wall_ms=?4,hlc_logical=?5,hlc_node_id=?6
+            WHERE approval_id=?7 AND challenge_id=?8 AND context_id=?9 AND proposal_digest=?10
+                AND status='pending' AND expires_at_ms>?3;
+        )SQL");
+        request.bindText(1, doorId);
+        request.bindText(2, appId);
+        request.bindInt64(3, nowMs);
+        request.bindInt64(4, hlc.wallMs);
+        request.bindInt64(5, hlc.logical);
+        request.bindText(6, hlc.nodeId);
+        request.bindText(7, row.approvalId);
+        request.bindText(8, row.challengeId);
+        request.bindText(9, row.contextId);
+        request.bindText(10, row.proposalDigest);
+        request.execDone();
+        if (changes() != 1) return false;
+        SqliteStatement gate(db_, R"SQL(
+            UPDATE gate_challenges SET nonce=?1,armed_at_ms=?2,hlc_wall_ms=?3,hlc_logical=?4,hlc_node_id=?5
+            WHERE challenge_id=?6 AND context_id=?7 AND proposal_digest=?8
+                AND status='pending' AND expires_at_ms>?2;
+        )SQL");
+        gate.bindText(1, nonce);
+        gate.bindInt64(2, nowMs);
+        gate.bindInt64(3, hlc.wallMs);
+        gate.bindInt64(4, hlc.logical);
+        gate.bindText(5, hlc.nodeId);
+        gate.bindText(6, row.challengeId);
+        gate.bindText(7, row.contextId);
+        gate.bindText(8, row.proposalDigest);
+        gate.execDone();
+        if (changes() != 1) return false;
+        tx.commit();
+        return true;
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
 // Schema v3: approval_requests
 // ----------------------------------------------------------------------------
 
@@ -3392,7 +3669,8 @@ ApprovalRequestRow readApprovalRow(const SqliteStatement &st) {
 
 } // namespace
 
-bool SqliteStore::insertApprovalRequest(const ApprovalRequestRow &row, QString *errorOut) {
+bool SqliteStore::insertApprovalRequest(const ApprovalRequestRow &row, QString *errorOut,
+                                        const ApprovalPresentation *binding) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!db_ || row.approvalId.trimmed().isEmpty()) {
         if (errorOut) *errorOut = QStringLiteral("invalid approval request parameters");
@@ -3447,6 +3725,21 @@ bool SqliteStore::insertApprovalRequest(const ApprovalRequestRow &row, QString *
         st.bindInt64(30, hlc.logical);
         st.bindText(31, hlc.nodeId);
         st.execDone();
+        if (binding) {
+            SqliteStatement slot(db_, R"SQL(
+                INSERT INTO approval_presentations(
+                    approval_id, door_epoch, generation, requester_boot, requester_pid, requester_start, requester_app, movable
+                ) VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7);
+            )SQL");
+            slot.bindText(1, row.approvalId.trimmed());
+            slot.bindText(2, binding->epoch);
+            slot.bindText(3, binding->requesterBoot);
+            slot.bindInt64(4, binding->requesterPid);
+            slot.bindText(5, binding->requesterStart);
+            slot.bindText(6, binding->requesterApp);
+            slot.bindInt(7, binding->movable ? 1 : 0);
+            slot.execDone();
+        }
         tx.commit();
         return true;
     } catch (const std::exception &ex) {
@@ -3558,7 +3851,9 @@ std::optional<ApprovalRequestRow> SqliteStore::getApprovalRequest(const QString 
 QVector<ApprovalRequestRow> SqliteStore::listApprovalRequests(
     const QString &routedDoorId,
     const QString &statusFilter,
-    int limit
+    int limit,
+    const QString &contextId,
+    const QString &doorEpoch
 ) const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     QVector<ApprovalRequestRow> out;
@@ -3578,12 +3873,16 @@ QVector<ApprovalRequestRow> SqliteStore::listApprovalRequests(
                        decision, decided_by_door_id, decided_by_pid, created_at_ms, updated_at_ms,
                        expires_at_ms, hlc_wall_ms, hlc_logical, hlc_node_id
                 FROM approval_requests
-                WHERE routed_door_id = ?1 AND status = ?2
-                ORDER BY created_at_ms DESC LIMIT ?3;
+                WHERE routed_door_id = ?1 AND status = ?2 AND (?4 = '' OR context_id = ?4)
+                  AND (?5 = '' OR EXISTS (SELECT 1 FROM approval_presentations p
+                        WHERE p.approval_id = approval_requests.approval_id AND p.door_epoch = ?5))
+                ORDER BY expires_at_ms ASC, approval_id ASC LIMIT ?3;
             )SQL");
             st.bindText(1, door);
             st.bindText(2, status);
             st.bindInt(3, capped);
+            st.bindText(4, contextId);
+            st.bindText(5, doorEpoch);
             while (st.stepRow()) out.append(readApprovalRow(st));
         } else if (!door.isEmpty()) {
             SqliteStatement st(db_, R"SQL(

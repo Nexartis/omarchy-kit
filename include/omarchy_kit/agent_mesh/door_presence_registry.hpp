@@ -31,6 +31,11 @@ struct DoorRegistration {
     qint64 registeredAtMs = 0;
     qint64 lastHeartbeatMs = 0;
     qint64 ttlMs = 30000;
+    // Local presentation instance. Never taken from request fields or exported by door.list.
+    QString epoch;
+    qint64 attendedAtMs = 0;
+    QStringList supportedActions;
+    bool requiresSquircleReview = false;
 
     QJsonObject toJson() const;
 };
@@ -49,6 +54,10 @@ struct DoorSelectRequest {
     Core::PrivacyTier activePrivacyTier = Core::PrivacyTier::Standard;
     bool existenceHidden = false;
     bool allowCliFallbackForTier1 = false;
+    QString preference; // Empty uses the system route. Named applications and follow are strict.
+    QString onlyApp;
+    QString actionKind;
+    bool isSquircleReview = false;
 };
 
 struct DoorSelectionResult {
@@ -111,6 +120,8 @@ public:
     std::optional<DoorRegistration> getDoor(const QString &doorId);
     QVector<DoorRegistration> listDoors(bool pruneStale = true);
     int pruneStaleDoors();
+    void clear();
+    bool recordAttention(const QString &doorId, const Core::PeerProvenance &peer);
 
     DoorSelectionResult selectActiveDoor(const DoorSelectRequest &req);
 
