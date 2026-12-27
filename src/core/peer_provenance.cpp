@@ -559,6 +559,7 @@ bool PeerProvenance::isTrustedUiExePath(
     static const QStringList kDefaultTrustedBinaries = {
         QStringLiteral("auris-mail"),
         QStringLiteral("voyager-mail"),
+        QStringLiteral("voyager-approvals"),
         QStringLiteral("auris-core"),
         QStringLiteral("aurisd"),
         QStringLiteral("cubicle-open"),

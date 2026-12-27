@@ -255,6 +255,7 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         src/agent_mesh/mcp_server.cpp
         src/agent_mesh/mesh_client.cpp
         src/agent_mesh/mesh_daemon.cpp
+        src/agent_mesh/approval_routing.cpp
         src/agent_mesh/mesh_handoff_inbox.cpp
         src/agent_mesh/omarchy_host_probe.cpp
         src/agent_mesh/peer_admission_policy.cpp

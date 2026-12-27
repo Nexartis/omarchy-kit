@@ -224,9 +224,12 @@ int main(int argc, char *argv[]) {
     opts.agentsDir = parser.value(optAgentsDir);
     opts.identityDir = parser.value(optIdentityDir);
     opts.activeContextId = parser.isSet(optContext) ? parser.value(optContext) : QStringLiteral("personal");
-    opts.activePrivacyTier = OmarchyKit::Core::parsePrivacyTier(
-        parser.isSet(optTier) ? parser.value(optTier) : QStringLiteral("standard")
-    );
+    const QString tier = parser.isSet(optTier) ? parser.value(optTier) : QStringLiteral("standard");
+    opts.activePrivacyTier = OmarchyKit::Core::parsePrivacyTier(tier);
+    if (OmarchyKit::Core::privacyTierToString(opts.activePrivacyTier) != tier) {
+        qCritical("Invalid daemon privacy tier");
+        return 2;
+    }
     if (parser.isSet(optKeyEnv)) {
         const QString varName = parser.value(optKeyEnv).trimmed();
         if (!varName.isEmpty()) {
