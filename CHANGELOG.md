@@ -4,6 +4,13 @@ All notable changes to Nexartis OmarchyKit are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - Unreleased
+
+### Changed
+- Require ACP v1 initialization before session creation. Clients using preview protocol versions must switch to the stable handshake.
+- Only a unique one-time option may authorize a tool. The client and server enforce local deadlines even when event delivery is delayed.
+- Cancel pending permissions before delivering a single cancelled prompt terminal. Consumers should handle `AcpClient::promptInterrupted` by clearing the turn without retrying.
+
 ## [0.3.2] - 2026-12-14
 
 ### Added & Changed
