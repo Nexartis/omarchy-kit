@@ -623,6 +623,10 @@ private slots:
 
             const QString rocksPath = makeStubBin(QStringLiteral("omarchy-rocks"));
             const QString voyagerMailPath = makeStubBin(QStringLiteral("voyager-mail"));
+            const QString approvalPath = makeStubBin(QStringLiteral("voyager-approvals"));
+            QVERIFY(PeerProvenance::isTrustedUiExePath(approvalPath, {}, false, false));
+            QVERIFY(!PeerProvenance::isTrustedUiExePath(approvalPath, {}, true, false));
+            QVERIFY(!PeerProvenance::isTrustedUiExePath(approvalPath, {}, false, true));
             const QString aimvcPath = makeStubBin(QStringLiteral("aimvc"));
             const QString aurisMailPath = makeStubBin(QStringLiteral("auris-mail"));
             const QString untrustedPath = makeStubBin(QStringLiteral("untrusted-helper"));

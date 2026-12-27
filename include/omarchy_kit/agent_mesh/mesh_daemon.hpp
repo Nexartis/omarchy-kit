@@ -14,11 +14,13 @@
 #include "omarchy_kit/crypto/peer_key_store.hpp"
 
 #include <QObject>
+#include <QLockFile>
 #include <QString>
 #include <QStringList>
 
 #include <map>
 #include <memory>
+#include <mutex>
 
 namespace OmarchyKit::AgentMesh {
 
@@ -92,15 +94,23 @@ private:
     QJsonObject handleDoorHeartbeat(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleDoorUnregister(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleDoorList(const QJsonValue &id);
-    QJsonObject handleApprovalCreate(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleApprovalCreate(const QJsonValue &id, const QJsonObject &params,
+                                     const Core::PeerProvenance &peer, bool movable);
     QJsonObject handleApprovalPoll(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
     QJsonObject handleApprovalResolve(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
-    QJsonObject handleApprovalStatus(const QJsonValue &id, const QJsonObject &params);
+    QJsonObject handleApprovalStatus(const QJsonValue &id, const QJsonObject &params, const Core::PeerProvenance &peer);
+    QJsonObject handleApprovalRouting(const QString &method, const QJsonValue &id, const QJsonObject &params,
+                                      const Core::PeerProvenance &peer);
+    bool isCurrentPresenter(const ApprovalRequestRow &row, const ApprovalPresentation &binding,
+                            const Core::PeerProvenance &peer);
+    // Serialize compare-and-set moves against decision, polling and door lifecycle changes.
+    std::mutex routingMutex_;
     QJsonObject handleAgentsCard(const QJsonValue &id);
     bool isApprovalRoutingPrivacyBlocked(QString *reasonOut = nullptr) const;
 
     MeshDaemonOptions options_;
     QString bootId_;
+    std::unique_ptr<QLockFile> ownership_;
     SqliteStore store_;
     std::unique_ptr<Crypto::DeviceIdentity> deviceIdentity_;
     std::unique_ptr<Crypto::ReceiptSigner> signer_;

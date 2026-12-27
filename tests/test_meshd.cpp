@@ -15,6 +15,8 @@
 #include <QProcess>
 #include <QTemporaryDir>
 
+#include <barrier>
+#include <thread>
 #include <csignal>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -552,6 +554,10 @@ private slots:
             }
         } daemonGuard{daemonProc};
 
+        QProcess badPrivacy;
+        badPrivacy.start(QStringLiteral(OMARCHYKIT_MESHD_BIN), {"--tier", "existence_hidden", "--socket", sockPath, "--db", dbPath});
+        QVERIFY(badPrivacy.waitForFinished(3000));
+        QCOMPARE(badPrivacy.exitCode(), 2);
         daemonProc.start(
             QStringLiteral(OMARCHYKIT_MESHD_BIN),
             {
@@ -1153,6 +1159,326 @@ private slots:
         }
     }
 
+    void testOperatorRoutingAndSinglePresenter() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        MeshDaemon daemon;
+        MeshDaemonOptions options;
+        options.socketPath = tmp.path() + "/mesh.sock";
+        options.dbPath = tmp.path() + "/mesh.db";
+        options.lockDir = tmp.path() + "/shield";
+        options.identityDir = tmp.path() + "/identity";
+        options.activeContextId = "work";
+        QString error;
+        QVERIFY2(daemon.start(options, &error), qPrintable(error));
+        MeshDaemon competitor;
+        auto alternate = options;
+        alternate.socketPath += ".second";
+        QVERIFY(!competitor.start(alternate, &error));
+        QCOMPARE(error, QStringLiteral("approval_store_busy"));
+        alternate.dbPath = " " + options.dbPath + " ";
+        QVERIFY(!competitor.start(alternate, &error));
+        QCOMPARE(error, QStringLiteral("approval_store_busy"));
+        qint64 now = QDateTime::currentMSecsSinceEpoch();
+        daemon.doorRegistry().setClockMsFn([&] { return now; });
+        daemon.doorRegistry().setPidAliveFn([](qint64, uint64_t) { return true; });
+        const auto native = [](const QString &app, qint64 pid) {
+            PeerProvenance peer;
+            peer.verified = true;
+            peer.isTrustedUiScope = true;
+            peer.uid = ::geteuid();
+            peer.pid = pid;
+            peer.startTimeTicks = static_cast<quint64>(pid + 100);
+            peer.exePath = QStringLiteral("/usr/bin/") + app;
+            return peer;
+        };
+        const auto rocks = native("omarchy-rocks", 101);
+        const auto auris = native("voyager-approvals", 102);
+        const auto nabu = native("squircle", 103);
+        const auto other = native("omarchy-rocks", 104);
+        auto agent = native("node", 105);
+        agent.isTrustedUiScope = false;
+        ActiveWindowInfo active{true, rocks.pid, "omarchy-rocks"};
+        daemon.doorRegistry().setActiveWindowProvider([&] { return active; });
+        auto rpc = [&](const PeerProvenance &peer, const QString &method, const QJsonObject &params = {}) {
+            return daemon.dispatchRpc(method, params, 1, peer);
+        };
+        auto result = [&](const PeerProvenance &peer, const QString &method, const QJsonObject &params = {}) {
+            return rpc(peer, method, params).value("result").toObject();
+        };
+        auto rejected = [&](const PeerProvenance &peer, const QString &method, const QJsonObject &params = {}) {
+            return rpc(peer, method, params).contains("error");
+        };
+        const QJsonObject rocksDoor{{"door_id","rocks-1"},{"app_id","omarchy-rocks"},{"ttl_ms",60000}};
+        const QString stage = "playlist:review:stage";
+        const QJsonObject aurisDoor{{"door_id","auris-1"},{"app_id","auris"},{"surface_kind","overlay"},
+                                    {"supports_tier2",false},{"supported_actions",QJsonArray{stage}},{"ttl_ms",60000}};
+        QVERIFY(rejected(auris, "door.register", rocksDoor));
+        auto tooBroad = aurisDoor;
+        tooBroad["supports_tier2"] = true;
+        QVERIFY(rejected(auris, "door.register", tooBroad));
+        QVERIFY(result(rocks, "door.register", rocksDoor)["ok"].toBool());
+        QVERIFY(result(auris, "door.register", aurisDoor)["ok"].toBool());
+        const QJsonObject work{{"context_id","work"}};
+        auto inbox = [&] { return result(auris, "approval.inbox", work); };
+        QVERIFY(rejected(agent, "approval.inbox", work));
+        QVERIFY(rejected(auris, "approval.inbox", {}));
+        QVERIFY(rejected(auris, "approval.inbox", {{"context_id","personal"}}));
+        QVERIFY(rejected(auris, "approval.inbox", {{"privacy_tier","unknown"}}));
+        QVERIFY(rejected(auris, "approval.inbox", {{"existenceHidden",true}}));
+        QCOMPARE(inbox()["schema"].toString(), "omarchy.approval-inbox/v2");
+        QCOMPARE(inbox()["context_id"].toString(), "work");
+        QCOMPARE(inbox()["revision"].toInt(-1), 0);
+        QCOMPARE(inbox()["doors"].toArray().size(), 2);
+        const QJsonObject prefs{{"context_id","work"},{"revision",0},{"default_app","omarchy-rocks"},
+                                {"action_apps", QJsonObject{{stage, "auris"}}}};
+        QVERIFY(rejected(agent, "approval.preferences", prefs));
+        QVERIFY(rejected(other, "approval.preferences", prefs)); // unregistered process
+        QVERIFY(result(auris, "approval.preferences", prefs)["ok"].toBool());
+        QVERIFY(rejected(auris, "approval.preferences", prefs)); // stale revision
+        QCOMPARE(inbox()["action_apps"].toObject()[stage].toString(), "auris");
+        QJsonObject req{{"gate_tier","session_batch_grant"},{"context_id","work"},
+                        {"origin_app","squircle"},{"origin_agent","nabu"},{"target_app","squircle"},{"target_agent","nabu"},
+                        {"scopes",QJsonArray{stage}},{"max_ops",1},{"action_kind",stage},{"risk_class","write"},
+                        {"workflow_id","demo"},{"txn_context_hash",QString(64, QLatin1Char('a'))},
+                        {"audience","squircle:nabu"},{"summary","Private display text"}};
+        QVERIFY(rejected(agent, "approval.create", req)); // requester cannot self-assert Squircle to Auris
+        auto hiddenPayload = req;
+        hiddenPayload["payload"] = QJsonObject{{"additional", true}};
+        QVERIFY(rejected(nabu, "approval.create", hiddenPayload));
+        QVERIFY(rejected(nabu, "approval.create_movable", hiddenPayload));
+        auto staleFlag = req;
+        staleFlag["allow_presentation_move"] = true;
+        QVERIFY(rejected(nabu, "approval.create", staleFlag));
+        QVERIFY(rejected(nabu, "approval.create_movable", staleFlag));
+        auto incompatible = req;
+        incompatible["origin_app"] = "omarchy-rocks";
+        QVERIFY(rejected(nabu, "approval.create_movable", incompatible));
+        incompatible = req;
+        incompatible["origin_agent"] = "bezz";
+        QVERIFY(rejected(nabu, "approval.create_movable", incompatible));
+        incompatible = req;
+        incompatible["workflow_id"] = QString(129, QLatin1Char('w'));
+        QVERIFY(rejected(nabu, "approval.create_movable", incompatible));
+        incompatible = req;
+        incompatible["allow_cli_fallback_for_tier1"] = true;
+        QVERIFY(rejected(nabu, "approval.create_movable", incompatible));
+        QVERIFY(rejected(rocks, "door.register", {{"door_id","cli1"},{"app_id","cli"},{"surface_kind","cli"}}));
+        QVERIFY(inbox()["pending"].toArray().isEmpty());
+        const auto created = result(nabu, "approval.create_movable", req);
+        QCOMPARE(created["routed_door_app"].toString(), "auris");
+        QVERIFY(created["movable"].toBool());
+        const auto approval = created["approval_id"].toString();
+        const auto challenge = created["challenge_id"].toString();
+        const auto digest = created["proposal_digest"].toString();
+        QVERIFY(!approval.isEmpty() && !challenge.isEmpty() && !digest.isEmpty());
+        const auto overview = inbox();
+        const auto pending = overview["pending"].toArray();
+        QCOMPARE(pending.size(), 1);
+        const auto summary = QJsonDocument(overview).toJson();
+        QVERIFY(!summary.contains("Private display text") && !summary.contains("nonce") && !summary.contains("proposal_digest")
+                && !summary.contains("handback") && !summary.contains("challenge_id") && !summary.contains("scopes"));
+        const QJsonObject status{{"approval_id",approval}};
+        QVERIFY(rejected(rocks, "approval.status", status));
+        QVERIFY(rejected(auris, "approval.preferences",{{"context_id","work"},{"revision",1},
+                                                       {"default_app","omarchy-rocks"},{"only_app","omarchy-rocks"}}));
+        auto poll = [&](const PeerProvenance &peer, const QString &door) {
+            return result(peer, "approval.poll", {{"door_id",door},{"context_id","work"}})["approvals"].toArray();
+        };
+        QVERIFY(poll(other, "auris-1").isEmpty());
+        QVERIFY(poll(rocks, "auris-1").isEmpty());
+        QVERIFY(poll(auris, "").isEmpty());
+        QCOMPARE(result(rocks, "gate.list")["challenges"].toArray().size(), 0);
+        const auto first = poll(auris, "auris-1");
+        QCOMPARE(first.size(), 1);
+        const auto firstNonce = first.first().toObject()["nonce"].toString();
+        QVERIFY(!firstNonce.isEmpty());
+        QVERIFY(rejected(auris, "gate.resolve", {{"challenge_id",challenge},{"nonce",firstNonce},{"decision","deny"}}));
+        QJsonObject decision{{"approval_id",approval},{"door_id","auris-1"},{"nonce",firstNonce},
+                             {"generation",1},{"proposal_digest",digest},{"decision","approve"}};
+        QVERIFY(rejected(rocks, "approval.resolve", decision));
+        auto badDigest = decision;
+        badDigest["proposal_digest"] = "unexpected";
+        QVERIFY(rejected(auris, "approval.resolve", badDigest));
+        const auto instance = [&](const QString &door) {
+            for (const auto &entry : inbox()["doors"].toArray()) {
+                if (entry.toObject()["door_id"].toString() == door) return entry.toObject()["door_instance"].toString();
+            }
+            return QString();
+        };
+        QJsonObject move{{"approval_id",approval},{"door_id","rocks-1"},{"door_instance",instance("rocks-1")},
+                         {"generation",1},{"context_id","work"}};
+        QVERIFY(rejected(agent, "approval.move", move));
+        QVERIFY(rejected(other, "approval.move", move));
+        QVERIFY(result(rocks, "door.register", rocksDoor)["ok"].toBool());
+        QVERIFY(rejected(auris, "approval.move", move)); // old instance
+        move["door_instance"] = instance("rocks-1");
+        QCOMPARE(result(auris, "approval.move", move)["generation"].toInt(), 2);
+        QVERIFY(rejected(auris, "approval.move", move));
+        QVERIFY(rejected(auris, "approval.resolve", decision));
+        QVERIFY(poll(auris, "auris-1").isEmpty());
+        QVERIFY(poll(other, "rocks-1").isEmpty());
+        const auto second = poll(rocks, "rocks-1");
+        QCOMPARE(second.size(), 1);
+        const auto next = second.first().toObject();
+        QVERIFY(!next["nonce"].toString().isEmpty() && next["nonce"].toString() != firstNonce);
+        QCOMPARE(next["proposal_digest"].toString(), digest);
+        QCOMPARE(next["challenge_id"].toString(), challenge);
+        QCOMPARE(next["expires_at_ms"].toInteger(), created["expires_at_ms"].toInteger());
+        QCOMPARE(result(nabu, "approval.status", status)["generation"].toInt(), 2);
+        decision["door_id"] = "rocks-1";
+        decision["generation"] = 2;
+        QVERIFY(rejected(rocks, "approval.resolve", decision)); // retired nonce
+        decision["nonce"] = next["nonce"];
+        QVERIFY(rejected(rocks, "approval.resolve", decision)); // rearmed
+        QTest::qWait(420);
+        for (const auto &verb : {"approve", "deny", "cancel"}) {
+            for (const auto &field : {"generation", "proposal_digest"}) {
+                auto incomplete = decision;
+                incomplete["decision"] = verb;
+                incomplete.remove(field);
+                QVERIFY(rejected(rocks, "approval.resolve", incomplete));
+            }
+        }
+        QCOMPARE(result(rocks, "approval.resolve", decision)["status"].toString(), "approved");
+        QVERIFY(rejected(rocks, "approval.resolve", decision));
+        QVERIFY(rejected(auris, "approval.move", move));
+        QVERIFY(inbox()["pending"].toArray().isEmpty());
+        const auto after = result(nabu, "approval.status", status);
+        QCOMPARE(after["handback"].toObject()["decided_by_door_id"].toString(), "rocks-1");
+        QCOMPARE(after["proposal_digest"].toString(), digest);
+        QVERIFY(!after.contains("nonce"));
+        // Both orderings of a close versus a transfer are legitimate. Only one may win.
+        const auto raceRequest = result(nabu, "approval.create_movable", req);
+        const auto raceId = raceRequest["approval_id"].toString();
+        const auto raceCard = poll(auris, "auris-1");
+        QCOMPARE(raceCard.size(), 1);
+        auto raceMove = move;
+        raceMove["approval_id"] = raceId;
+        QJsonObject raceDeny{{"door_id","auris-1"},{"nonce",raceCard.first().toObject()["nonce"]},
+                             {"approval_id",raceId},{"generation",1},{"proposal_digest",raceRequest["proposal_digest"]},
+                             {"decision","deny"}};
+        std::barrier ready(3);
+        bool moved = false;
+        bool denied = false;
+        std::jthread moveThread([&] {
+            ready.arrive_and_wait();
+            moved = result(auris, "approval.move", raceMove)["ok"].toBool();
+        });
+        std::jthread denyThread([&] {
+            ready.arrive_and_wait();
+            denied = result(auris, "approval.resolve", raceDeny)["ok"].toBool();
+        });
+        ready.arrive_and_wait();
+        moveThread.join();
+        denyThread.join();
+        QVERIFY(moved != denied);
+        const auto raceState = result(nabu, "approval.status", {{"approval_id",raceId}});
+        QCOMPARE(raceState["generation"].toInt(), moved ? 2 : 1);
+        QCOMPARE(raceState["status"].toString(), moved ? QStringLiteral("pending") : QStringLiteral("denied"));
+        QVERIFY(rejected(auris, "approval.resolve", raceDeny));
+        QVERIFY(rejected(auris, "approval.move", raceMove));
+        // Follow requires recent interaction. Heartbeat alone never gives a door priority.
+        QVERIFY(result(auris,"approval.preferences",{{"revision",1},{"context_id","work"},{"default_app","follow"},
+                                                      {"action_apps",QJsonObject{}}})["ok"].toBool());
+        QVERIFY(rejected(nabu, "approval.create", req));
+        QVERIFY(rejected(auris, "door.attend", {{"door_id","auris-1"}}));
+        QVERIFY(result(rocks, "door.attend", {{"door_id","rocks-1"}})["ok"].toBool());
+        active = ActiveWindowInfo{true, auris.pid, "voyager-approvals"};
+        QVERIFY(rejected(agent, "approval.create_movable", req));
+        QVERIFY(rejected(rocks, "approval.create_movable", req));
+        auto delegated = req;
+        delegated["parent_grant_chain"] = QJsonArray{};
+        QVERIFY(rejected(nabu, "approval.create_movable", delegated));
+        QVERIFY(rejected(nabu, "approval.create", delegated));
+        const auto fixed = result(nabu, "approval.create", req);
+        QVERIFY(!fixed["movable"].toBool(true));
+        QCOMPARE(fixed["routed_door_app"].toString(), "omarchy-rocks");
+        move["door_id"] = "auris-1";
+        move["door_instance"] = instance("auris-1");
+        move["approval_id"] = fixed["approval_id"];
+        QVERIFY(rejected(auris, "approval.move", move));
+        now += 30000;
+        QVERIFY(result(rocks, "door.heartbeat", {{"door_id","rocks-1"}})["ok"].toBool());
+        QVERIFY(rejected(nabu, "approval.create", req));
+        QVERIFY(rejected(auris, "grants.mint", {}));
+        QVERIFY(rejected(auris, "door.unregister", {{"door_id","rocks-1"}}));
+        QVERIFY(result(rocks, "privacy.shield.enable", {{"shield_id","private"},{"tier","confidential"}})["ok"].toBool());
+        QVERIFY(rejected(auris, "approval.inbox", work));
+        for (const auto &probe : {work, QJsonObject{}, QJsonObject{{"context_id", "personal"}}}) {
+            QCOMPARE(daemon.dispatchRpc("approval.inbox", probe, 1, agent)["error"].toObject()["message"].toString(),
+                     QStringLiteral("approval_routing_privacy_blocked"));
+        }
+        QVERIFY(rejected(nabu, "approval.create_movable", req));
+        QVERIFY(rejected(rocks, "approval.poll", {{"door_id","rocks-1"}}));
+        QVERIFY(result(rocks, "privacy.shield.enable", {{"shield_id","private"},{"tier","local_only"}})["ok"].toBool());
+        QVERIFY(rejected(auris, "approval.inbox", work));
+        QVERIFY(rejected(rocks, "approval.resolve", decision));
+        QVERIFY(rejected(nabu, "approval.status", status));
+        QVERIFY(rejected(auris, "approval.move", move));
+        QVERIFY(rejected(auris, "approval.preferences", prefs));
+        daemon.stop();
+        QVERIFY2(daemon.start(options, &error), qPrintable(error));
+        QCOMPARE(inbox()["revision"].toInt(), 2);
+        QVERIFY(inbox()["doors"].toArray().isEmpty());
+        QCOMPARE(result(nabu, "approval.status", status)["status"].toString(), "approved");
+        QVERIFY(result(rocks, "door.register", rocksDoor)["ok"].toBool());
+        QVERIFY(poll(rocks, "rocks-1").isEmpty()); // restart invalidates the previous window binding
+    }
+
+    void testStandaloneRequiresPositiveAdmissionBeforeAndAfterRestart() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        MeshDaemon daemon;
+        MeshDaemonOptions options;
+        options.socketPath = tmp.path() + "/mesh.sock";
+        options.dbPath = tmp.path() + "/mesh.db";
+        options.lockDir = tmp.path() + "/shield";
+        options.identityDir = tmp.path() + "/identity";
+        options.activeContextId = "work";
+        QString error;
+        QVERIFY2(daemon.start(options, &error), qPrintable(error));
+        PeerProvenance peer;
+        peer.uid = ::geteuid();
+        peer.pid = 102;
+        peer.verified = true;
+        peer.startTimeTicks = 1102;
+        peer.isTrustedUiScope = true;
+        peer.exePath = "/usr/bin/omarchy-rocks";
+        auto rpc = [&](const QString &method, const QJsonObject &params) {
+            return daemon.dispatchRpc(method, params, 1, peer);
+        };
+        const auto ordinary = rpc("gate.challenge", {{"action_kind","test-standalone"}})["result"].toObject();
+        const auto ordinaryId = ordinary["challenge_id"].toString();
+        QVERIFY(!ordinaryId.isEmpty());
+        // Interrupt a routed create immediately after the challenge reaches the store.
+        QTest::qWait(5);
+        GateChallengeRequest request;
+        request.contextId = "work";
+        request.actionKind = "test-unbound";
+        const auto unbound = daemon.actionGate().createChallenge(request);
+        QVERIFY(daemon.store().getGateChallenge(unbound.challengeId).has_value());
+        auto check = [&] {
+            const auto list = rpc("gate.list", {{"limit",1}})["result"].toObject()["challenges"].toArray();
+            QCOMPARE(list.size(), 1);
+            QCOMPARE(list.first().toObject()["challenge_id"].toString(), ordinaryId);
+            QVERIFY(rpc("gate.resolve", {{"challenge_id",unbound.challengeId},{"nonce",unbound.nonce},
+                                        {"decision","deny"}}).contains("error"));
+            const auto stillPending = daemon.store().getGateChallenge(unbound.challengeId);
+            QVERIFY(stillPending.has_value());
+            QCOMPARE(stillPending->status, "pending");
+        };
+        check();
+        daemon.stop();
+        QVERIFY2(daemon.start(options, &error), qPrintable(error));
+        check();
+        daemon.stop();
+        options.activePrivacyTier = PrivacyTier::Confidential;
+        QVERIFY2(daemon.start(options, &error), qPrintable(error));
+        QVERIFY(rpc("approval.inbox", {{"context_id","work"}}).contains("error"));
+        QVERIFY(rpc("gate.list", {}).contains("error"));
+    }
+
     void testWave31GateNonceIsolationDoorRoutingAndApprovalHandback() {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
@@ -1176,12 +1502,15 @@ private slots:
         agentPeer.verified = true;
         agentPeer.uid = ::geteuid();
         agentPeer.pid = 55001;
+        agentPeer.startTimeTicks = 1001;
         agentPeer.isTrustedUiScope = false;
 
         PeerProvenance trustedDoorPeer;
         trustedDoorPeer.verified = true;
         trustedDoorPeer.uid = ::geteuid();
         trustedDoorPeer.pid = 55002;
+        trustedDoorPeer.startTimeTicks = 1002;
+        trustedDoorPeer.exePath = QStringLiteral("/usr/bin/open-creator-studio");
         trustedDoorPeer.isTrustedUiScope = true;
 
         // 1. gate.challenge MUST NEVER return secret `nonce`; gate.list exposes `nonce` ONLY to Trusted UI!
@@ -1281,7 +1610,8 @@ private slots:
         );
         QVERIFY(hbResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
 
-        const QJsonArray listedDoors = daemon.dispatchRpc(QStringLiteral("door.list"), QJsonObject{}, 13, agentPeer)
+        QVERIFY(daemon.dispatchRpc(QStringLiteral("door.list"), QJsonObject{}, 12, agentPeer).contains("error"));
+        const QJsonArray listedDoors = daemon.dispatchRpc(QStringLiteral("door.list"), QJsonObject{}, 13, trustedDoorPeer)
                                            .value(QStringLiteral("result")).toObject().value(QStringLiteral("doors")).toArray();
         QCOMPARE(listedDoors.size(), 1);
 
@@ -1459,7 +1789,7 @@ private slots:
             trustedDoorPeer
         ).value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
         QCOMPARE(
-            daemon.dispatchRpc(QStringLiteral("door.list"), QJsonObject{}, 23, agentPeer)
+            daemon.dispatchRpc(QStringLiteral("door.list"), QJsonObject{}, 23, trustedDoorPeer)
                 .value(QStringLiteral("result")).toObject().value(QStringLiteral("doors")).toArray().size(),
             0
         );

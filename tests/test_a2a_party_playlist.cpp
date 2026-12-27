@@ -316,6 +316,39 @@ private slots:
         QVERIFY(briefSend.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
 
         // ------------------------------------------------------------------
+        // 400ms ActionGate verification against live meshd challenge + direct ActionGate
+        const QJsonObject gateChResp = client.call(
+            QStringLiteral("gate.challenge"),
+            QJsonObject{
+                {QStringLiteral("tier"), QStringLiteral("exception_gate")},
+                {QStringLiteral("action_kind"), QStringLiteral("bezz_merge_playlists")},
+                {QStringLiteral("risk_class"), QStringLiteral("destructive")},
+                {QStringLiteral("context_id"), QStringLiteral("personal")},
+                {QStringLiteral("scope"), QStringLiteral("mcp.tool:bezz_merge_playlists")},
+                {QStringLiteral("summary"), QStringLiteral("Merge crates and delete source")},
+                {QStringLiteral("payload"), QJsonObject{{QStringLiteral("removeSource"), true}, {QStringLiteral("confirmed"), true}}},
+            }
+        );
+        const QJsonObject gateCh = gateChResp.value(QStringLiteral("result")).toObject();
+        const QString cid = gateCh.value(QStringLiteral("challenge_id")).toString();
+        QVERIFY(cid.startsWith(QStringLiteral("eg_")));
+        // SECURITY INVARIANT: gate.challenge MUST NEVER leak secret nonce to callers!
+        QVERIFY(!gateCh.contains(QStringLiteral("nonce")));
+
+        // Non-UI gate.list also MUST NOT leak secret nonce!
+        const QJsonObject gateListResp = client.gateList(20);
+        const QJsonArray listedGates = gateListResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("challenges")).toArray();
+        QVERIFY(!listedGates.isEmpty());
+        for (const QJsonValue &gv : listedGates) {
+            QVERIFY(!gv.toObject().contains(QStringLiteral("nonce")));
+        }
+
+        const QJsonObject nonUiGateResolve = client.call(
+            QStringLiteral("gate.resolve"),
+            QJsonObject{{QStringLiteral("challenge_id"), cid}, {QStringLiteral("nonce"), QStringLiteral("forged-nonce")}, {QStringLiteral("decision"), QStringLiteral("approve")}}
+        );
+        QCOMPARE(nonUiGateResolve.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+
         // Act 4: Live Kernel flock Privacy Shield + LLM Egress Block + SIGKILL Recovery
         // ------------------------------------------------------------------
         const QJsonObject enRes = client.enablePrivacyShield(
@@ -427,38 +460,9 @@ private slots:
         QVERIFY(taintRes.value(QStringLiteral("ok")).toBool());
         QVERIFY(taintRes.value(QStringLiteral("downgrade_rejected")).toBool());
 
-        // 400ms ActionGate verification against live meshd challenge + direct ActionGate
-        const QJsonObject gateChResp = client.call(
-            QStringLiteral("gate.challenge"),
-            QJsonObject{
-                {QStringLiteral("tier"), QStringLiteral("exception_gate")},
-                {QStringLiteral("action_kind"), QStringLiteral("bezz_merge_playlists")},
-                {QStringLiteral("risk_class"), QStringLiteral("destructive")},
-                {QStringLiteral("context_id"), QStringLiteral("personal")},
-                {QStringLiteral("scope"), QStringLiteral("mcp.tool:bezz_merge_playlists")},
-                {QStringLiteral("summary"), QStringLiteral("Merge crates and delete source")},
-                {QStringLiteral("payload"), QJsonObject{{QStringLiteral("removeSource"), true}, {QStringLiteral("confirmed"), true}}},
-            }
-        );
-        const QJsonObject gateCh = gateChResp.value(QStringLiteral("result")).toObject();
-        const QString cid = gateCh.value(QStringLiteral("challenge_id")).toString();
-        QVERIFY(cid.startsWith(QStringLiteral("eg_")));
-        // SECURITY INVARIANT: gate.challenge MUST NEVER leak secret nonce to callers!
-        QVERIFY(!gateCh.contains(QStringLiteral("nonce")));
-
-        // Non-UI gate.list also MUST NOT leak secret nonce!
-        const QJsonObject gateListResp = client.gateList(20);
-        const QJsonArray listedGates = gateListResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("challenges")).toArray();
-        QVERIFY(!listedGates.isEmpty());
-        for (const QJsonValue &gv : listedGates) {
-            QVERIFY(!gv.toObject().contains(QStringLiteral("nonce")));
-        }
-
-        const QJsonObject nonUiGateResolve = client.call(
-            QStringLiteral("gate.resolve"),
-            QJsonObject{{QStringLiteral("challenge_id"), cid}, {QStringLiteral("nonce"), QStringLiteral("forged-nonce")}, {QStringLiteral("decision"), QStringLiteral("approve")}}
-        );
-        QCOMPARE(nonUiGateResolve.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(), kJsonRpcAccessDenied);
+        // The existing privacy shield also suppresses standalone gate access.
+        QCOMPARE(client.gateList(20)["error"].toObject()["code"].toInt(), kJsonRpcAccessDenied);
+        QCOMPARE(client.call("gate.challenge", QJsonObject{})["error"].toObject()["code"].toInt(), kJsonRpcAccessDenied);
 
         // Direct ActionGate check: <400ms fails, >=400ms deny succeeds, nonce replay fails!
         SqliteStoreOpenOptions gateDbOpts;

@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: MIT -->
+
+# Operator approval routing
+
+Use the native broker's peer-verified Unix socket. Require the health capability `approval_inbox_v2` and inbox schema `omarchy.approval-inbox/v2`. Send the expected `context_id`. A differing context or privacy block refuses disclosure. Application identity comes from the verified executable. Thread membership never grants approval authority.
+
+- Register one live `door_id` per window. Renew with `door.heartbeat` and unregister on close or sign-out. A re-registration creates a different instance. Send `door.attend` on operator interaction in a focused window. A heartbeat cannot extend the 30-second attention window.
+- `approval.inbox` returns current preferences, eligible doors and up to 100 pending references. Check `truncated`. An unavailable source cannot certify an empty queue. Keep challenge contents and handbacks off this projection.
+- `approval.preferences` requires an active registered UI, `context_id`, current `revision` and `default_app`. Optional `action_apps` maps exact action kinds to apps. A matching action takes precedence. Empty default selects the system order. A named app or `follow` requires an eligible live destination. Optional `only_app` limits all routes. An incompatible pending presentation blocks changing the restriction. Preferences apply per OS user and broker context.
+- `approval.create_movable` requires health capability `approval_movable_v2` and accepts only direct single-operation requests from the verified Squircle owner for the four supported playlist actions. Parent grants and extra payloads are refused. `approval.create` always pins the initial presentation. Both return `generation` and `movable`. The broker rejects caller flags changing mobility. Never retry with an older method.
+- `approval.move` takes `context_id`, `approval_id`, `generation`, destination `door_id` and `door_instance`. A successful move increments the generation, rotates the nonce and re-arms without changing the proposal, audience or deadline.
+- Only the current presenter can use `approval.poll` and `approval.resolve` for its exact door. Submit the generation, digest, door, request, single-use nonce and decision. Re-arm for at least 400 ms on display, move, focus, activation or locale change.
+- The original requester process or current presenter can reconcile via `approval.status`. Verify challenge, digest, audience, expiration and handback. A changed destination requires a movable request and newer generation. Never replay an effect on a lost reply.
+
+The dedicated native `voyager-approvals` presenter registers as `auris` and `overlay`. It supports a restricted Tier 1 Squircle workflow for staging and opening copies. Advertise exact `supported_actions`. No browser or script can register by claiming a native app ID. Follow needs a verified foreground host gesture. This broker has no remote Domain or authenticated cross-Cubicle Thread binding.
+
+Each file-backed database admits one active broker across socket paths. Schema 4 adds policy and presentation tables. On `approval_upgrade_pending`, the upgrade transaction rolls back. Keep the prior owner running until existing work completes or expires. Drain pending work before any rollback. After restart, a movable pending card needs an explicit transfer to a new binding. If the owner pins a destination or loses its process identity, reconcile at the source and let the prior request expire before submitting a new proposal.
+
+Only explicitly admitted standalone challenges can be listed or resolved through the generic gate API. A partial create before admission remains inaccessible, including after restart. Active privacy shields and confidential contexts block cross-door operations. CLI presentation remains disabled on this broker.

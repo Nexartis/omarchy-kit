@@ -374,6 +374,26 @@ GateChallenge ActionGate::createChallenge(const GateChallengeRequest &req) {
     return ch;
 }
 
+bool ActionGate::transferApproval(const ApprovalRequestRow &row, qint64 generation, const QString &doorId,
+                                  const QString &appId, const QString &epoch) {
+    std::lock_guard lock(mutex_);
+    if (!oplogStore_) return false;
+    auto *ch = findOrLoadChallengeLocked(row.challengeId);
+    const auto steady = steadyNowMs();
+    const auto now = wallNowMs();
+    auto timing = steadyTimings_.find(row.challengeId);
+    if (!ch || ch->status != QLatin1String("pending") || ch->proposalDigest != row.proposalDigest
+        || ch->expiresAtMs <= now || timing == steadyTimings_.end() || timing->expiresAtSteadyMs <= steady) {
+        return false;
+    }
+    const auto nonce = QString::fromLatin1(Crypto::randomBytes(24).toHex());
+    if (!oplogStore_->transferApproval(row, generation, doorId, appId, epoch, nonce, now)) return false;
+    ch->nonce = nonce;
+    ch->armedAtMs = now;
+    timing->armedAtSteadyMs = steadyNowMs();
+    return true;
+}
+
 bool ActionGate::rearmChallenge(const QString &challengeId, QString *errorOut) {
     std::lock_guard<std::mutex> lock(mutex_);
     GateChallenge *ch = findOrLoadChallengeLocked(challengeId);
