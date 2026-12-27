@@ -1068,10 +1068,16 @@ private slots:
             AcpServer permSrv;
             QJsonObject capturedReq;
             permSrv.setOutboundSender([&](const QJsonObject &m) { capturedReq = m; });
+            permSrv.handleMessage({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"},
+                                   {"params", QJsonObject{{"protocolVersion", 1}}}});
+            permSrv.handleMessage({{"jsonrpc", "2.0"}, {"id", 2}, {"method", "session/new"},
+                                   {"params", QJsonObject{{"cwd", tmp.path()}}}});
+            const QString sid = capturedReq.value("result").toObject().value("sessionId").toString();
+            QVERIFY(!sid.isEmpty());
             bool gotGranted = true;
             QString gotOpt;
             permSrv.requestPermission(
-                QStringLiteral("sess-1"),
+                sid,
                 QJsonObject{{QStringLiteral("name"), QStringLiteral("bezz_play")}},
                 QJsonArray{
                     QJsonObject{{QStringLiteral("kind"), QStringLiteral("allow_once")}, {QStringLiteral("optionId"), QStringLiteral("opt_allow")}},
@@ -1956,7 +1962,7 @@ private slots:
         QVERIFY2(verifyAgentCard(combined, signer.ed25519PubkeyB64(), mlPub, &cardErr), qPrintable(cardErr));
         QVERIFY(!combined.contains(QStringLiteral("url")));
         QVERIFY(!combined.contains(QStringLiteral("protocolVersion")));
-        QCOMPARE(combined.value(QStringLiteral("version")).toString(), QStringLiteral("0.4.0"));
+        QCOMPARE(combined.value(QStringLiteral("version")).toString(), QStringLiteral("0.5.0"));
         const QJsonObject combIface = combined.value(QStringLiteral("supportedInterfaces")).toArray().first().toObject();
         QCOMPARE(
             combIface.value(QStringLiteral("url")).toString(),
@@ -2459,7 +2465,7 @@ private slots:
         AcpClient demuxClient(id, QStringLiteral("bezz_"));
         demuxClient.connectTransport([&](const QJsonObject &m) {
             if (m.value(QStringLiteral("method")).toString() == QLatin1String("initialize")) {
-                demuxClient.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("protocolVersion"), 2}}}});
+                demuxClient.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("protocolVersion"), 1}}}});
             } else if (m.value(QStringLiteral("method")).toString() == QLatin1String("session/new")) {
                 demuxClient.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("sessionId"), QStringLiteral("sid-owned")}}}});
             } else {
@@ -2487,6 +2493,8 @@ private slots:
         AcpServer cancelSrv;
         QVector<QJsonObject> cancelOut;
         cancelSrv.setOutboundSender([&](const QJsonObject &m) { cancelOut.append(m); });
+        cancelSrv.handleMessage({{"jsonrpc", "2.0"}, {"id", 0}, {"method", "initialize"},
+                                 {"params", QJsonObject{{"protocolVersion", 1}}}});
         cancelSrv.handleMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), 1}, {QStringLiteral("method"), QStringLiteral("session/new")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("cwd"), tmp.path()}}}});
         const QString cSid = cancelOut.last().value(QStringLiteral("result")).toObject().value(QStringLiteral("sessionId")).toString();
 
@@ -2531,7 +2539,7 @@ private slots:
         AcpClient cancelCli(id, QStringLiteral("bezz_"));
         cancelCli.connectTransport([&](const QJsonObject &m) {
             if (m.value(QStringLiteral("method")).toString() == QLatin1String("initialize")) {
-                cancelCli.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("protocolVersion"), 2}}}});
+                cancelCli.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("protocolVersion"), 1}}}});
             } else if (m.value(QStringLiteral("method")).toString() == QLatin1String("session/new")) {
                 cancelCli.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("sessionId"), QStringLiteral("sid-cancel-me")}}}});
             } else if (m.value(QStringLiteral("method")).toString() == QLatin1String("session/cancel")) {
@@ -3370,14 +3378,14 @@ private slots:
             QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), QStringLiteral("/.gemini/mcp/omarchy-rocks/a.json")}}}}, prefix, srv));
             qputenv("HOME", QFile::encodeName(fakeHome));
 
-            // AcpClient::handlePermissionRequest never grants allow_always on generic/whitespace/missing name
+            // AcpClient::handlePermissionRequest never grants allow_always, including for named tools
             AppIdentity acpId;
             acpId.appId = srv;
             QJsonObject lastPermReply;
             AcpClient permClient(acpId, prefix);
             permClient.connectTransport([&](const QJsonObject &m) {
                 if (m.value(QStringLiteral("method")).toString() == QLatin1String("initialize")) {
-                    permClient.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("protocolVersion"), 2}}}});
+                    permClient.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("protocolVersion"), 1}}}});
                 } else if (m.value(QStringLiteral("method")).toString() == QLatin1String("session/new")) {
                     permClient.feedMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), m.value(QStringLiteral("id"))}, {QStringLiteral("result"), QJsonObject{{QStringLiteral("sessionId"), QStringLiteral("sid-perm")}}}});
                 } else {
@@ -3385,6 +3393,7 @@ private slots:
                 }
             });
             QVERIFY(permClient.isConnected());
+            permClient.sendPrompt({}, QStringLiteral("Read the current state"));
 
             const QJsonArray alwaysOnly{
                 QJsonObject{{QStringLiteral("optionId"), QStringLiteral("aa")}, {QStringLiteral("kind"), QStringLiteral("allow_always")}},
@@ -3404,7 +3413,7 @@ private slots:
             QCOMPARE(sendPerm(QJsonObject{{QStringLiteral("name"), QStringLiteral("read_file")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("Path"), validJson}}}}, alwaysOnly).value(QStringLiteral("outcome")).toString(), QStringLiteral("cancelled"));
             QCOMPARE(sendPerm(QJsonObject{{QStringLiteral("name"), QStringLiteral("call_mcp_tool")}, {QStringLiteral("args"), QJsonObject{{QStringLiteral("ServerName"), srv}, {QStringLiteral("ToolName"), QStringLiteral("bezz_status")}}}}, alwaysOnly).value(QStringLiteral("outcome")).toString(), QStringLiteral("cancelled"));
             QCOMPARE(sendPerm(QJsonObject{{QStringLiteral("title"), QStringLiteral("bezz_search")}}, alwaysOnly).value(QStringLiteral("optionId")).toString(), QStringLiteral("rej"));
-            QCOMPARE(sendPerm(QJsonObject{{QStringLiteral("name"), QStringLiteral("bezz_search")}}, alwaysOnly).value(QStringLiteral("optionId")).toString(), QStringLiteral("aa"));
+            QCOMPARE(sendPerm(QJsonObject{{QStringLiteral("name"), QStringLiteral("bezz_search")}}, alwaysOnly).value(QStringLiteral("outcome")).toString(), QStringLiteral("cancelled"));
             permClient.disconnectClient();
         }
 
@@ -4106,7 +4115,7 @@ private slots:
                 const QJsonObject nonUiHealth = daemon.dispatchRpc(m, QJsonObject{}, 1, normalPeer).value(QStringLiteral("result")).toObject();
                 QVERIFY(!nonUiHealth.contains(QStringLiteral("active_context_id")));
                 QCOMPARE(nonUiHealth.value(QStringLiteral("redacted")).toBool(), true);
-                QCOMPARE(nonUiHealth.value(QStringLiteral("version")).toString(), QStringLiteral("0.4.0"));
+                QCOMPARE(nonUiHealth.value(QStringLiteral("version")).toString(), QStringLiteral("0.5.0"));
 
                 const QJsonObject uiHealth = daemon.dispatchRpc(m, QJsonObject{}, 2, trustedUi).value(QStringLiteral("result")).toObject();
                 QCOMPARE(uiHealth.value(QStringLiteral("active_context_id")).toString(), QStringLiteral("healthcare"));
@@ -4160,7 +4169,7 @@ private slots:
                 const QJsonObject card = AgentsDirProjection::projectCombinedWellKnownCard(dir, signer);
                 QString cardErr;
                 QVERIFY2(verifyAgentCard(card, signer.ed25519PubkeyB64(), mlPub, &cardErr), qPrintable(cardErr));
-                QCOMPARE(card.value(QStringLiteral("version")).toString(), QStringLiteral("0.4.0"));
+                QCOMPARE(card.value(QStringLiteral("version")).toString(), QStringLiteral("0.5.0"));
                 const QJsonArray skills = card.value(QStringLiteral("skills")).toArray();
                 QVERIFY(!skills.isEmpty());
                 for (const QJsonValue &sv : skills) {

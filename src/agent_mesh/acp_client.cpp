@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "omarchy_kit/agent_mesh/acp_client.hpp"
 
+#include "acp_permission_p.hpp"
 #include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
 #include "omarchy_kit/crypto/jcs_canonicalizer.hpp"
 
@@ -767,6 +768,9 @@ void AcpClient::setPrivacyPolicy(
 }
 
 void AcpClient::cancel() {
+    // Outbound transports may synchronously deliver another permission request.
+    permissionDeadline_ = QDeadlineTimer{};
+    cancelledThroughId_ = nextId_ - 1;
     if (!connected_ || sessionId_.isEmpty() || (!proc_ && !customSender_)) {
         return;
     }
@@ -840,6 +844,8 @@ void AcpClient::connectAsync(
 
     connect(proc_, &QProcess::readyReadStandardOutput, this, &AcpClient::handleStdout);
     connect(proc_, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this] {
+        permissionDeadline_ = QDeadlineTimer{};
+        activePromptId_ = 0;
         processGuard_.reset();
         const auto callbacks = pending_;
         pending_.clear();
@@ -861,7 +867,7 @@ void AcpClient::connectAsync(
     }
     (void)processGuard_.attach(proc_->processId());
 
-    performInitialize(workspaceDir, selfExePath, liveOrigin, bearerToken, mcpAlreadyRegistered, preferredModel, 2);
+    performInitialize(workspaceDir, selfExePath, liveOrigin, bearerToken, mcpAlreadyRegistered, preferredModel, 1);
 }
 
 void AcpClient::performInitialize(
@@ -873,6 +879,11 @@ void AcpClient::performInitialize(
     const QString &preferredModel,
     int preferredProtocolVersion
 ) {
+    if (preferredProtocolVersion != 1) {
+        disconnectClient();
+        emit promptFailed(QStringLiteral("Unsupported ACP protocol version"));
+        return;
+    }
     QJsonObject initParams;
     initParams.insert(QStringLiteral("protocolVersion"), preferredProtocolVersion);
     initParams.insert(QStringLiteral("clientCapabilities"), QJsonObject{});
@@ -886,7 +897,12 @@ void AcpClient::performInitialize(
                     return;
                 }
                 const QJsonObject obj = res.toObject();
-                protocolVersion_ = obj.value(QStringLiteral("protocolVersion")).toInt(1);
+                if (obj.value(QStringLiteral("protocolVersion")).toInt() != 1) {
+                    disconnectClient();
+                    emit promptFailed(QStringLiteral("Unsupported ACP protocol version"));
+                    return;
+                }
+                protocolVersion_ = 1;
                 const QJsonObject info = obj.value(QStringLiteral("agentInfo")).toObject();
                 agentName_ = info.value(QStringLiteral("name")).toString(QStringLiteral("ACP Agent"));
                 agentVersion_ = info.value(QStringLiteral("version")).toString(QStringLiteral("1.0"));
@@ -927,7 +943,7 @@ void AcpClient::performInitialize(
                             }
                             const QJsonObject sObj = sRes.toObject();
                             sessionId_ = sObj.value(QStringLiteral("sessionId")).toString();
-                            if (sessionId_.isEmpty()) {
+                            if (sessionId_.isEmpty() || sessionId_ != sessionId_.trimmed()) {
                                 disconnectClient();
                                 emit promptFailed(QStringLiteral("ACP session missing sessionId"));
                                 return;
@@ -1043,6 +1059,9 @@ void AcpClient::disconnectClient() {
     pending_.clear();
     readBuf_.clear();
     sessionId_.clear();
+    protocolVersion_ = 0;
+    permissionDeadline_ = QDeadlineTimer{};
+    activePromptId_ = 0;
     customSender_ = nullptr;
     if (proc_) {
         QProcess *oldProc = proc_;
@@ -1075,7 +1094,16 @@ void AcpClient::disconnectClient() {
     }
 }
 
+void AcpClient::setPromptTimeoutMs(int timeoutMs) {
+    promptTimeoutMs_ = qBound(0, timeoutMs, 120000);
+}
+
 void AcpClient::sendPrompt(const QString &systemContext, const QString &userMessage) {
+    // Permission requests identify only the session. A second prompt cannot
+    // share it until the first terminal arrives, even after session/cancel.
+    if (activePromptId_ != 0) {
+        return;
+    }
     const LockDirInspection shield = PrivacyShieldLock::inspectLockDir(privacyLockDir_, /*unlinkStale=*/false);
     const Core::PrivacyRedactor redactor;
     const Core::LlmGuardResult sysGuard = redactor.guardForLlm(systemContext, privacyTier_, redactContacts_, shield.shieldActive);
@@ -1114,15 +1142,33 @@ void AcpClient::sendPrompt(const QString &systemContext, const QString &userMess
     params.insert(QStringLiteral("sessionId"), sessionId_);
     params.insert(QStringLiteral("prompt"), content);
 
+    activePromptId_ = nextId_;
+    permissionDeadline_ = QDeadlineTimer(promptTimeoutMs_, Qt::PreciseTimer);
     sendRpc(QStringLiteral("session/prompt"), params,
-            [this](bool ok, const QJsonValue &, const QString &err) {
-                if (!ok) {
-                    emit promptFailed(err);
+            [this, promptId = activePromptId_, deadline = permissionDeadline_](
+                bool ok, const QJsonValue &result, const QString &) {
+                const auto reason = result.toObject().value(QStringLiteral("stopReason")).toString();
+                const bool cancelled = promptId <= cancelledThroughId_ || reason == QLatin1String("cancelled");
+                const bool expired = deadline.hasExpired();
+                if (activePromptId_ == promptId) {
+                    permissionDeadline_ = QDeadlineTimer{};
+                    if (expired || (ok && reason.isEmpty())) {
+                        // Without a timely terminal, a later prompt must start
+                        // on a fresh session to exclude delayed permission calls.
+                        disconnectClient();
+                    } else {
+                        activePromptId_ = 0;
+                    }
+                }
+                if (cancelled) {
+                    emit promptInterrupted(QStringLiteral("cancelled"));
+                } else if (!ok || expired || reason != QLatin1String("end_turn")) {
+                    emit promptInterrupted(QStringLiteral("interrupted"));
                 } else {
                     emit promptCompleted(accumulatedText_.trimmed());
                 }
             },
-            120000);
+            promptTimeoutMs_);
 }
 
 void AcpClient::sendRpc(const QString &method, const QJsonObject &params, RpcCallback cb, int timeoutMs) {
@@ -1132,7 +1178,7 @@ void AcpClient::sendRpc(const QString &method, const QJsonObject &params, RpcCal
     }
     const int id = nextId_++;
     pending_.insert(id, cb);
-    QTimer::singleShot(timeoutMs, this, [this, id, method] {
+    QTimer::singleShot(timeoutMs, Qt::PreciseTimer, this, [this, id, method] {
         if (auto it = pending_.find(id); it != pending_.end()) {
             const RpcCallback fn = it.value();
             pending_.erase(it);
@@ -1149,7 +1195,9 @@ void AcpClient::sendRpc(const QString &method, const QJsonObject &params, RpcCal
 
 void AcpClient::writeJsonObject(const QJsonObject &obj) {
     if (customSender_) {
-        customSender_(obj);
+        // A synchronous terminal may disconnect while this callback is active.
+        const auto sender = customSender_;
+        sender(obj);
         return;
     }
     if (proc_) {
@@ -1215,7 +1263,7 @@ void AcpClient::handleMessage(const QJsonObject &msg) {
 }
 
 void AcpClient::handleSessionUpdate(const QJsonObject &params) {
-    const QString msgSid = params.value(QStringLiteral("sessionId")).toString().trimmed();
+    const QString msgSid = params.value(QStringLiteral("sessionId")).toString();
     if (sessionId_.isEmpty() || msgSid.isEmpty() || msgSid != sessionId_) {
         return;
     }
@@ -1263,8 +1311,8 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
 }
 
 void AcpClient::handlePermissionRequest(const QJsonValue &id, const QJsonObject &params) {
-    const QString msgSid = params.value(QStringLiteral("sessionId")).toString().trimmed();
-    if (sessionId_.isEmpty() || msgSid.isEmpty() || msgSid != sessionId_) {
+    const QString msgSid = params.value(QStringLiteral("sessionId")).toString();
+    if (sessionId_.isEmpty() || msgSid != sessionId_ || permissionDeadline_.hasExpired()) {
         writeJsonObject(QJsonObject{
             {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
             {QStringLiteral("id"), id},
@@ -1276,35 +1324,10 @@ void AcpClient::handlePermissionRequest(const QJsonValue &id, const QJsonObject 
     const QJsonObject toolCall = params.value(QStringLiteral("toolCall")).toObject();
     const QJsonArray options = params.value(QStringLiteral("options")).toArray();
 
-    QString allowOnceId;
-    QString allowAlwaysId;
-    QString rejectId;
-    for (const QJsonValue &v : options) {
-        const QJsonObject opt = v.toObject();
-        const QString kind = opt.value(QStringLiteral("kind")).toString();
-        const QString optId = opt.value(QStringLiteral("optionId")).toString();
-        if (allowOnceId.isEmpty() && kind == QLatin1String("allow_once")) {
-            allowOnceId = optId;
-        }
-        if (allowAlwaysId.isEmpty() && kind == QLatin1String("allow_always")) {
-            allowAlwaysId = optId;
-        }
-        if (rejectId.isEmpty() && (kind == QLatin1String("reject_once") || kind == QLatin1String("reject_always"))) {
-            rejectId = optId;
-        }
-    }
-
-    const QJsonValue nameVal = toolCall.value(QStringLiteral("name"));
-    const QString toolName = nameVal.isString() ? nameVal.toString().trimmed().toLower() : QString();
-    const bool isGenericWrapper = toolName.isEmpty()
-        || toolName == QLatin1String("read_file")
-        || toolName == QLatin1String("call_mcp_tool");
-    const QString allowId = !allowOnceId.isEmpty() ? allowOnceId : (isGenericWrapper ? QString() : allowAlwaysId);
-
     const bool permitted = isPermittedToolCall(toolCall, toolPrefix_, identity_.appId, legacyServerNames_);
-    const QString chosen = permitted ? allowId : rejectId;
+    const QString chosen = Detail::singleUseOptionId(options, permitted);
     QJsonObject outcome;
-    if (!chosen.isEmpty()) {
+    if (!chosen.isEmpty() && !permissionDeadline_.hasExpired()) {
         outcome.insert(QStringLiteral("outcome"), QStringLiteral("selected"));
         outcome.insert(QStringLiteral("optionId"), chosen);
     } else {

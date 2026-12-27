@@ -367,7 +367,7 @@ QString MeshDaemon::socketPath() const {
 Core::HealthV2Report MeshDaemon::healthReport() const {
     Core::HealthV2Report rep;
     rep.service = QStringLiteral("omarchy-meshd");
-    rep.version = QStringLiteral("0.4.0");
+    rep.version = QStringLiteral("0.5.0");
     rep.bootId = bootId_;
     rep.epoch = 1;
     rep.activeContextId = options_.activeContextId;

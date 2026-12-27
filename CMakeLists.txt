@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.24)
-project(OmarchyKit VERSION 0.4.0 LANGUAGES CXX)
+project(OmarchyKit VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -245,6 +245,7 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         include/omarchy_kit/agent_mesh/taint_latch.hpp
         include/omarchy_kit/agent_mesh/task_group.hpp
         src/agent_mesh/acp_client.cpp
+        src/agent_mesh/acp_permission_p.hpp
         src/agent_mesh/acp_server.cpp
         src/agent_mesh/action_gate.cpp
         src/agent_mesh/agents_dir_projection.cpp
@@ -534,6 +535,10 @@ if(OMARCHYKIT_BUILD_TESTS)
         omarchy_kit_add_test_exe(omarchy_kit_agent_mesh_tests tests/test_agent_mesh.cpp)
         target_link_libraries(omarchy_kit_agent_mesh_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
         add_test(NAME omarchy_kit_agent_mesh_tests COMMAND omarchy_kit_agent_mesh_tests)
+
+        omarchy_kit_add_test_exe(omarchy_kit_acp_tests tests/test_acp.cpp)
+        target_link_libraries(omarchy_kit_acp_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
+        add_test(NAME omarchy_kit_acp_tests COMMAND omarchy_kit_acp_tests)
 
         omarchy_kit_add_test_exe(omarchy_kit_collab_metadata_tests tests/test_collab_metadata.cpp)
         target_link_libraries(omarchy_kit_collab_metadata_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
