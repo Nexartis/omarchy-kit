@@ -731,6 +731,29 @@ def verify_approval_request_v1_vectors() -> None:
     assert len(doc["adversarial_cases"]) >= 4
 
 
+def verify_browser_scope_v1_vectors() -> None:
+    doc = json.loads((VECTORS_DIR / "browser_scope_v1.json").read_text(encoding="utf-8"))
+    assert doc.get("_license") == "MIT"
+    assert doc.get("schema") == "omarchy.test-vectors.browser-scope-v1/v1"
+    assert re.fullmatch(r"[a-p]{32}", doc["pinned_extension_id"])
+    floor = set(doc["hard_deny_floor"])
+    assert {"publish", "post_all", "reply_send", "dm_send", "delete", "account_settings", "oauth_consent", "payment"}.issubset(floor)
+    assert len(doc["forbidden_wallet_extension_ids"]) >= 2
+
+    for item in doc["valid_scopes"]:
+        sc = item["scope"]
+        assert sc["schema"] == "browser.scope/v1"
+        assert re.fullmatch(r"bg_[0-9a-f]{16,48}", sc["grant_id"])
+        assert sc["origins"] and all("mail.google.com" not in o and not o.startswith("file://") for o in sc["origins"])
+        assert not (set(sc["allowed_actions"]) & floor)
+        assert 1 <= sc["max_ops"] <= 500
+        assert 60_000 <= sc["ttl_ms"] <= 14_400_000
+
+    assert len(doc["invalid_scopes"]) >= 5
+    assert len(doc["classifier_cases"]) >= 12
+    assert len(doc["handoff_cases"]) >= 4
+
+
 def main() -> int:
     verify_xwing_vectors()
     verify_jcs_vectors()
@@ -742,8 +765,9 @@ def main() -> int:
     verify_media_companion_v1_vectors()
     verify_playlist_handoff_v1_vectors()
     verify_approval_request_v1_vectors()
+    verify_browser_scope_v1_vectors()
     print(
-        f"PASS: all 10 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
+        f"PASS: all 11 spec/vectors verified (cryptography cross-check={'ON' if HAS_CRYPTOGRAPHY else 'OFF'})"
     )
     return 0
 

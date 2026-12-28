@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Cubicle Browser Bridge",
+  "version": "0.1.0",
+  "description": "Scoped tab-group lease bridge connecting isolated AgentAuth Chrome to omarchy-browserd.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1a383+YTWdziF6BSj8bzoFBryPTLUpWigvIzNlp4hGgo7R925yuzs52cx/kshaHlgLJKUG0H4qYhIJ2O7DDigOAiTplv30RwF7CSEZCG+dmBljOD4N7GTuDdH6GglkzyyuljTJ+omF5y2/+W3ok9vyypB1jbNWTRhGVZt69nSAbkA2o0myMzjojZZCemROK0aW/xSL251Pc4LBVgJSp3ylaADpOgR6E0i1XUE0LNOkqG97MDeru0zjQ5eUD/xX2kBWDoTtNfiChe8BirRUALhcVKhasbJJpTk0mDUHvtVfv/TlqH+dLsYQu8IzUrLxP68OAx/DcJTD9XR23JmiQAfwIDAQAB",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "tabGroups",
+    "management",
+    "alarms",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "src/service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Cubicle Browser Bridge",
+    "default_popup": "popup.html"
+  }
+}

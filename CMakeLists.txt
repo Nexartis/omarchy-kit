@@ -20,6 +20,7 @@ option(OMARCHYKIT_BUILD_CRYPTO "Build OmarchyKit::Crypto target" ON)
 option(OMARCHYKIT_BUILD_AGENT_MESH "Build OmarchyKit::AgentMesh target" ON)
 option(OMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST "Build the same-host playlist review verifier" ${OMARCHYKIT_BUILD_AGENT_MESH})
 option(OMARCHYKIT_BUILD_MESHD "Build omarchy-meshd headless mesh broker" ON)
+option(OMARCHYKIT_BUILD_BROWSERD "Build omarchy-browserd headless browser broker" ON)
 option(OMARCHYKIT_BUILD_PLATFORM_GUI "Build OmarchyKit::PlatformGui target" ON)
 option(OMARCHYKIT_BUILD_UI "Build OmarchyKit::UI QML module target" ON)
 if(OMARCHYKIT_BUILD_CRYPTO_ONLY)
@@ -28,6 +29,7 @@ if(OMARCHYKIT_BUILD_CRYPTO_ONLY)
     set(OMARCHYKIT_BUILD_AGENT_MESH OFF CACHE BOOL "" FORCE)
     set(OMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST OFF CACHE BOOL "" FORCE)
     set(OMARCHYKIT_BUILD_MESHD OFF CACHE BOOL "" FORCE)
+    set(OMARCHYKIT_BUILD_BROWSERD OFF CACHE BOOL "" FORCE)
     set(OMARCHYKIT_BUILD_PLATFORM_GUI OFF CACHE BOOL "" FORCE)
     set(OMARCHYKIT_BUILD_UI OFF CACHE BOOL "" FORCE)
 endif()
@@ -229,10 +231,13 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         include/omarchy_kit/agent_mesh/acp_server.hpp
         include/omarchy_kit/agent_mesh/action_gate.hpp
         include/omarchy_kit/agent_mesh/agents_dir_projection.hpp
+        include/omarchy_kit/agent_mesh/browser_broker.hpp
+        include/omarchy_kit/agent_mesh/browser_scope.hpp
         include/omarchy_kit/agent_mesh/collab_metadata.hpp
         include/omarchy_kit/agent_mesh/consent_store.hpp
         include/omarchy_kit/agent_mesh/door_presence_registry.hpp
         include/omarchy_kit/agent_mesh/headless_cli_client.hpp
+        include/omarchy_kit/agent_mesh/loopback_ws_bridge.hpp
         include/omarchy_kit/agent_mesh/mcp_server.hpp
         include/omarchy_kit/agent_mesh/mesh_client.hpp
         include/omarchy_kit/agent_mesh/mesh_daemon.hpp
@@ -249,10 +254,13 @@ if(OMARCHYKIT_BUILD_AGENT_MESH)
         src/agent_mesh/acp_server.cpp
         src/agent_mesh/action_gate.cpp
         src/agent_mesh/agents_dir_projection.cpp
+        src/agent_mesh/browser_broker.cpp
+        src/agent_mesh/browser_scope.cpp
         src/agent_mesh/collab_metadata.cpp
         src/agent_mesh/consent_store.cpp
         src/agent_mesh/door_presence_registry.cpp
         src/agent_mesh/headless_cli_client.cpp
+        src/agent_mesh/loopback_ws_bridge.cpp
         src/agent_mesh/mcp_server.cpp
         src/agent_mesh/mesh_client.cpp
         src/agent_mesh/mesh_daemon.cpp
@@ -340,6 +348,47 @@ if(OMARCHYKIT_BUILD_MESHD)
         ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-meshd.socket
         DESTINATION "${_omarchykit_systemd_user_dir}"
     )
+endif()
+
+# ----------------------------------------------------------------------------
+# omarchy-browserd (Headless Local Browser Broker Executable; ZERO Qt6::Gui)
+# ----------------------------------------------------------------------------
+if(OMARCHYKIT_BUILD_BROWSERD)
+    if(NOT OMARCHYKIT_BUILD_AGENT_MESH)
+        message(FATAL_ERROR "OMARCHYKIT_BUILD_BROWSERD requires OMARCHYKIT_BUILD_AGENT_MESH=ON")
+    endif()
+    add_executable(omarchy-browserd src/browserd/main.cpp)
+    target_link_libraries(omarchy-browserd PRIVATE OmarchyKit::AgentMesh)
+    omarchy_kit_apply_hardening(omarchy-browserd)
+    install(TARGETS omarchy-browserd RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+    set(OMARCHYKIT_BROWSERD_EXEC "${CMAKE_INSTALL_FULL_BINDIR}/omarchy-browserd")
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-browserd.service.in
+        ${CMAKE_CURRENT_BINARY_DIR}/systemd/omarchy-browserd.service
+        @ONLY
+    )
+    if(OMARCHYKIT_SYSTEMD_USER_DIR)
+        set(_omarchykit_browser_systemd_dir "${OMARCHYKIT_SYSTEMD_USER_DIR}")
+    else()
+        string(REGEX REPLACE "/+$" "" _omarchykit_clean_prefix "${CMAKE_INSTALL_PREFIX}")
+        if(_omarchykit_clean_prefix MATCHES "/\\.local$")
+            set(_omarchykit_browser_systemd_dir "${CMAKE_INSTALL_DATADIR}/systemd/user")
+        else()
+            set(_omarchykit_browser_systemd_dir "${CMAKE_INSTALL_LIBDIR}/systemd/user")
+        endif()
+    endif()
+    install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/systemd/omarchy-browserd.service
+        ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-browserd.socket
+        DESTINATION "${_omarchykit_browser_systemd_dir}"
+    )
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cubicle-browser-bridge")
+        install(DIRECTORY extensions/cubicle-browser-bridge
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/omarchy-kit"
+            PATTERN "test" EXCLUDE
+        )
+    endif()
 endif()
 
 # ----------------------------------------------------------------------------
@@ -543,6 +592,10 @@ if(OMARCHYKIT_BUILD_TESTS)
         omarchy_kit_add_test_exe(omarchy_kit_collab_metadata_tests tests/test_collab_metadata.cpp)
         target_link_libraries(omarchy_kit_collab_metadata_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
         add_test(NAME omarchy_kit_collab_metadata_tests COMMAND omarchy_kit_collab_metadata_tests)
+
+        omarchy_kit_add_test_exe(omarchy_kit_browser_broker_tests tests/test_browser_broker.cpp)
+        target_link_libraries(omarchy_kit_browser_broker_tests PRIVATE OmarchyKit::AgentMesh Qt6::Test)
+        add_test(NAME omarchy_kit_browser_broker_tests COMMAND omarchy_kit_browser_broker_tests)
     endif()
 
     if(OMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST)

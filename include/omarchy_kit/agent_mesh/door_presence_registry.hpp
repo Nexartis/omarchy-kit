@@ -58,6 +58,7 @@ struct DoorSelectRequest {
     QString onlyApp;
     QString actionKind;
     bool isSquircleReview = false;
+    bool isBrowserApproval = false;
 };
 
 struct DoorSelectionResult {

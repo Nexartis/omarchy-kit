@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Omarchy Headless Browser Broker Daemon
+Documentation=https://github.com/Nexartis/omarchy-kit
+Requires=omarchy-browserd.socket
+After=omarchy-browserd.socket omarchy-meshd.socket
+
+[Service]
+Type=simple
+ExecStart=@OMARCHYKIT_BROWSERD_EXEC@
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+NoNewPrivileges=yes
+# PrivateTmp=yes is intentionally omitted so PeerProvenance kernel /proc/<pid>/exe
+# and /proc/<pid>/ns/* checks match host agent harnesses and Voyager Approvals.
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LimitCORE=0
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target
+Also=omarchy-browserd.socket
