@@ -1,0 +1,292 @@
+{
+  "_license": "MIT",
+  "schema": "omarchy.test-vectors.browser-scope-v1/v1",
+  "pinned_extension_id": "fgblnidcdilohfdmofbnngghhlpgdmil",
+  "hard_deny_floor": [
+    "account_settings",
+    "delete",
+    "dm_send",
+    "oauth_consent",
+    "payment",
+    "post_all",
+    "publish",
+    "reply_send"
+  ],
+  "forbidden_wallet_extension_ids": [
+    "hnfanknocfeofbddgcijnmhnfnkdnaad",
+    "kmhcihpebfmpgmihbkipmjlmmioameka",
+    "nkbihfbeogaeaoehlefnkodbefgpgknn",
+    "bfnaelmomeimhlpmgjnjophhpkkoljpa",
+    "ojbcfhjmpigfobfclfflafhblgemeidi"
+  ],
+  "valid_scopes": [
+    {
+      "name": "x_staging_batch",
+      "scope": {
+        "schema": "browser.scope/v1",
+        "grant_id": "bg_0123456789abcdef01234567",
+        "issuer_principal": "did:omarchy:operator:local",
+        "subject_peer": {
+          "harness": "agy",
+          "session_id": "wt_x_launch_01"
+        },
+        "gate_tier": "SessionBatchGrant",
+        "origins": [
+          "https://pbs.twimg.com",
+          "https://video.twimg.com",
+          "https://x.com"
+        ],
+        "allowed_actions": [
+          "fill",
+          "navigate",
+          "read",
+          "snapshot",
+          "stage_draft",
+          "upload_media"
+        ],
+        "hard_deny_actions": [
+          "account_settings",
+          "delete",
+          "dm_send",
+          "oauth_consent",
+          "payment",
+          "post_all",
+          "publish",
+          "reply_send"
+        ],
+        "max_ops": 50,
+        "used_ops": 0,
+        "ttl_ms": 14400000,
+        "taint_policy": "escalate_on_mutation",
+        "privacy_tier": "standard",
+        "status": "active"
+      }
+    },
+    {
+      "name": "local_sveltekit_qa",
+      "scope": {
+        "schema": "browser.scope/v1",
+        "grant_id": "bg_fedcba9876543210fedcba98",
+        "issuer_principal": "did:omarchy:operator:local",
+        "subject_peer": {
+          "harness": "claude",
+          "session_id": "wt_studio_qa_02"
+        },
+        "gate_tier": "SessionBatchGrant",
+        "origins": [
+          "http://127.0.0.1:5173",
+          "http://localhost:5185"
+        ],
+        "allowed_actions": [
+          "click",
+          "fill",
+          "navigate",
+          "read",
+          "snapshot"
+        ],
+        "max_ops": 100,
+        "ttl_ms": 3600000,
+        "taint_policy": "escalate_on_mutation",
+        "privacy_tier": "standard",
+        "status": "pending"
+      }
+    }
+  ],
+  "invalid_scopes": [
+    {
+      "name": "gmail_origin_blocked",
+      "expected_error": "gmail_protocol_boundary",
+      "scope": {
+        "schema": "browser.scope/v1",
+        "grant_id": "bg_0123456789abcdef01234567",
+        "subject_peer": { "harness": "agy", "session_id": "s1" },
+        "gate_tier": "SessionBatchGrant",
+        "origins": ["https://mail.google.com"],
+        "allowed_actions": ["read"],
+        "max_ops": 10,
+        "ttl_ms": 300000
+      }
+    },
+    {
+      "name": "file_scheme_blocked",
+      "expected_error": "unsupported_origin_scheme",
+      "scope": {
+        "schema": "browser.scope/v1",
+        "grant_id": "bg_0123456789abcdef01234567",
+        "subject_peer": { "harness": "agy", "session_id": "s1" },
+        "gate_tier": "SessionBatchGrant",
+        "origins": ["file:///etc/passwd"],
+        "allowed_actions": ["read"],
+        "max_ops": 10,
+        "ttl_ms": 300000
+      }
+    },
+    {
+      "name": "publish_in_allowed_actions_rejected",
+      "expected_error": "hard_deny_action_cannot_be_allowed:publish",
+      "scope": {
+        "schema": "browser.scope/v1",
+        "grant_id": "bg_0123456789abcdef01234567",
+        "subject_peer": { "harness": "agy", "session_id": "s1" },
+        "gate_tier": "SessionBatchGrant",
+        "origins": ["https://x.com"],
+        "allowed_actions": ["read", "publish"],
+        "max_ops": 10,
+        "ttl_ms": 300000
+      }
+    },
+    {
+      "name": "hard_deny_floor_weakened",
+      "expected_error": "hard_deny_floor_weakened:publish",
+      "scope": {
+        "schema": "browser.scope/v1",
+        "grant_id": "bg_0123456789abcdef01234567",
+        "subject_peer": { "harness": "agy", "session_id": "s1" },
+        "gate_tier": "SessionBatchGrant",
+        "origins": ["https://x.com"],
+        "allowed_actions": ["read"],
+        "hard_deny_actions": ["delete"],
+        "max_ops": 10,
+        "ttl_ms": 300000
+      }
+    },
+    {
+      "name": "cdp_port_9222_blocked",
+      "expected_error": "forbidden_default_chrome_cdp_port",
+      "scope": {
+        "schema": "browser.scope/v1",
+        "grant_id": "bg_0123456789abcdef01234567",
+        "subject_peer": { "harness": "agy", "session_id": "s1" },
+        "gate_tier": "SessionBatchGrant",
+        "origins": ["http://127.0.0.1:9222"],
+        "allowed_actions": ["read"],
+        "max_ops": 10,
+        "ttl_ms": 300000
+      }
+    }
+  ],
+  "classifier_cases": [
+    {
+      "name": "x_tweet_button_publish_gate",
+      "origin": "https://x.com",
+      "action": "click",
+      "target": { "role": "button", "name": "Post", "test_id": "tweetButton", "tag_name": "button" },
+      "expected_decision": "require_exception_gate",
+      "expected_category": "publish"
+    },
+    {
+      "name": "x_post_all_gate",
+      "origin": "https://x.com",
+      "action": "click",
+      "target": { "role": "button", "name": "Post all", "test_id": "tweetButton", "tag_name": "button" },
+      "expected_decision": "require_exception_gate",
+      "expected_category": "post_all"
+    },
+    {
+      "name": "x_reply_gate",
+      "origin": "https://x.com",
+      "action": "click",
+      "target": { "role": "button", "name": "Reply", "tag_name": "button" },
+      "expected_decision": "require_exception_gate",
+      "expected_category": "reply_send"
+    },
+    {
+      "name": "x_delete_confirm_gate",
+      "origin": "https://x.com",
+      "action": "click",
+      "target": { "role": "button", "name": "Delete", "test_id": "confirmationSheetConfirm", "tag_name": "button" },
+      "expected_decision": "require_exception_gate",
+      "expected_category": "delete"
+    },
+    {
+      "name": "x_composer_fill_allowed",
+      "origin": "https://x.com",
+      "action": "fill",
+      "target": { "role": "textbox", "name": "What's happening?", "test_id": "tweetTextarea_0", "tag_name": "div" },
+      "expected_decision": "allow_within_scope",
+      "expected_category": "stage_draft"
+    },
+    {
+      "name": "x_add_another_post_allowed",
+      "origin": "https://x.com",
+      "action": "click",
+      "target": { "role": "button", "name": "Add another post", "test_id": "addButton", "tag_name": "button" },
+      "expected_decision": "allow_within_scope",
+      "expected_category": "stage_draft"
+    },
+    {
+      "name": "linkedin_post_gate",
+      "origin": "https://www.linkedin.com",
+      "action": "click",
+      "target": { "role": "button", "name": "Post", "test_id": "share-actions__primary-action", "tag_name": "button" },
+      "expected_decision": "require_exception_gate",
+      "expected_category": "publish"
+    },
+    {
+      "name": "linkedin_start_a_post_allowed",
+      "origin": "https://www.linkedin.com",
+      "action": "click",
+      "target": { "role": "button", "name": "Start a post", "tag_name": "button" },
+      "expected_decision": "allow_within_scope",
+      "expected_category": "stage_draft"
+    },
+    {
+      "name": "universal_oauth_consent_gate",
+      "origin": "https://github.com",
+      "action": "click",
+      "target": { "role": "button", "name": "Authorize app", "tag_name": "button" },
+      "expected_decision": "require_exception_gate",
+      "expected_category": "oauth_consent"
+    },
+    {
+      "name": "universal_payment_checkout_gate",
+      "origin": "https://billing.example.com",
+      "action": "click",
+      "target": { "role": "button", "name": "Pay now", "tag_name": "button" },
+      "expected_decision": "require_exception_gate",
+      "expected_category": "payment"
+    },
+    {
+      "name": "missing_metadata_fail_closed",
+      "origin": "https://x.com",
+      "action": "click",
+      "target": {},
+      "expected_decision": "require_exception_gate",
+      "expected_category": "unclassified_target"
+    },
+    {
+      "name": "gmail_hard_blocked",
+      "origin": "https://mail.google.com",
+      "action": "snapshot",
+      "target": {},
+      "expected_decision": "hard_block",
+      "expected_category": "gmail_protocol_boundary"
+    }
+  ],
+  "handoff_cases": [
+    {
+      "name": "x_login_flow_wall",
+      "url": "https://x.com/i/flow/login",
+      "signals": { "title": "Log in to X" },
+      "expected_handoff": true
+    },
+    {
+      "name": "cloudflare_turnstile_widget",
+      "url": "https://example.com/app",
+      "signals": { "title": "Just a moment...", "has_turnstile_widget": true },
+      "expected_handoff": true
+    },
+    {
+      "name": "otp_two_factor_prompt",
+      "url": "https://www.linkedin.com/checkpoint/challenge/123",
+      "signals": { "has_otp_input": true },
+      "expected_handoff": true
+    },
+    {
+      "name": "normal_composer_page",
+      "url": "https://x.com/compose/post",
+      "signals": { "title": "Compose new post / X" },
+      "expected_handoff": false
+    }
+  ]
+}

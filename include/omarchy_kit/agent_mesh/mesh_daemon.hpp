@@ -35,6 +35,7 @@ struct MeshDaemonOptions {
     bool existenceHidden = false;
     QString encryptionKeyHex;
     QStringList extraTrustedUiBinaries;
+    QStringList extraBrowserRequesterBinaries;
     bool requireTrustedUiForShieldDisable = true;
 };
 

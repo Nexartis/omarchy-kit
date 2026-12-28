@@ -484,7 +484,7 @@ DoorSelectionResult DoorPresenceRegistry::selectActiveDoor(const DoorSelectReque
     QVector<DoorRegistration> liveDoors;
     liveDoors.reserve(doors_.size());
     for (auto it = doors_.constBegin(); it != doors_.constEnd(); ++it) {
-        if (it->requiresSquircleReview && !req.isSquircleReview) continue;
+        if (it->requiresSquircleReview && !req.isSquircleReview && !req.isBrowserApproval) continue;
         if (!it->supportedActions.isEmpty() && !it->supportedActions.contains(req.actionKind)) continue;
         liveDoors.append(it.value());
     }

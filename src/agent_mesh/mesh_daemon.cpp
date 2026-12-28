@@ -1615,13 +1615,17 @@ QJsonObject MeshDaemon::handleApprovalCreate(
     row.scopes = wireReq.scopes;
     row.maxOps = wireReq.maxOps;
     row.txnContextHash = wireReq.txnContextHash;
-    const auto requesterApp = Routing::application(peer);
+    const auto requesterApp = Routing::requesterApplication(peer, options_.extraBrowserRequesterBinaries);
     selReq.isSquircleReview = Routing::isSquircleReview(row, requesterApp)
         && params.value("context_id") == options_.activeContextId && params.value("origin_app") == requesterApp
         && params.value("max_ops").toInteger() == 1 && params.value("scopes").toArray() == QJsonArray{row.actionKind}
         && !params.contains("payload");
+    selReq.isBrowserApproval = Routing::isBrowserApproval(row, requesterApp)
+        && params.value("context_id") == options_.activeContextId && params.value("origin_app") == requesterApp
+        && params.value("scopes").toArray() == QJsonArray{row.actionKind}
+        && !params.contains("payload");
     // A general-purpose presenter must not widen the owner's admitted contract.
-    if (movable && !selReq.isSquircleReview) {
+    if (movable && !selReq.isSquircleReview && !selReq.isBrowserApproval) {
         return Core::makeJsonRpcError(id, Core::kJsonRpcAccessDenied, QStringLiteral("unsupported_movable_request"));
     }
 

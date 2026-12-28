@@ -184,6 +184,7 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption optShieldId(QStringLiteral("shield-id"), QStringLiteral("Privacy shield lock identifier (default: omarchy-meshd)"), QStringLiteral("id"));
     const QCommandLineOption optKeyEnv(QStringLiteral("encryption-key-env"), QStringLiteral("Env var holding 64-hex SQLCipher key (daemon mode)"), QStringLiteral("var"));
     const QCommandLineOption optTrustedBin(QStringLiteral("trusted-ui-binary"), QStringLiteral("Extra trusted UI binary basename (daemon mode)"), QStringLiteral("name"));
+    const QCommandLineOption optBrowserRequesterBin(QStringLiteral("browser-requester-binary"), QStringLiteral("Extra browser requester binary basename (test/E2E daemon mode)"), QStringLiteral("name"));
 
     parser.addOptions({
         optSocket,
@@ -197,6 +198,7 @@ int main(int argc, char *argv[]) {
         optShieldId,
         optKeyEnv,
         optTrustedBin,
+        optBrowserRequesterBin,
     });
     parser.addPositionalArgument(
         QStringLiteral("command"),
@@ -237,6 +239,7 @@ int main(int argc, char *argv[]) {
         }
     }
     opts.extraTrustedUiBinaries = parser.values(optTrustedBin);
+    opts.extraBrowserRequesterBinaries = parser.values(optBrowserRequesterBin);
     opts.requireTrustedUiForShieldDisable = true;
 
     std::signal(SIGINT, handleShutdownSignal);

@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <utility>
 #include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace OmarchyKit::AgentMesh {
 
@@ -21,6 +24,58 @@ const QStringList kReviewActions = {
     QStringLiteral("playlist:review:open-copy"),
     QStringLiteral("playlist:review:load-and-open-project"),
 };
+
+const QStringList kBrowserApprovalActions = {
+    QStringLiteral("browser:scope:grant"),
+    QStringLiteral("browser:action:exception"),
+};
+
+bool isVerifiedInstalledBinary(const QString &exePath) {
+    if (exePath.isEmpty() || !exePath.startsWith(QLatin1Char('/'))
+        || exePath.endsWith(QStringLiteral(" (deleted)"))
+        || exePath.startsWith(QStringLiteral("memfd:"))
+        || exePath.contains(QStringLiteral("/memfd:"))
+        || QDir::cleanPath(exePath) != exePath) {
+        return false;
+    }
+    const QStringList segments = exePath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (segments.isEmpty() || segments.contains(QStringLiteral("..")) || segments.contains(QStringLiteral("."))) {
+        return false;
+    }
+    QStringList prefixes = {
+        QStringLiteral("/usr/bin/"),
+        QStringLiteral("/opt/voyager/bin/"),
+    };
+    const QString homeClean = QDir::cleanPath(QDir::homePath());
+    if (!homeClean.isEmpty() && homeClean.startsWith(QLatin1Char('/')) && homeClean != QLatin1String("/")) {
+        prefixes.append(homeClean + QStringLiteral("/.local/bin/"));
+    }
+    QString matchedPrefix;
+    for (const QString &p : prefixes) {
+        if (exePath.startsWith(p)) {
+            const QString rem = exePath.mid(p.size());
+            if (!rem.isEmpty() && !rem.contains(QLatin1Char('/'))) {
+                matchedPrefix = p;
+                break;
+            }
+        }
+    }
+    if (matchedPrefix.isEmpty()) return false;
+    QString dirPath = matchedPrefix;
+    if (dirPath.endsWith(QLatin1Char('/'))) dirPath.chop(1);
+    struct stat dirSt {};
+    if (::lstat(QFile::encodeName(dirPath).constData(), &dirSt) != 0
+        || !S_ISDIR(dirSt.st_mode)
+        || (dirSt.st_uid != 0 && dirSt.st_uid != ::geteuid())
+        || (dirSt.st_mode & 0022) != 0) {
+        return false;
+    }
+    struct stat st {};
+    return ::lstat(QFile::encodeName(exePath).constData(), &st) == 0
+        && S_ISREG(st.st_mode)
+        && (st.st_uid == 0 || st.st_uid == ::geteuid())
+        && (st.st_mode & 0022) == 0;
+}
 
 bool permittedKeys(const QJsonObject &params, const QStringList &keys) {
     for (auto it = params.constBegin(); it != params.constEnd(); ++it) {
@@ -50,12 +105,40 @@ QString application(const Core::PeerProvenance &peer) {
     return {};
 }
 
+QString requesterApplication(
+    const Core::PeerProvenance &peer,
+    const QStringList &extraBrowserRequesterBinaries
+) {
+    const QString trustedApp = application(peer);
+    if (!trustedApp.isEmpty()) {
+        return trustedApp;
+    }
+    if (!peer.verified || peer.pid <= 0 || !peer.startTimeTicks
+        || peer.isBrowserOrigin || peer.isSandboxProcess || peer.exePath.isEmpty()) {
+        return {};
+    }
+    const QString base = QFileInfo(peer.exePath).fileName();
+    if (base == QLatin1String("omarchy-browserd") && isVerifiedInstalledBinary(peer.exePath)) {
+        return QStringLiteral("omarchy-browserd");
+    }
+    // Test-only opt-in requester binary override (empty in production).
+    if (!extraBrowserRequesterBinaries.isEmpty() && extraBrowserRequesterBinaries.contains(base)) {
+        struct stat st {};
+        if (::lstat(QFile::encodeName(peer.exePath).constData(), &st) == 0
+            && S_ISREG(st.st_mode)
+            && (st.st_uid == 0 || st.st_uid == ::geteuid())
+            && (st.st_mode & 0022) == 0) {
+            return QStringLiteral("omarchy-browserd");
+        }
+    }
+    return {};
+}
+
 bool configureDoor(DoorRegistration &door, const Core::PeerProvenance &peer, const QJsonObject &params) {
     const auto app = application(peer);
     if (app.isEmpty() || app != door.appId) return false;
     if (app == QLatin1String("auris")) {
-        // The dedicated viewer currently implements a strict subset of Tier 1.
-        if (door.supportsTier2 || door.surfaceKind != QLatin1String("overlay")) return false;
+        if (door.surfaceKind != QLatin1String("overlay")) return false;
         door.requiresSquircleReview = true;
     } else if (door.surfaceKind != QLatin1String("desktop_app")) {
         return false;
@@ -65,13 +148,20 @@ bool configureDoor(DoorRegistration &door, const Core::PeerProvenance &peer, con
         if (!list.isArray() || list.toArray().size() > 64) return false;
         for (const auto &value : list.toArray()) {
             const auto action = value.toString();
+            const bool allowedAurisAction = kReviewActions.contains(action) || kBrowserApprovalActions.contains(action);
             if (action.isEmpty() || action.size() > 128 || door.supportedActions.contains(action)
-                || (door.requiresSquircleReview && !kReviewActions.contains(action))) return false;
+                || (door.requiresSquircleReview && !allowedAurisAction)) return false;
             door.supportedActions.append(action);
         }
         if (door.supportedActions.isEmpty() && (door.supportsTier1 || door.supportsTier2)) return false;
     }
-    return !door.requiresSquircleReview || !door.supportsTier1 || !door.supportedActions.isEmpty();
+    if (app == QLatin1String("auris")) {
+        // Tier 2 ExceptionGate on auris is strictly gated to explicit browser:action:exception support.
+        if (door.supportsTier2 && !door.supportedActions.contains(QStringLiteral("browser:action:exception"))) {
+            return false;
+        }
+    }
+    return !door.requiresSquircleReview || (!door.supportsTier1 && !door.supportsTier2) || !door.supportedActions.isEmpty();
 }
 
 bool isSquircleReview(const ApprovalRequestRow &row, const QString &requesterApp) {
@@ -83,6 +173,31 @@ bool isSquircleReview(const ApprovalRequestRow &row, const QString &requesterApp
         && row.audience == QLatin1String("squircle:nabu") && row.riskClass == QLatin1String("write")
         && row.maxOps == 1 && workflow.match(row.workflowId).hasMatch() && Crypto::isLowerHex64(row.txnContextHash)
         && kReviewActions.contains(row.actionKind) && row.scopes == QStringList{row.actionKind};
+}
+
+bool isBrowserApproval(const ApprovalRequestRow &row, const QString &requesterApp) {
+    static const QRegularExpression workflow(QStringLiteral("\\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\\z"));
+    if (requesterApp != QLatin1String("omarchy-browserd")
+        || row.originApp != QLatin1String("omarchy-browserd")
+        || row.targetApp != QLatin1String("omarchy-browserd")
+        || row.targetAgent != QLatin1String("broker")
+        || row.audience != QLatin1String("omarchy-browserd:broker")
+        || !workflow.match(row.workflowId).hasMatch()
+        || !Crypto::isLowerHex64(row.txnContextHash)
+        || row.scopes != QStringList{row.actionKind}) {
+        return false;
+    }
+    if (row.actionKind == QLatin1String("browser:scope:grant")) {
+        return row.gateTier == QLatin1String("session_batch_grant")
+            && row.riskClass == QLatin1String("write")
+            && row.maxOps >= 1 && row.maxOps <= 500;
+    }
+    if (row.actionKind == QLatin1String("browser:action:exception")) {
+        return row.gateTier == QLatin1String("exception_gate")
+            && (row.riskClass == QLatin1String("publish") || row.riskClass == QLatin1String("destructive"))
+            && row.maxOps == 1;
+    }
+    return false;
 }
 
 } // namespace Routing
@@ -218,7 +333,7 @@ QJsonObject MeshDaemon::handleApprovalRouting(const QString &method, const QJson
     }
     const auto binding = store_.approvalPresentation(row->approvalId);
     if (!binding || !binding->movable || generation != binding->generation
-        || (door->requiresSquircleReview && !isSquircleReview(*row, binding->requesterApp))
+        || (door->requiresSquircleReview && !isSquircleReview(*row, binding->requesterApp) && !isBrowserApproval(*row, binding->requesterApp))
         || !actionGate_->transferApproval(*row, generation, door->doorId, door->appId, door->epoch)) {
         return deny(QStringLiteral("approval_presentation_changed"));
     }
