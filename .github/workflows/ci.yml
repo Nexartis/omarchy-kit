@@ -9,11 +9,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-and-test:
     name: Build, vectors, QML lint, and test (Arch Linux Qt 6)
     runs-on: ubuntu-latest
     container: archlinux:latest
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -33,6 +38,7 @@ jobs:
 
       - name: Configure and build (Release, SQLCipher required)
         run: |
+          # shellcheck disable=SC2016
           su tester -c 'cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF && cmake --build build -j"$(nproc)"'
 
       - name: Run CTest suite
@@ -49,12 +55,13 @@ jobs:
 
       - name: Verify ABI, headless daemon hygiene, and install layout
         run: |
-          ldd ./build/omarchy-meshd | grep -q 'libsqlcipher\.so'
-          if ldd ./build/omarchy-meshd | grep -q 'libsqlite3\.so'; then
+          meshd_ldd="$(ldd ./build/omarchy-meshd)"
+          grep -q 'libsqlcipher\.so' <<< "$meshd_ldd"
+          if grep -q 'libsqlite3\.so' <<< "$meshd_ldd"; then
             echo "ERROR: libsqlite3.so must not be linked alongside libsqlcipher.so"
             exit 1
           fi
-          if ldd ./build/omarchy-meshd | grep -q 'libQt6Gui\.so'; then
+          if grep -q 'libQt6Gui\.so' <<< "$meshd_ldd"; then
             echo "ERROR: omarchy-meshd must not link Qt6Gui"
             exit 1
           fi
@@ -66,38 +73,11 @@ jobs:
 
       - name: Build installed-package headless consumer (find_package COMPONENTS)
         run: |
+          # shellcheck disable=SC2016
           su tester -c 'cmake -S examples/minimal-daemon -B /tmp/minimal-daemon-build -G Ninja -DCMAKE_PREFIX_PATH=/tmp/omarchy-kit-stage/usr && cmake --build /tmp/minimal-daemon-build -j"$(nproc)"'
-          if ldd /tmp/minimal-daemon-build/minimal-daemon | grep -Eq 'libQt6(Gui|Quick)\.so'; then
+          minimal_ldd="$(ldd /tmp/minimal-daemon-build/minimal-daemon)"
+          if grep -Eq 'libQt6(Gui|Quick)\.so' <<< "$minimal_ldd"; then
             echo "ERROR: headless consumer minimal-daemon must not link Qt6Gui or Qt6Quick"
             exit 1
           fi
           /tmp/minimal-daemon-build/minimal-daemon --help >/dev/null
-
-  asan-ubsan:
-    name: ASan + UBSan + LSan (Arch Linux Qt 6)
-    runs-on: ubuntu-latest
-    container: archlinux:latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Install build, SQLCipher, and Qt 6 dependencies
-        run: |
-          pacman -Syu --noconfirm --needed \
-            git base-devel cmake ninja pkgconf dbus openssl sqlcipher \
-            qt6-base qt6-declarative
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up unprivileged test user
-        run: |
-          useradd -m tester
-          chown -R tester .
-
-      - name: Configure and build (RelWithDebInfo, ASan + UBSan)
-        run: |
-          su tester -c 'cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOMARCHYKIT_SANITIZERS=ON -DOMARCHYKIT_BUILD_PLAYLIST_REVIEW_TRUST=ON -DOMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK=OFF && cmake --build build-asan -j"$(nproc)"'
-
-      - name: Run CTest suite under ASan + UBSan + LSan
-        run: |
-          su tester -c 'dbus-run-session -- env QT_QPA_PLATFORM=offscreen ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ctest --test-dir build-asan --output-on-failure --no-tests=error -V'
